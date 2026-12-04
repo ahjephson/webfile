@@ -2,12 +2,15 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestBackgroundVideoThumbnailScan(t *testing.T) {
@@ -126,4 +129,44 @@ func TestBackgroundThumbnailYieldsToForeground(t *testing.T) {
 		t.Fatal("foreground thumbnail did not start first")
 	}
 	defer job.cancel()
+}
+
+func TestBackgroundScanSkipsReadingCachedVideo(t *testing.T) {
+	service, root, cache := indexedService(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	absolute := filepath.Join(root, "cached.mp4")
+	if err := os.WriteFile(absolute, []byte{0, 1, 2, 3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, file, err := service.inspectThumbnailSource(ctx, "/Files/cached.mp4", gridThumbnailSize, gridThumbnailSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	if _, err := service.storeThumbnail(ctx, source, []byte("cached sprite")); err != nil {
+		t.Fatal(err)
+	}
+	gets, locations := cache.gets.Load(), cache.locationCalls.Load()
+	watcher, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(watcher)
+	if _, err := unix.InotifyAddWatch(watcher, absolute, unix.IN_OPEN|unix.IN_ACCESS); err != nil {
+		t.Fatal(err)
+	}
+
+	service.scanVideoThumbnailRoots(ctx)
+
+	if cache.gets.Load() != gets || cache.locationCalls.Load() != locations {
+		t.Fatal("scan loaded or relinked a cached thumbnail")
+	}
+	var events [4096]byte
+	if n, err := unix.Read(watcher, events[:]); !errors.Is(err, unix.EAGAIN) {
+		t.Fatalf("scan opened or read the cached video: events=%d err=%v", n, err)
+	}
+	if jobs := service.VideoThumbnailJobs(); len(jobs) != 0 {
+		t.Fatalf("scan queued an already cached video: %#v", jobs)
+	}
 }

@@ -33,6 +33,7 @@ const maxThumbnailPixels = 25_000_000
 
 const (
 	videoThumbnailFrames   = 10
+	videoThumbnailType     = "image/webp"
 	thumbnailFormatVersion = "thumbnail-v5"
 )
 
@@ -258,7 +259,7 @@ func (s *Service) inspectThumbnailSource(ctx context.Context, virtualPath string
 	contentType := ""
 	switch {
 	case strings.HasPrefix(mediaType, "video/"):
-		contentType = "image/webp"
+		contentType = videoThumbnailType
 	case mediaType == "image/png", mediaType == "image/gif":
 		contentType = "image/png"
 	case strings.HasPrefix(mediaType, "image/"):
@@ -267,6 +268,15 @@ func (s *Service) inspectThumbnailSource(ctx context.Context, virtualPath string
 		_ = file.Close()
 		return thumbnailSource{}, nil, errors.New("file type does not support thumbnails")
 	}
+	key := thumbnailKey(file, info, contentType, width, height)
+	return thumbnailSource{
+		ticket:      s.thumbnailTicket(ctx, virtualPath, key, thumbnailVariant(contentType, width, height)),
+		virtualPath: CleanVirtual(virtualPath), absolute: file.Name(), key: key,
+		mediaType: mediaType, contentType: contentType, width: width, height: height,
+	}, file, nil
+}
+
+func thumbnailKey(file *os.File, info os.FileInfo, contentType string, width, height int) string {
 	pathIdentity := file.Name()
 	var filesystem unix.Statfs_t
 	if unix.Fstatfs(int(file.Fd()), &filesystem) == nil {
@@ -280,12 +290,7 @@ func (s *Service) inspectThumbnailSource(ctx context.Context, virtualPath string
 		identity += fmt.Sprintf(":%d:%d:%d:%d", stat.Dev, stat.Ino, stat.Ctim.Sec, stat.Ctim.Nsec)
 	}
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%s:%dx%d:%s", identity, width, height, contentType)))
-	key := fmt.Sprintf("%x", digest)
-	return thumbnailSource{
-		ticket:      s.thumbnailTicket(ctx, virtualPath, key, thumbnailVariant(contentType, width, height)),
-		virtualPath: CleanVirtual(virtualPath), absolute: file.Name(), key: key,
-		mediaType: mediaType, contentType: contentType, width: width, height: height,
-	}, file, nil
+	return fmt.Sprintf("%x", digest)
 }
 
 func (s *Service) cachedThumbnail(ctx context.Context, source thumbnailSource) (Thumbnail, bool, error) {
@@ -454,6 +459,13 @@ func (c *memoryThumbnailCache) Get(_ context.Context, key string) (thumbnailcach
 	defer c.mu.Unlock()
 	item, ok := c.items[key]
 	return item, ok, nil
+}
+
+func (c *memoryThumbnailCache) Has(_ context.Context, key string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, found := c.items[key]
+	return found, nil
 }
 
 func (c *memoryThumbnailCache) Put(_ context.Context, key string, item thumbnailcache.Item) error {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCapabilitiesForConcurrentElevatedWorkersAreIndependent(t *testing.T) {
@@ -96,6 +97,20 @@ func TestUnixClientRequiresMatchingPeerCapability(t *testing.T) {
 	if err := client.Put(context.Background(), key, Item{Data: []byte("image"), ContentType: "image/jpeg"}); err != nil {
 		t.Fatal(err)
 	}
+	old := time.Unix(1700000000, 0)
+	if err := os.Chtimes(store.dataPath(key), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := client.Has(context.Background(), key); !found || err != nil {
+		t.Fatalf("authorized presence check: found=%v err=%v", found, err)
+	}
+	info, err := os.Stat(store.dataPath(key))
+	if err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("presence check refreshed cache eviction time: info=%v err=%v", info, err)
+	}
+	if _, err := NewClient(socket, "wrong").Has(context.Background(), key); err == nil {
+		t.Fatal("wrong cache capability was accepted for presence check")
+	}
 	if _, ok, err := client.Get(context.Background(), key); err != nil || !ok {
 		t.Fatalf("authorized get: ok=%v err=%v", ok, err)
 	}
@@ -111,6 +126,9 @@ func TestUnixClientRequiresMatchingPeerCapability(t *testing.T) {
 	}
 	if err := client.Delete(context.Background(), movedKey); err != nil {
 		t.Fatal(err)
+	}
+	if found, err := client.Has(context.Background(), movedKey); found || err != nil {
+		t.Fatalf("presence check after delete: found=%v err=%v", found, err)
 	}
 	if _, ok, err := client.Get(context.Background(), movedKey); err != nil || ok {
 		t.Fatalf("key after delete: ok=%v err=%v", ok, err)

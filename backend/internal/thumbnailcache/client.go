@@ -55,6 +55,26 @@ func (c *Client) Get(ctx context.Context, key string) (Item, bool, error) {
 	return item, true, nil
 }
 
+func (c *Client) Has(ctx context.Context, key string) (bool, error) {
+	req, err := c.request(ctx, http.MethodHead, key, nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := c.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusNoContent:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	default:
+		return false, fmt.Errorf("thumbnail cache head: %s", response.Status)
+	}
+}
+
 func (c *Client) Put(ctx context.Context, key string, item Item) error {
 	req, err := c.request(ctx, http.MethodPut, key, bytes.NewReader(item.Data))
 	if err != nil {

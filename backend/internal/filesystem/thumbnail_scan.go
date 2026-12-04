@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"webfile/internal/thumbnailcache"
 )
 
 const thumbnailScanInterval = time.Hour
@@ -96,7 +100,7 @@ func (s *Service) scanVideoThumbnailRoots(ctx context.Context) {
 			if err != nil {
 				return err
 			}
-			return s.scanVideoThumbnail(ctx, VirtualJoin(root.Name, filepath.ToSlash(relative)))
+			return s.scanVideoThumbnail(ctx, VirtualJoin(root.Name, filepath.ToSlash(relative)), absolute)
 		})
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("background video thumbnail scan failed", "root", root.Name, "err", err)
@@ -113,10 +117,22 @@ func isGridVideo(name string) bool {
 	return false
 }
 
-func (s *Service) scanVideoThumbnail(ctx context.Context, path string) error {
+func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string) error {
 	q := s.videoQueue
 	if err := q.waitForScanIdle(ctx); err != nil {
 		return err
+	}
+	presence, supportsPresence := s.thumbnailCache.(thumbnailcache.PresenceCache)
+	var checkedKey string
+	if supportsPresence {
+		var err error
+		checkedKey, err = s.videoThumbnailMetadataKey(absolute)
+		if err != nil || checkedKey == "" {
+			return ctx.Err()
+		}
+		if cached, err := presence.Has(ctx, checkedKey); err != nil || cached {
+			return ctx.Err()
+		}
 	}
 	source, file, err := s.inspectThumbnailSource(ctx, path, gridThumbnailSize, gridThumbnailSize)
 	if err != nil {
@@ -126,7 +142,13 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path string) error {
 	if !strings.HasPrefix(source.mediaType, "video/") {
 		return nil
 	}
-	if _, cached, err := s.cachedThumbnail(ctx, source); err != nil || cached {
+	if supportsPresence {
+		if source.key != checkedKey {
+			if cached, err := presence.Has(ctx, source.key); err != nil || cached {
+				return ctx.Err()
+			}
+		}
+	} else if _, cached, err := s.cachedThumbnail(ctx, source); err != nil || cached {
 		return ctx.Err()
 	}
 	key := videoThumbnailLogicalKey(source)
@@ -162,6 +184,21 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path string) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func (s *Service) videoThumbnailMetadataKey(absolute string) (string, error) {
+	// A metadata-only handle keeps the inode and filesystem information tied
+	// together even when the path is renamed or replaced.
+	file, err := s.resolver.disk.OpenFile(absolute, unix.O_PATH, 0)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", err
+	}
+	return thumbnailKey(file, info, videoThumbnailType, gridThumbnailSize, gridThumbnailSize), nil
 }
 
 func (q *videoThumbnailQueue) scanIdleLocked() bool {
