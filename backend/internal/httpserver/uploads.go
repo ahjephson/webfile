@@ -125,6 +125,7 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 	if complete {
 		if s.files != nil {
 			s.files.InvalidateFolderSizes(upload.Path)
+			s.files.QueueThumbnailChange(upload.Path, false)
 		}
 		state = operations.StateCompleted
 		message = "Uploaded " + upload.Name

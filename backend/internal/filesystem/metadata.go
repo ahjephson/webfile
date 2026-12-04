@@ -378,7 +378,13 @@ func (s *Service) Chmod(ctx context.Context, virtualPath, modeText string) error
 	if value&0o1000 != 0 {
 		mode |= fs.ModeSticky
 	}
-	return s.resolver.disk.Chmod(abs, mode)
+	if err := s.resolver.disk.Chmod(abs, mode); err != nil {
+		return err
+	}
+	if st.Mode().IsRegular() {
+		s.QueueThumbnailChange(virtualPath, false)
+	}
+	return nil
 }
 
 func unixPermissionBits(mode fs.FileMode) uint32 {
@@ -429,7 +435,11 @@ func (s *Service) Chown(ctx context.Context, virtualPath, username, groupname st
 		}
 		gid = parsed
 	}
-	return s.resolver.disk.Lchown(abs, uid, gid)
+	if err := s.resolver.disk.Lchown(abs, uid, gid); err != nil {
+		return err
+	}
+	s.QueueThumbnailChange(virtualPath, false)
+	return nil
 }
 
 func usernameForID(uid uint32) string {

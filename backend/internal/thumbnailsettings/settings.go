@@ -1,6 +1,12 @@
 package thumbnailsettings
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
+
+const DefaultScanRate = 100
+const DefaultScanInterval = 24 * time.Hour
 
 // Settings controls generation for one user's worker. Cache storage is server-wide.
 type Settings struct {

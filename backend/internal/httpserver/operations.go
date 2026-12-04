@@ -314,7 +314,7 @@ func (s *Server) startExtractOperation(source, destination string, policy archiv
 					ItemsDone:    progress.ItemsDone, ItemsTotal: progress.ItemsTotal,
 				})
 			}
-		}, archive.ExtractOptions{ExistingFiles: policy, DeleteArchive: deleteArchive})
+		}, archive.ExtractOptions{ExistingFiles: policy, DeleteArchive: deleteArchive, OnPublished: s.files.QueueThumbnailChange})
 		var recovery *archive.PublicationRecoveryError
 		if errors.As(err, &recovery) {
 			recoveryError = err

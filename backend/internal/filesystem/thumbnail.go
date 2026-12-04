@@ -27,6 +27,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"webfile/internal/thumbnailcache"
+	"webfile/internal/thumbnailsettings"
 )
 
 const maxThumbnailPixels = 25_000_000
@@ -52,14 +53,16 @@ type ThumbnailResult struct {
 }
 
 type ThumbnailOptions struct {
-	ImagesDisabled     bool
-	VideosDisabled     bool
-	Cache              thumbnailcache.Cache
-	ImageWorkers       int
-	VideoWorkers       int
-	VideoFFmpegThreads int
-	VideoTimeout       time.Duration
-	MaxQueued          int
+	ImagesDisabled       bool
+	VideosDisabled       bool
+	Cache                thumbnailcache.Cache
+	ImageWorkers         int
+	VideoWorkers         int
+	VideoFFmpegThreads   int
+	VideoTimeout         time.Duration
+	MaxQueued            int
+	ScanEntriesPerSecond int
+	ScanInterval         time.Duration
 }
 
 func (o *ThumbnailOptions) applyDefaults() {
@@ -80,6 +83,12 @@ func (o *ThumbnailOptions) applyDefaults() {
 	}
 	if o.MaxQueued <= 0 {
 		o.MaxQueued = 200
+	}
+	if o.ScanEntriesPerSecond <= 0 {
+		o.ScanEntriesPerSecond = thumbnailsettings.DefaultScanRate
+	}
+	if o.ScanInterval <= 0 {
+		o.ScanInterval = thumbnailsettings.DefaultScanInterval
 	}
 }
 

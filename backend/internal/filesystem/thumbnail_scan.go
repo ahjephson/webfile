@@ -2,8 +2,10 @@ package filesystem
 
 import (
 	"context"
-	"io/fs"
+	"errors"
+	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -14,7 +16,6 @@ import (
 	"webfile/internal/thumbnailcache"
 )
 
-const thumbnailScanInterval = time.Hour
 const thumbnailScanIdlePoll = 250 * time.Millisecond
 const gridThumbnailSize = 320
 
@@ -24,6 +25,7 @@ func (s *Service) configureThumbnailScan(enabled bool) {
 		if s.thumbnailScanCancel != nil {
 			s.thumbnailScanCancel()
 			s.thumbnailScanCancel = nil
+			s.thumbnailChanges = nil
 		}
 		return
 	}
@@ -34,17 +36,26 @@ func (s *Service) configureThumbnailScan(enabled bool) {
 	previous := s.thumbnailScanDone
 	done := make(chan struct{})
 	s.thumbnailScanCancel, s.thumbnailScanDone = cancel, done
+	changes := make(chan thumbnailChange, 10000)
+	s.thumbnailChanges = changes
 	go func() {
 		defer close(done)
 		if previous != nil {
 			<-previous
 		}
+		changesDone := make(chan struct{})
+		go func() {
+			defer close(changesDone)
+			s.runThumbnailChanges(ctx, changes)
+		}()
 		s.runThumbnailScan(ctx)
+		<-changesDone
 	}()
 }
 
 func (s *Service) runThumbnailScan(ctx context.Context) {
 	for ctx.Err() == nil {
+		started := time.Now()
 		if _, err := exec.LookPath("nice"); err == nil {
 			s.scanVideoThumbnailRoots(ctx)
 		} else {
@@ -53,57 +64,90 @@ func (s *Service) runThumbnailScan(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(thumbnailScanInterval):
+		case <-time.After(time.Until(started.Add(s.thumbnailScanInterval))):
 		}
 	}
 }
 
 func (s *Service) scanVideoThumbnailRoots(ctx context.Context) {
+	walk := thumbnailWalk{service: s, beforeGrant: s.videoQueue.waitForScanIdle, visit: s.scanVideoThumbnail}
 	for _, root := range s.resolver.Roots() {
-		if ctx.Err() != nil {
+		if err := walk.directory(ctx, root, makeNameSet(root.ExcludedNames), CleanVirtual(root.Name), root.Path); err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("background video thumbnail scan failed", "root", root.Name, "err", err)
+			}
 			return
 		}
-		excluded := makeNameSet(root.ExcludedNames)
-		visited := 0
-		err := s.resolver.disk.WalkDir(root.Path, func(absolute string, entry fs.DirEntry, walkErr error) error {
+	}
+}
+
+type thumbnailWalk struct {
+	service     *Service
+	credits     int
+	beforeGrant func(context.Context) error
+	visit       func(context.Context, string, string) error
+}
+
+func (walk *thumbnailWalk) grant(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if walk.credits > 0 {
+		return nil
+	}
+	if walk.beforeGrant != nil {
+		if err := walk.beforeGrant(ctx); err != nil {
+			return err
+		}
+	}
+	batch := walk.service.thumbnailScanBatch
+	if err := walk.service.thumbnailScanPermit(ctx, batch); err != nil {
+		return err
+	}
+	walk.credits = batch
+	return nil
+}
+
+func (walk *thumbnailWalk) directory(ctx context.Context, root Root, excluded map[string]struct{}, virtual, absolute string) error {
+	if err := walk.grant(ctx); err != nil {
+		return err
+	}
+	walk.credits--
+	dir, err := walk.service.resolver.disk.OpenFile(absolute, os.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	for {
+		if err := walk.grant(ctx); err != nil {
+			return err
+		}
+		entries, readErr := dir.ReadDir(walk.credits)
+		walk.credits -= len(entries)
+		for _, entry := range entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if walkErr != nil {
-				return nil
+			name := entry.Name()
+			child := filepath.Join(absolute, name)
+			if _, skip := excluded[name]; skip || strings.HasPrefix(name, ".webfile-") || len(root.ExcludedPaths) > 0 && isExcludedPath(root, child) {
+				continue
 			}
-			visited++
-			if visited%64 == 0 {
-				select {
-				case <-time.After(25 * time.Millisecond):
-				case <-ctx.Done():
-					return ctx.Err()
+			if entry.IsDir() {
+				if err := walk.directory(ctx, root, excluded, VirtualJoin(virtual, name), child); err != nil {
+					return err
 				}
-				if err := s.videoQueue.waitForScanIdle(ctx); err != nil {
+			} else if entry.Type().IsRegular() && isGridVideo(name) {
+				if err := walk.visit(ctx, VirtualJoin(virtual, name), child); err != nil {
 					return err
 				}
 			}
-			if absolute == root.Path {
-				return nil
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				slog.Debug("could not list directory for video thumbnails", "err", readErr)
 			}
-			_, excludedName := excluded[entry.Name()]
-			if excludedName || strings.HasPrefix(entry.Name(), ".webfile-") || isExcludedPath(root, absolute) {
-				if entry.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
-			}
-			if !entry.Type().IsRegular() || !isGridVideo(entry.Name()) {
-				return nil
-			}
-			relative, err := filepath.Rel(root.Path, absolute)
-			if err != nil {
-				return err
-			}
-			return s.scanVideoThumbnail(ctx, VirtualJoin(root.Name, filepath.ToSlash(relative)), absolute)
-		})
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("background video thumbnail scan failed", "root", root.Name, "err", err)
+			return nil
 		}
 	}
 }
@@ -122,39 +166,14 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string)
 	if err := q.waitForScanIdle(ctx); err != nil {
 		return err
 	}
-	presence, supportsPresence := s.thumbnailCache.(thumbnailcache.PresenceCache)
-	var checkedKey string
-	if supportsPresence {
-		var err error
-		checkedKey, err = s.videoThumbnailMetadataKey(absolute)
-		if err != nil || checkedKey == "" {
-			return ctx.Err()
-		}
-		if cached, err := presence.Has(ctx, checkedKey); err != nil || cached {
-			return ctx.Err()
-		}
-	}
-	source, file, err := s.inspectThumbnailSource(ctx, path, gridThumbnailSize, gridThumbnailSize)
-	if err != nil {
-		return ctx.Err()
-	}
-	_ = file.Close()
-	if !strings.HasPrefix(source.mediaType, "video/") {
-		return nil
-	}
-	if supportsPresence {
-		if source.key != checkedKey {
-			if cached, err := presence.Has(ctx, source.key); err != nil || cached {
-				return ctx.Err()
-			}
-		}
-	} else if _, cached, err := s.cachedThumbnail(ctx, source); err != nil || cached {
+	source, missing := s.inspectUncachedVideo(ctx, path, absolute)
+	if !missing {
 		return ctx.Err()
 	}
 	key := videoThumbnailLogicalKey(source)
 	for ctx.Err() == nil {
 		q.mu.Lock()
-		if q.jobs[key] != nil {
+		if existing := q.jobs[key]; existing != nil && (existing.source.key == source.key || !isThumbnailTerminal(existing.view.State)) {
 			q.mu.Unlock()
 			return nil
 		}
@@ -184,6 +203,39 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string)
 		}
 	}
 	return ctx.Err()
+}
+
+func (s *Service) inspectUncachedVideo(ctx context.Context, path, absolute string) (thumbnailSource, bool) {
+	presence, supportsPresence := s.thumbnailCache.(thumbnailcache.PresenceCache)
+	var checkedKey string
+	if supportsPresence {
+		var err error
+		checkedKey, err = s.videoThumbnailMetadataKey(absolute)
+		if err != nil || checkedKey == "" {
+			return thumbnailSource{}, false
+		}
+		if cached, err := presence.Has(ctx, checkedKey); err != nil || cached {
+			return thumbnailSource{}, false
+		}
+	}
+	source, file, err := s.inspectThumbnailSource(ctx, path, gridThumbnailSize, gridThumbnailSize)
+	if err != nil {
+		return thumbnailSource{}, false
+	}
+	_ = file.Close()
+	if !strings.HasPrefix(source.mediaType, "video/") {
+		return thumbnailSource{}, false
+	}
+	if supportsPresence {
+		if source.key != checkedKey {
+			if cached, err := presence.Has(ctx, source.key); err != nil || cached {
+				return thumbnailSource{}, false
+			}
+		}
+	} else if _, cached, err := s.cachedThumbnail(ctx, source); err != nil || cached {
+		return thumbnailSource{}, false
+	}
+	return source, true
 }
 
 func (s *Service) videoThumbnailMetadataKey(absolute string) (string, error) {

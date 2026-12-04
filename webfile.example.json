@@ -35,7 +35,9 @@
     "video_workers": 2,
     "video_ffmpeg_threads": 2,
     "video_timeout_seconds": 300,
-    "max_queued": 200
+    "max_queued": 200,
+    "scan_entries_per_second": 100,
+    "scan_interval": "24h"
   },
   "watch": {
     "polling": "auto",

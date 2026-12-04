@@ -10,6 +10,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
+
 	"webfile/internal/thumbnailsettings"
 )
 
@@ -63,14 +65,21 @@ type Watch struct {
 }
 
 type Thumbnails struct {
-	CacheDir            string `json:"cache_dir"`
-	CacheSocket         string `json:"cache_socket"`
-	CacheMaxBytes       int64  `json:"cache_max_bytes"`
-	ImageWorkers        int    `json:"image_workers"`
-	VideoWorkers        int    `json:"video_workers"`
-	VideoFFmpegThreads  int    `json:"video_ffmpeg_threads"`
-	VideoTimeoutSeconds int    `json:"video_timeout_seconds"`
-	MaxQueued           int    `json:"max_queued"`
+	CacheDir             string `json:"cache_dir"`
+	CacheSocket          string `json:"cache_socket"`
+	CacheMaxBytes        int64  `json:"cache_max_bytes"`
+	ImageWorkers         int    `json:"image_workers"`
+	VideoWorkers         int    `json:"video_workers"`
+	VideoFFmpegThreads   int    `json:"video_ffmpeg_threads"`
+	VideoTimeoutSeconds  int    `json:"video_timeout_seconds"`
+	MaxQueued            int    `json:"max_queued"`
+	ScanEntriesPerSecond int    `json:"scan_entries_per_second"`
+	ScanInterval         string `json:"scan_interval"`
+}
+
+func (t Thumbnails) SweepInterval() time.Duration {
+	interval, _ := time.ParseDuration(t.ScanInterval)
+	return interval
 }
 
 func (t Thumbnails) GenerationSettings() thumbnailsettings.Settings {
@@ -123,14 +132,16 @@ func Default() Config {
 		},
 		Watch: Watch{Polling: "auto", PollInterval: "5s"},
 		Thumbnails: Thumbnails{
-			CacheDir:            "/var/cache/webfile/thumbnails",
-			CacheSocket:         "/run/webfile/cache/thumbnails.sock",
-			CacheMaxBytes:       10 << 30,
-			ImageWorkers:        2,
-			VideoWorkers:        2,
-			VideoFFmpegThreads:  2,
-			VideoTimeoutSeconds: 300,
-			MaxQueued:           200,
+			CacheDir:             "/var/cache/webfile/thumbnails",
+			CacheSocket:          "/run/webfile/cache/thumbnails.sock",
+			CacheMaxBytes:        10 << 30,
+			ImageWorkers:         2,
+			VideoWorkers:         2,
+			VideoFFmpegThreads:   2,
+			VideoTimeoutSeconds:  300,
+			MaxQueued:            200,
+			ScanEntriesPerSecond: thumbnailsettings.DefaultScanRate,
+			ScanInterval:         "24h",
 		},
 	}
 }
@@ -332,6 +343,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Thumbnails.MaxQueued <= 0 || c.Thumbnails.MaxQueued > 10000 {
 		return errors.New("thumbnails.max_queued must be between 1 and 10000")
+	}
+	if c.Thumbnails.ScanEntriesPerSecond <= 0 || c.Thumbnails.ScanEntriesPerSecond > 10000 {
+		return errors.New("thumbnails.scan_entries_per_second must be between 1 and 10000")
+	}
+	if c.Thumbnails.SweepInterval() < time.Second {
+		return errors.New("thumbnails.scan_interval must be a duration of at least 1s")
 	}
 	return nil
 }

@@ -59,6 +59,7 @@ const (
 type ExtractOptions struct {
 	ExistingFiles ExistingFilePolicy
 	DeleteArchive bool
+	OnPublished   func(virtualPath string, tree bool)
 }
 
 type ExtractResult struct {
@@ -66,6 +67,7 @@ type ExtractResult struct {
 	Skipped         int
 	ArchiveDeleted  bool
 	ArchiveRetained string
+	published       []publishedMove
 }
 
 type PasswordProvider func(context.Context, bool) (string, error)
@@ -226,6 +228,17 @@ func (e *Extractor) ExtractInteractiveWithOptions(ctx context.Context, archivePa
 		result, err := publishStage(disk, ctx, stage, destinationAbs, destinationExists, options.ExistingFiles, report, func() error {
 			return validateExtractionPathsContext(disk, ctx, stage, destinationRoot, destinationAbs)
 		})
+		if options.OnPublished != nil {
+			for _, moved := range result.published {
+				if moved.directoryMode == 0 {
+					relative, relErr := filepath.Rel(destinationAbs, moved.destination)
+					if relErr == nil {
+						options.OnPublished(filesystem.VirtualJoin(destinationPath, filepath.ToSlash(relative)), moved.tree)
+					}
+				}
+			}
+		}
+		result.published = nil
 		if err != nil || !options.DeleteArchive {
 			return result, err
 		}
@@ -629,7 +642,7 @@ func publishStage(disk *rootedio.FS, ctx context.Context, stage, destination str
 	if destinationExists {
 		err = publishNode(disk, ctx, stage, destination, policy, &skipped, &published, &done, int64(count), report)
 	} else {
-		err = publishAbsent(disk, ctx, stage, destination, count, &published, &done, int64(count), report)
+		err = publishAbsent(disk, ctx, stage, destination, true, count, &published, &done, int64(count), report)
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -644,7 +657,7 @@ func publishStage(disk *rootedio.FS, ctx context.Context, stage, destination str
 	if !destinationExists {
 		stage = ""
 	}
-	return ExtractResult{Extracted: count - skipped, Skipped: skipped}, nil
+	return ExtractResult{Extracted: count - skipped, Skipped: skipped, published: published}, nil
 }
 
 func validateStage(disk *rootedio.FS, stage string) (int, error) {
@@ -777,6 +790,7 @@ type publishedMove struct {
 	source        string
 	destination   string
 	directoryMode fs.FileMode
+	tree          bool
 	publishedInfo fs.FileInfo
 	originalInfo  fs.FileInfo
 }
@@ -787,11 +801,11 @@ func publishNode(disk *rootedio.FS, ctx context.Context, source, destination str
 	}
 	destinationInfo, err := disk.Lstat(destination)
 	if errors.Is(err, fs.ErrNotExist) {
-		files, countErr := countRegularFilesContext(disk, ctx, source)
+		files, tree, countErr := countRegularFilesContext(disk, ctx, source)
 		if countErr != nil {
 			return countErr
 		}
-		return publishAbsent(disk, ctx, source, destination, files, published, done, total, report)
+		return publishAbsent(disk, ctx, source, destination, tree, files, published, done, total, report)
 	}
 	if err != nil {
 		return err
@@ -862,7 +876,7 @@ func publishNode(disk *rootedio.FS, ctx context.Context, source, destination str
 	return nil
 }
 
-func publishAbsent(disk *rootedio.FS, ctx context.Context, source, destination string, files int, published *[]publishedMove, done *int64, total int64, report ProgressReporter) error {
+func publishAbsent(disk *rootedio.FS, ctx context.Context, source, destination string, tree bool, files int, published *[]publishedMove, done *int64, total int64, report ProgressReporter) error {
 	if err := taskcontrol.Wait(ctx); err != nil {
 		return err
 	}
@@ -880,7 +894,7 @@ func publishAbsent(disk *rootedio.FS, ctx context.Context, source, destination s
 	if err != nil {
 		return err
 	}
-	*published = append(*published, publishedMove{source: source, destination: destination})
+	*published = append(*published, publishedMove{source: source, destination: destination, tree: tree})
 	*done += int64(files)
 	if report != nil {
 		report(Progress{Phase: "publishing", ItemsDone: *done, ItemsTotal: total, Message: "Publishing extracted files"})
@@ -909,11 +923,11 @@ func publishDirectoryAbsent(disk *rootedio.FS, ctx context.Context, source, dest
 		}
 		childSource := filepath.Join(source, entry.Name())
 		childDestination := filepath.Join(destination, entry.Name())
-		files, err := countRegularFilesContext(disk, ctx, childSource)
+		files, tree, err := countRegularFilesContext(disk, ctx, childSource)
 		if err != nil {
 			return err
 		}
-		if err := publishAbsent(disk, ctx, childSource, childDestination, files, published, done, total, report); err != nil {
+		if err := publishAbsent(disk, ctx, childSource, childDestination, tree, files, published, done, total, report); err != nil {
 			return err
 		}
 	}
@@ -927,22 +941,23 @@ func publishDirectoryAbsent(disk *rootedio.FS, ctx context.Context, source, dest
 }
 
 func countRegularFiles(disk *rootedio.FS, root string) (int, error) {
-	return countRegularFilesContext(disk, context.Background(), root)
+	count, _, err := countRegularFilesContext(disk, context.Background(), root)
+	return count, err
 }
 
-func countRegularFilesContext(disk *rootedio.FS, ctx context.Context, root string) (int, error) {
+func countRegularFilesContext(disk *rootedio.FS, ctx context.Context, root string) (int, bool, error) {
 	if err := taskcontrol.Wait(ctx); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	info, err := disk.Lstat(root)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if !info.IsDir() {
 		if info.Mode().IsRegular() {
-			return 1, nil
+			return 1, false, nil
 		}
-		return 0, nil
+		return 0, false, nil
 	}
 	count := 0
 	err = disk.WalkDir(root, func(_ string, entry fs.DirEntry, walkErr error) error {
@@ -957,7 +972,7 @@ func countRegularFilesContext(disk *rootedio.FS, ctx context.Context, root strin
 		}
 		return nil
 	})
-	return count, err
+	return count, true, err
 }
 
 func rollbackPublished(disk *rootedio.FS, published []publishedMove) error {

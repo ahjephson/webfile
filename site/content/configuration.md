@@ -44,6 +44,8 @@ Keep the broker unprivileged. Do not solve file-access errors by running it as r
 
 Set `image_workers` or `video_workers` to zero to disable that kind by default. Users can override generation settings for their own account in Settings. Cache paths, the cache socket and total cache size remain server settings.
 
+Set `thumbnails.scan_entries_per_second` to control the shared budget for background folder traversal across accounts. It defaults to 100 and accepts 1–10,000. Set `thumbnails.scan_interval` to a Go duration of at least one second. The default is `24h`. An account starts its next pass when the interval has elapsed and the previous pass has finished. Users opt in under **Settings → Thumbnails**. Successful WebFile changes queue affected videos without waiting for the next sweep.
+
 Video thumbnails require `ffmpeg` and `ffprobe`. The cache never grants access to a source file: workers must first open it using the requesting user's permissions.
 
 ## Listener and public URL overrides
