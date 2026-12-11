@@ -38,6 +38,11 @@ type Cache interface {
 	Delete(context.Context, string) error
 }
 
+// PresenceCache checks for a thumbnail without loading it or refreshing its eviction time.
+type PresenceCache interface {
+	Has(ctx context.Context, key string) (bool, error)
+}
+
 type Store struct {
 	dir         string
 	maxBytes    int64
@@ -93,6 +98,23 @@ func (s *Store) Get(ctx context.Context, key string) (Item, bool, error) {
 	_ = os.Chtimes(s.dataPath(key), now, now)
 	s.rememberBlob(key, int64(len(encoded)))
 	return Item{Data: encoded[separator+1:], ContentType: string(encoded[:separator])}, true, nil
+}
+
+func (s *Store) Has(ctx context.Context, key string) (bool, error) {
+	if err := validateKey(key); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	info, err := os.Stat(s.dataPath(key))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular(), nil
 }
 
 func (s *Store) Put(ctx context.Context, key string, item Item) error {
@@ -166,6 +188,18 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 func (s *Store) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /cache/locations", s.locationHandler)
+	mux.HandleFunc("HEAD /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
+		found, err := s.Has(r.Context(), r.PathValue("key"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !found {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		item, ok, err := s.Get(r.Context(), r.PathValue("key"))
 		if err != nil {

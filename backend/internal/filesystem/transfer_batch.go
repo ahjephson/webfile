@@ -15,10 +15,9 @@ const smallCopyLimit = 64 << 10
 const smallCopyWorkers = 4
 
 type smallCopy struct {
-	item                   transferItem
-	sourceRoot, targetRoot Root
-	source, target         string
-	info                   os.FileInfo
+	item           transferItem
+	source, target string
+	info           os.FileInfo
 }
 
 // Only independent, absent-destination small files are pipelined. Each copy
@@ -34,11 +33,11 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 		if len(batch) == smallCopyWorkers || item.finish {
 			break
 		}
-		sourceRoot, source, err := t.service.resolver.ResolveEntry(item.source)
+		_, source, err := t.service.resolver.ResolveEntry(item.source)
 		if err != nil {
 			break
 		}
-		targetRoot, target, err := t.service.resolver.ResolveForCreate(item.target)
+		_, target, err := t.service.resolver.ResolveForCreate(item.target)
 		if err != nil {
 			break
 		}
@@ -71,7 +70,7 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 		if err := taskcontrol.Wait(ctx); err != nil {
 			return false, err
 		}
-		batch = append(batch, smallCopy{item: item, sourceRoot: sourceRoot, targetRoot: targetRoot, source: source, target: target, info: info})
+		batch = append(batch, smallCopy{item: item, source: source, target: target, info: info})
 		targets[target] = true
 	}
 	if len(batch) < 2 {
@@ -95,7 +94,7 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 				reported = worker.bytes
 				emit(phase, message)
 			}
-			results[index] = worker.copyItem(ctx, copy.sourceRoot, copy.targetRoot, copy.source, copy.target, copy.info, nil, false, report)
+			results[index] = worker.copyItem(ctx, copy.source, copy.target, copy.item.target, copy.info, nil, false, report)
 			published[index] = worker.published
 			if results[index] != nil {
 				progressMu.Lock()

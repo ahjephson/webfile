@@ -2,12 +2,16 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestBackgroundVideoThumbnailScan(t *testing.T) {
@@ -103,6 +107,35 @@ func TestBackgroundVideoThumbnailScan(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("scan did not stop when disabled")
 	}
+
+	const changedPath = "/Second/video.webm"
+	absolute := filepath.Join(second, "video.webm")
+	before, err := os.Stat(absolute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey, err := service.videoThumbnailMetadataKey(absolute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Updating bytes in place leaves the parent directory unchanged. Restore
+	// the video mtime as well to verify that the cache key uses its change time.
+	if err := os.WriteFile(absolute, []byte{3, 2, 1, 0}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(absolute, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := service.videoThumbnailMetadataKey(absolute)
+	if err != nil || newKey == "" || newKey == oldKey {
+		t.Fatalf("in-place update did not change the thumbnail key: %v", err)
+	}
+	service.scanVideoThumbnailRoots(ctx)
+	if cached, err := service.thumbnailCache.(interface {
+		Has(context.Context, string) (bool, error)
+	}).Has(ctx, newKey); err != nil || !cached {
+		t.Fatalf("sweep did not cache the in-place update to %s: %v", changedPath, err)
+	}
 }
 
 func TestBackgroundThumbnailYieldsToForeground(t *testing.T) {
@@ -126,4 +159,100 @@ func TestBackgroundThumbnailYieldsToForeground(t *testing.T) {
 		t.Fatal("foreground thumbnail did not start first")
 	}
 	defer job.cancel()
+}
+
+func TestBackgroundScanSkipsReadingCachedVideo(t *testing.T) {
+	service, root, cache := indexedService(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	absolute := filepath.Join(root, "cached.mp4")
+	if err := os.WriteFile(absolute, []byte{0, 1, 2, 3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, file, err := service.inspectThumbnailSource(ctx, "/Files/cached.mp4", gridThumbnailSize, gridThumbnailSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	if _, err := service.storeThumbnail(ctx, source, []byte("cached sprite")); err != nil {
+		t.Fatal(err)
+	}
+	gets, locations := cache.gets.Load(), cache.locationCalls.Load()
+	watcher, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(watcher)
+	if _, err := unix.InotifyAddWatch(watcher, absolute, unix.IN_OPEN|unix.IN_ACCESS); err != nil {
+		t.Fatal(err)
+	}
+
+	service.scanVideoThumbnailRoots(ctx)
+
+	if cache.gets.Load() != gets || cache.locationCalls.Load() != locations {
+		t.Fatal("scan loaded or relinked a cached thumbnail")
+	}
+	var events [4096]byte
+	if n, err := unix.Read(watcher, events[:]); !errors.Is(err, unix.EAGAIN) {
+		t.Fatalf("scan opened or read the cached video: events=%d err=%v", n, err)
+	}
+	if jobs := service.VideoThumbnailJobs(); len(jobs) != 0 {
+		t.Fatalf("scan queued an already cached video: %#v", jobs)
+	}
+}
+
+func TestUploadedVideoQueuesWhileSweepWaitsForBudget(t *testing.T) {
+	if _, err := exec.LookPath("nice"); err != nil {
+		t.Skip("nice is unavailable")
+	}
+	service, _ := testService(t)
+	q := service.videoQueue
+	q.mu.Lock()
+	q.settleDelay = time.Hour
+	q.mu.Unlock()
+	sweepWaiting := make(chan struct{})
+	var once sync.Once
+	service.thumbnailScanPermit = func(ctx context.Context, _ int) error {
+		once.Do(func() { close(sweepWaiting) })
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	video := "\x00\x01\x02\x03"
+	if _, err := service.Upload(ctx, "/Files", "disabled.mp4", strings.NewReader(video)); err != nil {
+		t.Fatal(err)
+	}
+	settings := service.ThumbnailSettings()
+	settings.ScanVideoThumbnails = true
+	if err := service.ConfigureThumbnails(settings); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sweepWaiting:
+	case <-ctx.Done():
+		t.Fatal("sweep did not request a permit")
+	}
+	if _, err := service.Upload(ctx, "/Files", "uploaded.mp4", strings.NewReader(video)); err != nil {
+		t.Fatal(err)
+	}
+	source := thumbnailSource{virtualPath: "/Files/uploaded.mp4", width: gridThumbnailSize, height: gridThumbnailSize}
+	disabled := thumbnailSource{virtualPath: "/Files/disabled.mp4", width: gridThumbnailSize, height: gridThumbnailSize}
+	for {
+		q.mu.Lock()
+		job := q.jobs[videoThumbnailLogicalKey(source)]
+		disabledJob := q.jobs[videoThumbnailLogicalKey(disabled)]
+		q.mu.Unlock()
+		if disabledJob != nil {
+			t.Fatal("upload queued thumbnail work before the user opted in")
+		}
+		if job != nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("uploaded video did not enter the queue without a sweep permit")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }

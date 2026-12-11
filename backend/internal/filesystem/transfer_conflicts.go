@@ -345,6 +345,7 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 				err = moveReviewedItem(t.service.resolver.disk, sourceRoot, targetRoot, source, target, sourceInfo)
 				if err == nil {
 					t.recordUndoMove(item, targetRoot, target, sourceInfo)
+					t.service.QueueThumbnailChange(item.target, true)
 					t.bytes += bytes
 					t.items += items
 					t.queue = t.queue[1:]
@@ -398,6 +399,9 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 		if t.kind == "move" && choice != "replace" {
 			if err := moveReviewedItem(t.service.resolver.disk, sourceRoot, targetRoot, source, target, sourceInfo); err == nil {
 				t.recordUndoMove(item, targetRoot, target, sourceInfo)
+				if sourceInfo.Mode().IsRegular() {
+					t.service.QueueThumbnailChange(item.target, false)
+				}
 				t.bytes += sourceInfo.Size()
 				t.items++
 				t.queue = t.queue[1:]
@@ -407,7 +411,7 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 				return err
 			}
 		}
-		err = t.copyItem(ctx, sourceRoot, targetRoot, source, target, sourceInfo, expected, choice == "replace", emit)
+		err = t.copyItem(ctx, source, target, item.target, sourceInfo, expected, choice == "replace", emit)
 		if errors.Is(err, ErrConflict) {
 			t.forceReview = true
 			continue
@@ -423,7 +427,7 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 	return nil
 }
 
-func (t *Transfer) copyItem(ctx context.Context, sourceRoot, targetRoot Root, source, target string, sourceInfo, expected os.FileInfo, replace bool, emit func(string, string)) error {
+func (t *Transfer) copyItem(ctx context.Context, source, target, targetVirtual string, sourceInfo, expected os.FileInfo, replace bool, emit func(string, string)) error {
 	disk := t.service.resolver.disk
 	stage, err := disk.CreateTemp(filepath.Dir(target), ".webfile-extract-transfer-")
 	if err != nil {
@@ -536,6 +540,9 @@ func (t *Transfer) copyItem(ctx context.Context, sourceRoot, targetRoot Root, so
 	}
 	if !os.SameFile(t.published, stagedInfo) || t.published.Size() != stagedInfo.Size() || !t.published.ModTime().Equal(stagedInfo.ModTime()) {
 		t.published = nil
+	}
+	if t.published != nil && t.published.Mode().IsRegular() {
+		t.service.QueueThumbnailChange(targetVirtual, false)
 	}
 	if t.kind == "move" {
 		current, err = disk.Lstat(source)

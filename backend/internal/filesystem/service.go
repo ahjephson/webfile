@@ -59,28 +59,32 @@ type FileType struct {
 }
 
 type Service struct {
-	searchSlots         chan struct{}
-	resolver            *Resolver
-	editorMaxBytes      int64
-	thumbnailCache      thumbnailcache.Cache
-	thumbnailSlots      *thumbnailLimiter
-	thumbnailSettingsMu sync.Mutex
-	thumbnailSettings   thumbnailsettings.Settings
-	thumbnailScanCancel context.CancelFunc
-	thumbnailScanDone   chan struct{}
-	thumbnailScanClosed bool
-	thumbnailFlightMu   sync.Mutex
-	thumbnailFlights    map[string]*thumbnailFlight
-	videoThumbnails     videoThumbnailGenerator
-	videoQueue          *videoThumbnailQueue
-	folderSizeMu        sync.Mutex
-	folderSizeCache     map[string]folderSizeCacheEntry
-	folderSizePending   map[string]*folderSizeJob
-	folderSizeSlots     chan struct{}
-	folderSizeContext   context.Context
-	folderSizeCancel    context.CancelFunc
-	folderSizeWait      sync.WaitGroup
-	folderSizeClosed    bool
+	searchSlots           chan struct{}
+	resolver              *Resolver
+	editorMaxBytes        int64
+	thumbnailCache        thumbnailcache.Cache
+	thumbnailSlots        *thumbnailLimiter
+	thumbnailSettingsMu   sync.Mutex
+	thumbnailSettings     thumbnailsettings.Settings
+	thumbnailScanCancel   context.CancelFunc
+	thumbnailScanDone     chan struct{}
+	thumbnailScanClosed   bool
+	thumbnailChanges      chan thumbnailChange
+	thumbnailScanInterval time.Duration
+	thumbnailScanBatch    int
+	thumbnailScanPermit   func(context.Context, int) error
+	thumbnailFlightMu     sync.Mutex
+	thumbnailFlights      map[string]*thumbnailFlight
+	videoThumbnails       videoThumbnailGenerator
+	videoQueue            *videoThumbnailQueue
+	folderSizeMu          sync.Mutex
+	folderSizeCache       map[string]folderSizeCacheEntry
+	folderSizePending     map[string]*folderSizeJob
+	folderSizeSlots       chan struct{}
+	folderSizeContext     context.Context
+	folderSizeCancel      context.CancelFunc
+	folderSizeWait        sync.WaitGroup
+	folderSizeClosed      bool
 }
 
 func NewService(resolver *Resolver, editorMaxBytes int64) *Service {
@@ -101,6 +105,15 @@ func NewServiceWithThumbnailOptions(resolver *Resolver, editorMaxBytes int64, op
 		folderSizeCache:   make(map[string]folderSizeCacheEntry),
 		folderSizePending: make(map[string]*folderSizeJob),
 		folderSizeSlots:   make(chan struct{}, 2),
+	}
+	service.thumbnailScanInterval = options.ScanInterval
+	service.thumbnailScanBatch = min(thumbnailcache.MaxScanBatch, max(1, options.ScanEntriesPerSecond/10))
+	if budget, ok := options.Cache.(interface {
+		WaitForScanPermit(context.Context, int) error
+	}); ok {
+		service.thumbnailScanPermit = budget.WaitForScanPermit
+	} else {
+		service.thumbnailScanPermit = thumbnailcache.NewScanBudget(options.ScanEntriesPerSecond).Wait
 	}
 	service.folderSizeContext, service.folderSizeCancel = context.WithCancel(context.Background())
 	service.videoQueue = newVideoThumbnailQueue(service, options)
@@ -414,6 +427,7 @@ saved:
 		}
 	}
 	s.InvalidateFolderSizes(virtualPath)
+	s.QueueThumbnailChange(virtualPath, false)
 	return FileContent{
 		Path:     CleanVirtual(virtualPath),
 		Content:  string(content),
@@ -484,6 +498,9 @@ func (s *Service) Rename(ctx context.Context, from, to string) error {
 		}
 		s.applyThumbnailChanges([]thumbnailcache.LocationChange{change})
 	}
+	if info.IsDir() || info.Mode().IsRegular() {
+		s.QueueThumbnailChange(to, info.IsDir())
+	}
 	return nil
 }
 
@@ -531,7 +548,13 @@ func (s *Service) Upload(ctx context.Context, virtualDir, filename string, src i
 		return Entry{}, err
 	}
 	tmpName := tmp.Name()
-	defer s.resolver.disk.Remove(tmpName)
+	published := false
+	defer func() {
+		_ = s.resolver.disk.Remove(tmpName)
+		if published {
+			s.QueueThumbnailChange(virtualPath, false)
+		}
+	}()
 	if _, err := io.Copy(tmp, src); err != nil {
 		_ = tmp.Close()
 		return Entry{}, err
@@ -549,6 +572,7 @@ func (s *Service) Upload(ctx context.Context, virtualDir, filename string, src i
 		}
 		return Entry{}, err
 	}
+	published = true
 	s.InvalidateFolderSizes(virtualPath)
 	st, err := s.resolver.disk.Stat(abs)
 	if err != nil {

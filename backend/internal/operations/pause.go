@@ -30,10 +30,11 @@ func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 		return Operation{}, err
 	}
 	rec.op.Paused = paused
-	rec.op.UpdatedAt = time.Now().UTC()
+	now := time.Now().UTC()
+	rec.op.advanceUpdatedAt(now)
 	resetTransferRate(rec)
 	if !paused {
-		m.updateTaskMetricsLocked(rec, rec.op.UpdatedAt)
+		m.updateTaskMetricsLocked(rec, now)
 	}
 	m.persistLocked(rec, true)
 	m.broadcastLocked(rec.op)

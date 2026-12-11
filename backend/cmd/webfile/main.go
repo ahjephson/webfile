@@ -128,7 +128,8 @@ func serve(args []string) {
 	cacheAuthorizer := thumbnailcache.NewAuthorizer()
 	cacheListener, err := thumbnailcache.Listen(cfg.Thumbnails.CacheSocket)
 	fatalIf(err, "listen for thumbnail cache workers")
-	cacheServer := &http.Server{Handler: cacheAuthorizer.Handler(cacheStore.Handler()), ConnContext: thumbnailcache.ConnContext, ReadHeaderTimeout: 5 * time.Second}
+	scanBudget := thumbnailcache.NewScanBudget(cfg.Thumbnails.ScanEntriesPerSecond)
+	cacheServer := &http.Server{Handler: cacheAuthorizer.Handler(scanBudget.Handler(cacheStore.Handler())), ConnContext: thumbnailcache.ConnContext, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := cacheServer.Serve(cacheListener); err != nil && err != http.ErrServerClosed {
 			slog.Error("thumbnail cache server stopped", slog.String("err", err.Error()))
@@ -400,14 +401,16 @@ func workerMain(args []string) {
 	resolver, err := filesystem.NewResolver(roots)
 	fatalIf(err, "filesystem resolver failed")
 	files := filesystem.NewServiceWithThumbnailOptions(resolver, cfg.EditorMaxBytes, filesystem.ThumbnailOptions{
-		Cache:              thumbnailcache.NewClient(*cacheSocket, *cacheToken),
-		ImagesDisabled:     cfg.Thumbnails.ImageWorkers == 0,
-		VideosDisabled:     cfg.Thumbnails.VideoWorkers == 0,
-		ImageWorkers:       cfg.Thumbnails.ImageWorkers,
-		VideoWorkers:       cfg.Thumbnails.VideoWorkers,
-		VideoFFmpegThreads: cfg.Thumbnails.VideoFFmpegThreads,
-		VideoTimeout:       time.Duration(cfg.Thumbnails.VideoTimeoutSeconds) * time.Second,
-		MaxQueued:          cfg.Thumbnails.MaxQueued,
+		Cache:                thumbnailcache.NewClient(*cacheSocket, *cacheToken),
+		ImagesDisabled:       cfg.Thumbnails.ImageWorkers == 0,
+		VideosDisabled:       cfg.Thumbnails.VideoWorkers == 0,
+		ImageWorkers:         cfg.Thumbnails.ImageWorkers,
+		VideoWorkers:         cfg.Thumbnails.VideoWorkers,
+		VideoFFmpegThreads:   cfg.Thumbnails.VideoFFmpegThreads,
+		VideoTimeout:         time.Duration(cfg.Thumbnails.VideoTimeoutSeconds) * time.Second,
+		MaxQueued:            cfg.Thumbnails.MaxQueued,
+		ScanEntriesPerSecond: cfg.Thumbnails.ScanEntriesPerSecond,
+		ScanInterval:         cfg.Thumbnails.SweepInterval(),
 	})
 	defer files.Close()
 	workerStateDir := *stateDir

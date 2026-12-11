@@ -122,7 +122,7 @@ function save() {
             <ToggleSwitch v-model="draft.thumbnails.videos_enabled" aria-label="Video thumbnails" />
           </label>
           <label class="settings-row">
-            <span><strong>Generate video thumbnails in the background</strong><small>Scan accessible folders in all roots and prepare previews at low priority.</small></span>
+            <span><strong>Generate video thumbnails in the background</strong><small>Prepare previews after WebFile changes and scan accessible folders for changes made elsewhere.</small></span>
             <ToggleSwitch v-model="draft.thumbnails.scan_video_thumbnails" :disabled="!draft.thumbnails.videos_enabled" aria-label="Generate video thumbnails in the background" />
           </label>
           <label class="settings-row">

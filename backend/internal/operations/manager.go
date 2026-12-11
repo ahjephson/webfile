@@ -87,6 +87,17 @@ type ProgressUpdate struct {
 	ItemsTotal    int64
 }
 
+// advanceUpdatedAt keeps responses and realtime updates ordered even if the
+// system clock steps backwards.
+func (op *Operation) advanceUpdatedAt(now time.Time) time.Time {
+	now = now.UTC()
+	if !now.After(op.UpdatedAt) {
+		now = op.UpdatedAt.Add(time.Nanosecond)
+	}
+	op.UpdatedAt = now
+	return now
+}
+
 type Reporter struct {
 	manager *Manager
 	id      string
@@ -245,8 +256,7 @@ func Open(databasePath string, maxKeep, maxConcurrent int) (*Manager, error) {
 			operation.Phase = "interrupted"
 			operation.Message = "Interrupted by worker restart"
 			operation.Cancellable = false
-			operation.UpdatedAt = now
-			operation.FinishedAt = timePointer(now)
+			operation.FinishedAt = timePointer(operation.advanceUpdatedAt(now))
 			if err := store.Upsert(operation, true); err != nil {
 				_ = store.Close()
 				return nil, err
@@ -367,7 +377,7 @@ func (m *Manager) scheduleLocked() {
 		rec.op.State = StateRunning
 		rec.op.Phase = "running"
 		rec.op.Message = "Starting"
-		rec.op.UpdatedAt = time.Now().UTC()
+		rec.op.advanceUpdatedAt(time.Now())
 		m.running++
 		m.runningKinds[rec.op.Kind]++
 		m.persistLocked(rec, true)
@@ -408,7 +418,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 		rec.op.State = StateAwaitingInput
 		rec.op.Phase = "conflict"
 		rec.op.Message = "Waiting for your decision"
-		rec.op.UpdatedAt = time.Now().UTC()
+		rec.op.advanceUpdatedAt(time.Now())
 		resetTransferRate(rec)
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
@@ -424,7 +434,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 		rec.op.Phase = "cleaning_up"
 		rec.op.Message = "Cleaning up"
 		resetTransferRate(rec)
-		rec.op.UpdatedAt = time.Now().UTC()
+		rec.op.advanceUpdatedAt(time.Now())
 		rec.op.Cancellable = false
 		rec.cancel = nil
 		snapshot := cloneOperation(rec.op)
@@ -449,8 +459,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 		rec.op.Paused = false
 		rec.op.Input = nil
 		now := time.Now().UTC()
-		rec.op.UpdatedAt = now
-		rec.op.FinishedAt = timePointer(now)
+		rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(now))
 		rec.op.Cancellable = false
 		resetTransferRate(rec)
 		rec.cancel = nil
@@ -577,12 +586,11 @@ func (m *Manager) upsertExternalLocked(id, kind string, sources []string, destin
 		slog.Error("external task failed", "id", id, "kind", kind, "err", errText)
 	}
 	rec.op.Error = clienterror.Stored(errText)
-	rec.op.UpdatedAt = now
-	rec.externalProgressAt = now
+	rec.externalProgressAt = rec.op.advanceUpdatedAt(now)
 	rec.op.Cancellable = rec.cancel != nil && activeState(state)
 	if terminalState(state) {
 		rec.op.Paused = false
-		rec.op.FinishedAt = timePointer(now)
+		rec.op.FinishedAt = timePointer(rec.op.UpdatedAt)
 		rec.op.Cancellable = false
 	} else {
 		rec.op.FinishedAt = nil
@@ -652,11 +660,10 @@ func (m *Manager) FailExternal(id string, observed time.Time, err error) {
 
 func (m *Manager) failExternalLocked(rec *record, err error) {
 	rec.op.Paused = false
-	now := time.Now().UTC()
 	rec.op.State, rec.op.Phase = StateFailed, "failed"
 	slog.Error("external task failed", "id", rec.op.ID, "kind", rec.op.Kind, "err", err)
 	rec.op.Error, rec.op.Message = clienterror.Text(err), "Upload stopped"
-	rec.op.UpdatedAt, rec.op.FinishedAt = now, timePointer(now)
+	rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(time.Now()))
 	rec.op.Cancellable, rec.cancel = false, nil
 	resetTransferRate(rec)
 	m.persistLocked(rec, true)
@@ -680,13 +687,11 @@ func (m *Manager) Cancel(id string) bool {
 		}
 		rec.run, rec.cleanup, rec.inputHandler = nil, nil, nil
 		rec.op.Input = nil
-		now := time.Now().UTC()
 		rec.op.State = StateCancelled
 		rec.op.Phase = "cancelled"
 		rec.op.Message = "Cancelled before starting"
 		rec.op.Cancellable = false
-		rec.op.UpdatedAt = now
-		rec.op.FinishedAt = timePointer(now)
+		rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(time.Now()))
 		rec.op.QueuePosition = 0
 		m.removeFromQueueLocked(id)
 		m.persistLocked(rec, true)
@@ -702,7 +707,7 @@ func (m *Manager) Cancel(id string) bool {
 	rec.op.Message = "Cancelling"
 	rec.op.Cancellable = false
 	resetTransferRate(rec)
-	rec.op.UpdatedAt = time.Now().UTC()
+	rec.op.advanceUpdatedAt(time.Now())
 	m.persistLocked(rec, true)
 	m.broadcastLocked(rec.op)
 	m.mu.Unlock()
@@ -722,13 +727,11 @@ func (m *Manager) finishExternalCancellation(id string) {
 	if rec == nil || rec.op.State != StateCancelling {
 		return
 	}
-	now := time.Now().UTC()
 	rec.op.State = StateCancelled
 	rec.op.Phase = "cancelled"
 	rec.op.Message = "Cancelled"
 	resetTransferRate(rec)
-	rec.op.UpdatedAt = now
-	rec.op.FinishedAt = timePointer(now)
+	rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(time.Now()))
 	rec.cancel = nil
 	m.persistLocked(rec, true)
 	m.broadcastLocked(rec.op)
@@ -785,7 +788,7 @@ func (m *Manager) SubmitInput(id string, data json.RawMessage) (Operation, error
 	rec.op.State = StateQueued
 	rec.op.Phase = "queued"
 	rec.op.Message = "Decision accepted; queued to continue"
-	rec.op.UpdatedAt = time.Now().UTC()
+	rec.op.advanceUpdatedAt(time.Now())
 	m.queue = append(m.queue, id)
 	m.persistLocked(rec, true)
 	m.broadcastLocked(rec.op)
@@ -814,7 +817,7 @@ func (m *Manager) markArchiveArtifact(id, phase, message string) (Operation, boo
 	}
 	rec.op.Phase = phase
 	rec.op.Message = message
-	rec.op.UpdatedAt = time.Now().UTC()
+	rec.op.advanceUpdatedAt(time.Now())
 	m.persistLocked(rec, true)
 	rec.lastBroadcast = time.Now()
 	m.broadcastLocked(rec.op)
@@ -974,8 +977,7 @@ func (m *Manager) Close(ctx context.Context) error {
 			rec.op.Phase = "interrupted"
 			rec.op.Message = "Interrupted by worker shutdown"
 			rec.op.Cancellable = false
-			rec.op.UpdatedAt = now
-			rec.op.FinishedAt = timePointer(now)
+			rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(now))
 			m.persistLocked(rec, true)
 			m.broadcastLocked(rec.op)
 		} else if rec.cancel != nil && activeState(rec.op.State) {
@@ -1026,7 +1028,7 @@ func (m *Manager) updateProgress(id string, p ProgressUpdate) {
 		rec.op.Phase = p.Phase
 	}
 	rec.op.Message = p.Message
-	rec.op.UpdatedAt = now.UTC()
+	rec.op.advanceUpdatedAt(now)
 	m.updateTaskMetricsLocked(rec, now)
 
 	// Per-file copy/flush/publish transitions are telemetry, not durable task
@@ -1073,7 +1075,7 @@ func (m *Manager) setStatus(id string, state State, phase, message string) {
 		rec.op.ItemsDone, rec.op.ItemsTotal = 0, 0
 		resetTransferRate(rec)
 	}
-	rec.op.UpdatedAt = time.Now().UTC()
+	rec.op.advanceUpdatedAt(time.Now())
 	m.persistLocked(rec, true)
 	rec.lastBroadcast = time.Now()
 	m.broadcastLocked(rec.op)
@@ -1101,7 +1103,7 @@ func (m *Manager) refreshQueuePositionsLocked() {
 			continue
 		}
 		rec.op.QueuePosition = position
-		rec.op.UpdatedAt = time.Now().UTC()
+		rec.op.advanceUpdatedAt(time.Now())
 		m.persistLocked(rec, false)
 		m.broadcastLocked(rec.op)
 	}
@@ -1141,7 +1143,7 @@ func (m *Manager) updateTransferRate(id string) {
 		}
 		// Include time spent waiting for disk or the next upload chunk.
 		m.updateTaskMetricsLocked(rec, now)
-		rec.op.UpdatedAt = now.UTC()
+		rec.op.advanceUpdatedAt(now)
 		m.broadcastLocked(rec.op)
 		m.mu.Unlock()
 	}
