@@ -5,10 +5,10 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/kovidgoyal/imaging v1.9.0
-	golang.org/x/sys v0.50.0
-	modernc.org/sqlite v1.63.0
+	golang.org/x/sys v0.51.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
