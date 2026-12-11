@@ -120,7 +120,7 @@ func (m *Manager) replaceUndoLocked(id, reason string) error {
 		}
 		rec.op.UndoData, rec.op.UndoAvailable, rec.op.UndoExpiresAt = nil, false, nil
 		rec.op.UndoReason = reason
-		rec.op.UpdatedAt = time.Now().UTC()
+		rec.op.advanceUpdatedAt(time.Now())
 		m.broadcastLocked(rec.op)
 	}
 	return nil

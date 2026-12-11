@@ -68,10 +68,18 @@ func TestAwaitingDecisionCanBeCancelledOrInterruptedWithoutReplay(t *testing.T) 
 	}
 	cancelled := start()
 	waitForState(t, manager, cancelled.ID, StateAwaitingInput)
+	// Simulate a clock correction after the client saw the last update.
+	previousUpdate := time.Now().UTC().Add(time.Minute)
+	manager.mu.Lock()
+	manager.records[cancelled.ID].op.UpdatedAt = previousUpdate
+	manager.mu.Unlock()
 	if !manager.Cancel(cancelled.ID) {
 		t.Fatal("waiting task could not be cancelled")
 	}
-	waitForState(t, manager, cancelled.ID, StateCancelled)
+	result := waitForState(t, manager, cancelled.ID, StateCancelled)
+	if !result.UpdatedAt.After(previousUpdate) || result.FinishedAt == nil || !result.FinishedAt.Equal(result.UpdatedAt) {
+		t.Fatalf("cancellation did not advance the task timestamp past %s: %+v", previousUpdate, result)
+	}
 	interrupted := start()
 	waitForState(t, manager, interrupted.ID, StateAwaitingInput)
 	if err := manager.Close(context.Background()); err != nil {
