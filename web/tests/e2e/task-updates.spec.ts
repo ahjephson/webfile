@@ -197,6 +197,27 @@ test('delete progress switches from scanning to a counted bar and retains it dur
   await expect(progress).toHaveAttribute('aria-valuetext', '50 / 100 items')
 })
 
+test('multi-item copy and move details list source paths in active tasks and history', async ({ page }) => {
+  await taskFolder(page)
+  const sources = ['/docs/first/report.txt', '/docs/second/report.txt']
+  const destination = '/docs/destination'
+  const copy = { ...task('multiple-copy', 'running'), kind: 'copy', sources, destination }
+  const move = { ...task('multiple-move', 'completed'), kind: 'move', sources, destination, message: 'Move completed' }
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [copy, move] } }))
+  await page.goto('/#path=%2Fdocs')
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const panel = page.getByRole('complementary')
+  for (const name of ['Copy 2 items', 'Move 2 items']) {
+    const transfer = panel.getByRole('article').filter({ hasText: name })
+    const details = transfer.locator('details')
+    await expect(details).not.toHaveAttribute('open', '')
+    await details.getByText('Details', { exact: true }).click()
+    await expect(details.getByRole('listitem')).toHaveText(sources)
+    await expect(details.getByText(destination, { exact: true })).toBeVisible()
+  }
+  await expect(panel.getByText('Move completed', { exact: true })).toBeVisible()
+})
+
 test('transfer progress retains its main details without redundant file phase text', async ({ page }) => {
   const realtime = await taskFolder(page)
   const operation = { ...task('folder', 'running'), kind: 'move', phase: 'scanning', message: 'Scanning',

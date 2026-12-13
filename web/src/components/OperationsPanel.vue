@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
+import OperationDetails from './OperationDetails.vue'
 import type { FileOperation, VideoThumbnailJob } from '@/types/files'
 
 const props = defineProps<{
@@ -298,12 +299,7 @@ function formatDate(value?: string) {
               <p v-if="transferNotice(operation)" class="mt-1 text-xs text-zinc-400" role="status">{{ transferNotice(operation) }}</p>
               <p v-if="etaLabel(operation)" class="mt-1 text-xs text-zinc-400" role="status" data-task-eta>{{ etaLabel(operation) }}</p>
             </div>
-            <details v-if="operation.destination" class="mt-2 text-xs text-zinc-500">
-              <summary class="cursor-pointer select-none">Details</summary>
-              <dl class="mt-2 space-y-1">
-                <div v-if="operation.destination"><dt class="inline font-medium text-zinc-400">Destination:</dt> <dd class="inline break-all">{{ operation.destination }}</dd></div>
-              </dl>
-            </details>
+            <OperationDetails :operation="operation" class="mt-2" />
           </article>
         </div>
       </section>
@@ -335,13 +331,7 @@ function formatDate(value?: string) {
                 <p v-if="operation.cleanup_error" class="webfile-text-error text-xs">Cleanup: {{ operation.cleanup_error }}</p>
                 <p v-if="operation.undo_reason" class="mt-1 text-xs text-zinc-500">{{ operation.undo_reason }}</p>
                 <p v-if="canUndo(operation)" class="mt-1 text-xs text-zinc-500">Undo available until {{ formatDate(operation.undo_expires_at) }}</p>
-                <details v-if="operation.message || operation.destination" class="text-xs text-zinc-500">
-                  <summary class="cursor-pointer select-none">Details</summary>
-                  <dl class="mt-2 space-y-1">
-                    <div v-if="operation.message"><dt class="inline font-medium text-zinc-400">Result:</dt> <dd class="inline">{{ operation.message }}</dd></div>
-                    <div v-if="operation.destination"><dt class="inline font-medium text-zinc-400">Destination:</dt> <dd class="inline break-all">{{ operation.destination }}</dd></div>
-                  </dl>
-                </details>
+                <OperationDetails :operation="operation" show-result />
               </div>
               <div class="flex shrink-0 flex-col items-end gap-2">
                 <div class="flex items-start justify-end gap-1" data-task-actions>
