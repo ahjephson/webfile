@@ -94,7 +94,7 @@ func TestRestartRecoversAllActiveTasksBeyondHistoryLimit(t *testing.T) {
 	if len(stored) != 100 || len(manager.List()) != 100 {
 		t.Fatalf("finished retention after recovery: database=%d memory=%d", len(stored), len(manager.List()))
 	}
-	if manager.running != 0 || len(manager.queue) != 0 {
+	if manager.automaticID != "" || manager.manualID != "" || len(manager.queue) != 0 {
 		t.Fatal("recovered tasks were scheduled for replay")
 	}
 }
@@ -406,53 +406,30 @@ func TestEarlyTaskKeepsItsQueuePositionOnFallback(t *testing.T) {
 	waitForState(t, manager, early.ID, StateRunning)
 }
 
-func TestTasksRunAtMostOneOfEachKind(t *testing.T) {
+func TestOnlyOneRegularTaskStartsAutomatically(t *testing.T) {
 	manager := newManager(nil, 10, 2)
-	firstCopyStarted := make(chan struct{})
-	firstCopyRelease := make(chan struct{})
-	secondCopyStarted := make(chan struct{})
-	extractStarted := make(chan struct{})
-	extractRelease := make(chan struct{})
-
-	manager.Start("copy", nil, "", func(context.Context, Reporter) error {
-		close(firstCopyStarted)
-		<-firstCopyRelease
-		return nil
-	})
-	<-firstCopyStarted
-	second := manager.Start("copy", nil, "", func(context.Context, Reporter) error {
-		close(secondCopyStarted)
-		return nil
-	})
-	manager.Start("extract", nil, "", func(context.Context, Reporter) error {
-		close(extractStarted)
-		<-extractRelease
-		return nil
-	})
-
-	select {
-	case <-extractStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("different task kind did not use the second slot")
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	block := func(ctx context.Context, _ Reporter) error {
+		<-ctx.Done()
+		return ctx.Err()
 	}
-	select {
-	case <-secondCopyStarted:
-		t.Fatal("second copy ran concurrently with the first")
-	default:
+	copy := manager.StartTask("copy", nil, "", TaskOptions{Paths: []string{"/copy"}, Cancellable: true}, block)
+	extract := manager.StartTask("extract", nil, "", TaskOptions{Paths: []string{"/extract"}}, block)
+	archive := manager.StartTask("archive", nil, "", TaskOptions{Paths: []string{"/archive"}}, block)
+	if copy.State != StateRunning || extract.State != StateQueued || extract.QueuePosition != 1 || archive.State != StateQueued || archive.QueuePosition != 2 {
+		t.Fatalf("expected one running task and two queued tasks: %s, %s, %s", copy.State, extract.State, archive.State)
 	}
-	for _, operation := range manager.List() {
-		if operation.ID == second.ID && (operation.State != StateQueued || operation.QueuePosition != 1) {
-			t.Fatalf("second copy was not queued first: %#v", operation)
-		}
+	if op, err := manager.StartNow(archive.ID); err != nil || op.State != StateRunning {
+		t.Fatalf("could not explicitly start the queued archive: %+v %v", op, err)
 	}
-
-	close(firstCopyRelease)
-	select {
-	case <-secondCopyStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("second copy did not start when its kind became available")
+	if _, err := manager.StartNow(extract.ID); !errors.Is(err, errTaskSlotsBusy) {
+		t.Fatalf("both regular slots should be occupied: %v", err)
 	}
-	close(extractRelease)
+	if !manager.Cancel(copy.ID) {
+		t.Fatal("could not free the automatic slot")
+	}
+	waitForState(t, manager, extract.ID, StateRunning)
+	waitForState(t, manager, archive.ID, StateRunning)
 }
 
 func TestQueuedTasksCanBeReordered(t *testing.T) {

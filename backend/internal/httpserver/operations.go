@@ -485,8 +485,8 @@ func (s *Server) setOperationPaused(w http.ResponseWriter, r *http.Request, paus
 	writeJSON(w, http.StatusOK, op)
 }
 
-func (s *Server) startQueuedMove(w http.ResponseWriter, r *http.Request) {
-	op, err := s.ops.StartMoveNow(r.PathValue("id"))
+func (s *Server) startQueuedTask(w http.ResponseWriter, r *http.Request) {
+	op, err := s.ops.StartNow(r.PathValue("id"))
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return

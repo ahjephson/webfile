@@ -19,7 +19,7 @@ func TestSameFilesystemMovePassesUnrelatedQueuedTasks(t *testing.T) {
 	t.Cleanup(s.files.Close)
 	s.ops = operations.New(50)
 	t.Cleanup(func() { _ = s.ops.Close(context.Background()) })
-	for _, dir := range []string{"destination", "busy"} {
+	for _, dir := range []string{"destination", "busy", "archive-source"} {
 		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -35,7 +35,10 @@ func TestSameFilesystemMovePassesUnrelatedQueuedTasks(t *testing.T) {
 	}
 	options := operations.TaskOptions{Cancellable: true}
 	copy := s.startTask("copy", []string{"/Files/busy"}, "/Files/copy-output", options, block)
-	s.startTask("archive", []string{"/Files/busy"}, "", options, block)
+	archive := s.startTask("archive", []string{"/Files/archive-source"}, "", options, block)
+	if _, err := s.ops.StartNow(archive.ID); err != nil {
+		t.Fatal(err)
+	}
 	queued := s.startTask("copy", []string{"/Files/busy"}, "/Files/other-output", options, block)
 	if queued.State != operations.StateQueued || queued.QueuePosition != 1 {
 		t.Fatalf("copy was not first in the queue: %+v", queued)

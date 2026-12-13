@@ -116,9 +116,8 @@ func TestUndoUnavailableForOtherKindsAndFailedTasks(t *testing.T) {
 	}
 }
 
-func completedUndo(t *testing.T, m *Manager, kind string) Operation {
-	t.Helper()
-	op := m.Start(kind, nil, "", func(_ context.Context, r Reporter) error {
+func startUndoableTask(m *Manager, kind string) Operation {
+	return m.StartTask(kind, nil, "", TaskOptions{Cancellable: true, Paths: []string{"/" + kind}}, func(_ context.Context, r Reporter) error {
 		name, err := r.UndoJournalPath()
 		if err != nil {
 			return err
@@ -132,6 +131,11 @@ func completedUndo(t *testing.T, m *Manager, kind string) Operation {
 		r.KeepUndoJournal(func() { _ = os.Remove(name) })
 		return r.SetUndo(map[string]string{"journal": name}, "")
 	})
+}
+
+func completedUndo(t *testing.T, m *Manager, kind string) Operation {
+	t.Helper()
+	op := startUndoableTask(m, kind)
 	awaitTask(t, m, op.ID, StateCompleted)
 	current, _ := m.Get(op.ID)
 	if !current.UndoAvailable || current.UndoExpiresAt == nil {
@@ -182,14 +186,22 @@ func TestUndoLateCompletionCannotResurrectSupersededSet(t *testing.T) {
 	defer m.Close(context.Background())
 	started, release := make(chan struct{}), make(chan struct{})
 	var discarded atomic.Bool
-	first := m.Start("copy", nil, "", func(_ context.Context, r Reporter) error {
+	first := m.StartTask("copy", nil, "", TaskOptions{Cancellable: true, Paths: []string{"/copy"}}, func(ctx context.Context, r Reporter) error {
 		r.KeepUndoJournal(func() { discarded.Store(true) })
 		close(started)
-		<-release
-		return r.SetUndo(map[string]string{"old": "receipt"}, "")
+		select {
+		case <-release:
+			return r.SetUndo(map[string]string{"old": "receipt"}, "")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
 	<-started
-	second := completedUndo(t, m, "move")
+	second := startUndoableTask(m, "move")
+	if _, err := m.StartNow(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	awaitTask(t, m, second.ID, StateCompleted)
 	if !discarded.Load() {
 		t.Fatal("active old writer was not discarded")
 	}

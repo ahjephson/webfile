@@ -464,7 +464,7 @@ export const api = {
     return request<FileOperation>(`/api/fs/operations/${encodeURIComponent(id)}/${paused ? 'pause' : 'resume'}`, { method: 'POST' })
   },
 
-  startQueuedMove(id: string) {
+  startQueuedTask(id: string) {
     return request<FileOperation>(`/api/fs/operations/${encodeURIComponent(id)}/start`, { method: 'POST' })
   },
 

@@ -21,7 +21,7 @@ func TestPausedTaskDoesNotBlockOtherTasksAndCanCancel(t *testing.T) {
 	})
 	started := make(chan struct{})
 	step := make(chan struct{})
-	op := m.Start("copy", nil, "", func(ctx context.Context, r Reporter) error {
+	op := m.StartTask("copy", nil, "", TaskOptions{Paths: []string{"/copy"}, Cancellable: true}, func(ctx context.Context, r Reporter) error {
 		close(started)
 		select {
 		case <-ctx.Done():
@@ -39,7 +39,7 @@ func TestPausedTaskDoesNotBlockOtherTasksAndCanCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(step)
-	other := m.Start("delete", nil, "", func(context.Context, Reporter) error { return nil })
+	other := m.StartTask("delete", nil, "", TaskOptions{Paths: []string{"/delete"}}, func(context.Context, Reporter) error { return nil })
 	awaitTask(t, m, other.ID, StateCompleted)
 	paused, _ := m.Get(op.ID)
 	if !paused.Paused || paused.BytesDone != 0 {
@@ -99,31 +99,22 @@ func TestManualSecondMoveAndPauseReleaseAtCheckpoint(t *testing.T) {
 	if second.State != StateQueued {
 		t.Fatalf("second move should wait for explicit start: %+v", second)
 	}
-	if op, err := m.StartMoveNow(second.ID); err != nil || op.State != StateRunning {
+	if op, err := m.StartNow(second.ID); err != nil || op.State != StateRunning {
 		t.Fatalf("could not start a second move in the free slot: %+v %v", op, err)
 	}
 	overlap := m.StartTask("delete", nil, "", TaskOptions{Paths: []string{"/first/child"}}, block)
 	third := m.StartTask("move", nil, "", TaskOptions{Cancellable: true, Paths: []string{"/third"}}, block)
-	if _, err := m.StartMoveNow(third.ID); !errors.Is(err, errTaskSlotsBusy) {
+	if _, err := m.StartNow(third.ID); !errors.Is(err, errTaskSlotsBusy) {
 		t.Fatalf("third regular move should be refused: %v", err)
 	}
 	if _, err := m.SetPaused(first.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.StartMoveNow(third.ID); !errors.Is(err, errTaskSlotsBusy) {
+	if _, err := m.StartNow(third.ID); !errors.Is(err, errTaskSlotsBusy) {
 		t.Fatalf("pause released capacity before the worker reached a checkpoint: %v", err)
 	}
 	close(checkpoint)
-	for deadline := time.Now().Add(3 * time.Second); ; {
-		_, err := m.StartMoveNow(third.ID)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, errTaskSlotsBusy) || time.Now().After(deadline) {
-			t.Fatalf("paused move did not yield its slot: %v", err)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitForState(t, m, third.ID, StateRunning)
 	if op, _ := m.Get(overlap.ID); op.State != StateQueued {
 		t.Fatalf("another task used a paused move's reserved path: %+v", op)
 	}

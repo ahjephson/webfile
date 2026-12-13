@@ -1,15 +1,16 @@
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
-test('a queued move can be started from the task drawer', async ({ page }) => {
+test('a queued move shows its position and Start now while another task runs', async ({ page }) => {
   const move = {
     id: 'queued-move', kind: 'move', sources: ['/docs/report.txt'], destination: '/archive',
     state: 'queued', phase: 'queued', queue_position: 1, paused: false, cancellable: true,
     progress_done: 0, progress_total: 0, bytes_done: 0, bytes_total: 0,
     items_done: 0, items_total: 0, started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
   }
+  const copy = { ...move, id: 'active-copy', kind: 'copy', sources: ['/photos/photo.jpg'], state: 'running', phase: 'copying', queue_position: 0 }
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
-  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [move] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [copy, move] } }))
   await page.route('**/api/fs/operations/queued-move/start', route => {
     expect(route.request().method()).toBe('POST')
     Object.assign(move, { state: 'running', phase: 'running', queue_position: 0, updated_at: '2026-01-01T00:00:01Z' })
@@ -17,7 +18,11 @@ test('a queued move can be started from the task drawer', async ({ page }) => {
   })
   await page.goto('/')
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  const task = page.getByRole('complementary').getByRole('article').filter({ hasText: 'Move report.txt' })
+  const drawer = page.getByRole('complementary')
+  const task = drawer.getByRole('article').filter({ hasText: 'Move report.txt' })
+  await expect(drawer.getByRole('article').filter({ hasText: 'Copy photo.jpg' })).toHaveAttribute('data-task-state', 'running')
+  await expect(task).toHaveAttribute('data-task-state', 'queued')
+  await expect(task.getByText('Queue position 1', { exact: true })).toBeVisible()
   await task.getByRole('button', { name: 'Start now Move report.txt', exact: true }).click()
   await expect(task).toHaveAttribute('data-task-state', 'running')
   await expect(task.getByRole('button', { name: 'Pause Move report.txt', exact: true })).toBeVisible()

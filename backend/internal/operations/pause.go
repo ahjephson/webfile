@@ -17,8 +17,7 @@ func (m *Manager) transferParked(id string) {
 		return
 	}
 	rec.yieldedSlot = true
-	m.running--
-	m.runningKinds[rec.op.Kind]--
+	m.releaseRegularSlotLocked(id)
 	m.scheduleLocked()
 }
 
@@ -38,7 +37,7 @@ func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 	if rec.op.Paused == paused {
 		return cloneOperation(rec.op), nil
 	}
-	if !paused && rec.yieldedSlot && m.running >= m.maxConcurrent {
+	if !paused && rec.yieldedSlot && !m.hasFreeRegularSlotLocked() {
 		return Operation{}, errTaskSlotsBusy
 	}
 	if rec.control == nil {
@@ -54,8 +53,7 @@ func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 	if !paused {
 		if rec.yieldedSlot {
 			rec.yieldedSlot = false
-			m.running++
-			m.runningKinds[rec.op.Kind]++
+			m.acquireRegularSlotLocked(id)
 		}
 		m.updateTaskMetricsLocked(rec, now)
 	}

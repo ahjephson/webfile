@@ -101,7 +101,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/fs/operations", s.startOperation)
 	s.mux.HandleFunc("POST /api/fs/operations/cancel", s.cancelOperation)
 	s.mux.HandleFunc("POST /api/fs/operations/{id}/reorder", s.reorderOperation)
-	s.mux.HandleFunc("POST /api/fs/operations/{id}/start", s.startQueuedMove)
+	s.mux.HandleFunc("POST /api/fs/operations/{id}/start", s.startQueuedTask)
 	s.mux.HandleFunc("POST /api/fs/operations/{id}/pause", s.pauseOperation)
 	s.mux.HandleFunc("POST /api/fs/operations/{id}/resume", s.resumeOperation)
 	s.mux.HandleFunc("POST /api/fs/operations/{id}/password", s.submitOperationPassword)

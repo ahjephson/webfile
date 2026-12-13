@@ -1612,9 +1612,9 @@ async function toggleOperationPause(operation: FileOperation) {
   catch (err) { showError(err, operation.paused ? 'Could not resume task' : 'Could not pause task') }
 }
 
-async function startQueuedMove(operation: FileOperation) {
-  try { updateOperation(await api.startQueuedMove(operation.id)) }
-  catch (err) { showError(err, 'Could not start move') }
+async function startQueuedTask(operation: FileOperation) {
+  try { updateOperation(await api.startQueuedTask(operation.id)) }
+  catch (err) { showError(err, 'Could not start task') }
 }
 
 function chooseUpload() {
@@ -2233,6 +2233,6 @@ function operationLabel(value: string) {
       :hide-inaccessible="userPreferences.hide_inaccessible"
       @submit="submitTransfer"
     />
-    <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="operations" :thumbnail-jobs="thumbnailJobs" @undo="requestOperationUndo" @pause="toggleOperationPause" @start-move="startQueuedMove" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @cancel-thumbnail="cancelThumbnailJob" @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
+    <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="operations" :thumbnail-jobs="thumbnailJobs" @undo="requestOperationUndo" @pause="toggleOperationPause" @start-task="startQueuedTask" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @cancel-thumbnail="cancelThumbnailJob" @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
   </section>
 </template>

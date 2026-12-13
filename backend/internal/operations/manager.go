@@ -216,8 +216,8 @@ type Manager struct {
 	store          *Store
 	maxKeep        int
 	maxConcurrent  int
-	running        int
-	runningKinds   map[string]int
+	automaticID    string
+	manualID       string
 	earlyID        string
 	closed         bool
 	wg             sync.WaitGroup
@@ -297,7 +297,6 @@ func newManager(store *Store, maxKeep, maxConcurrent int) *Manager {
 		store:         store,
 		maxKeep:       maxKeep,
 		maxConcurrent: maxConcurrent,
-		runningKinds:  make(map[string]int),
 	}
 }
 
@@ -380,7 +379,7 @@ func (m *Manager) scheduleLocked() {
 				queueIndex, run, early = index, rec.runEarly, true
 				break
 			}
-			if m.running < m.maxConcurrent && m.runningKinds[rec.op.Kind] == 0 &&
+			if m.automaticID == "" &&
 				!m.hasActivePathConflictLocked(rec, true) {
 				queueIndex, run = index, rec.run
 				break
@@ -402,8 +401,7 @@ func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
 		m.earlyID = id
 	} else {
 		m.removeFromQueueLocked(id)
-		m.running++
-		m.runningKinds[kind]++
+		m.acquireRegularSlotLocked(id)
 		if (kind == "copy" || kind == "move") && len(rec.paths) > 0 {
 			ctx = taskcontrol.OnPark(ctx, func() { m.transferParked(id) })
 		}
@@ -422,16 +420,15 @@ func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
 	go m.execute(ctx, id, kind, run, early)
 }
 
-// StartMoveNow admits a queued move into a free regular slot, even when
-// another move is already using the other regular slot.
-func (m *Manager) StartMoveNow(id string) (Operation, error) {
+// StartNow admits an eligible queued task into a free regular slot.
+func (m *Manager) StartNow(id string) (Operation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec := m.records[id]
-	if m.closed || rec == nil || rec.op.Kind != "move" || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
-		return Operation{}, errors.New("only an unpaused queued move can be started now")
+	if m.closed || rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
+		return Operation{}, errors.New("only an unpaused queued task can be started now")
 	}
-	if m.running >= m.maxConcurrent {
+	if !m.hasFreeRegularSlotLocked() {
 		return Operation{}, errTaskSlotsBusy
 	}
 	for _, queuedID := range m.queue {
@@ -439,11 +436,11 @@ func (m *Manager) StartMoveNow(id string) (Operation, error) {
 			break
 		}
 		if other := m.records[queuedID]; other != nil && taskPathsOverlap(rec.paths, other.paths) {
-			return Operation{}, errors.New("this move uses paths needed by an earlier queued task")
+			return Operation{}, errors.New("this task uses paths needed by an earlier queued task")
 		}
 	}
 	if m.hasActivePathConflictLocked(rec, false) {
-		return Operation{}, errors.New("this move uses paths needed by an active task")
+		return Operation{}, errors.New("this task uses paths needed by an active task")
 	}
 	m.startQueuedLocked(rec, rec.run, false)
 	return cloneOperation(rec.op), nil
@@ -466,7 +463,7 @@ func (m *Manager) hasActivePathConflictLocked(rec *record, reservedOnly bool) bo
 		if other == rec || other.external || other.op.State == StateQueued || !activeState(other.op.State) {
 			continue
 		}
-		if (!reservedOnly || id == m.earlyID || other.yieldedSlot) && taskPathsOverlap(rec.paths, other.paths) {
+		if (!reservedOnly || id == m.earlyID || id == m.manualID || other.yieldedSlot) && taskPathsOverlap(rec.paths, other.paths) {
 			return true
 		}
 	}
@@ -487,7 +484,27 @@ func taskPathsOverlap(first, second []string) bool {
 	return false
 }
 
-func (m *Manager) releaseSlotLocked(id, kind string, early, requeue bool) {
+func (m *Manager) hasFreeRegularSlotLocked() bool {
+	return m.automaticID == "" || (m.maxConcurrent > 1 && m.manualID == "")
+}
+
+func (m *Manager) acquireRegularSlotLocked(id string) {
+	if m.automaticID == "" {
+		m.automaticID = id
+	} else {
+		m.manualID = id
+	}
+}
+
+func (m *Manager) releaseRegularSlotLocked(id string) {
+	if m.automaticID == id {
+		m.automaticID = ""
+	} else if m.manualID == id {
+		m.manualID = ""
+	}
+}
+
+func (m *Manager) releaseSlotLocked(id string, early, requeue bool) {
 	if early {
 		m.earlyID = ""
 		if !requeue {
@@ -495,12 +512,7 @@ func (m *Manager) releaseSlotLocked(id, kind string, early, requeue bool) {
 		}
 		return
 	}
-	if rec := m.records[id]; rec == nil || !rec.yieldedSlot {
-		m.running--
-		m.runningKinds[kind]--
-	} else {
-		rec.yieldedSlot = false
-	}
+	m.releaseRegularSlotLocked(id)
 }
 
 func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, early bool) {
@@ -518,7 +530,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 	m.mu.Lock()
 	rec := m.records[id]
 	if rec == nil {
-		m.releaseSlotLocked(id, kind, early, false)
+		m.releaseSlotLocked(id, early, false)
 		m.scheduleLocked()
 		m.mu.Unlock()
 		return
@@ -531,7 +543,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 		rec.op.Phase = "queued"
 		rec.op.Message = "Queued"
 		resetTransferRate(rec)
-		m.releaseSlotLocked(id, kind, early, true)
+		m.releaseSlotLocked(id, early, true)
 		m.refreshQueuePositionsLocked()
 		m.scheduleLocked()
 		m.mu.Unlock()
@@ -549,7 +561,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 		resetTransferRate(rec)
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
-		m.releaseSlotLocked(id, kind, early, false)
+		m.releaseSlotLocked(id, early, false)
 		m.scheduleLocked()
 		m.mu.Unlock()
 		return
@@ -623,7 +635,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
 	}
-	m.releaseSlotLocked(id, kind, early, false)
+	m.releaseSlotLocked(id, early, false)
 	m.trimLocked()
 	m.scheduleLocked()
 	m.mu.Unlock()
