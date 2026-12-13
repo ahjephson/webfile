@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
-test('a queued move shows its position and Start now while another task runs', async ({ page }) => {
+test('queued task actions stay in More actions while another task runs', async ({ page }) => {
   const move = {
     id: 'queued-move', kind: 'move', sources: ['/docs/report.txt'], destination: '/archive',
     state: 'queued', phase: 'queued', queue_position: 1, paused: false, cancellable: true,
@@ -23,7 +23,21 @@ test('a queued move shows its position and Start now while another task runs', a
   await expect(drawer.getByRole('article').filter({ hasText: 'Copy photo.jpg' })).toHaveAttribute('data-task-state', 'running')
   await expect(task).toHaveAttribute('data-task-state', 'queued')
   await expect(task.getByText('Queue position 1', { exact: true })).toBeVisible()
-  await task.getByRole('button', { name: 'Start now Move report.txt', exact: true }).click()
+  await expect(task.getByRole('button', { name: 'Move Move report.txt up', exact: true })).toBeVisible()
+  await expect(task.getByRole('button', { name: 'Move Move report.txt down', exact: true })).toBeVisible()
+  await expect(task.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+  await expect(task.getByRole('button', { name: /Start now|Hold/ })).toHaveCount(0)
+  const more = task.getByRole('button', { name: 'More actions for Move report.txt', exact: true })
+  const menu = page.getByRole('menu', { name: 'More task actions' })
+  await more.press('Enter')
+  await expect(more).toHaveAttribute('aria-expanded', 'true')
+  await expect(menu.getByRole('menuitem', { name: 'Hold', exact: true })).toBeVisible()
+  await menu.press('Escape')
+  await expect(menu).toBeHidden()
+  await expect(drawer).toBeVisible()
+  await expect(more).toBeFocused()
+  await more.click()
+  await menu.getByRole('menuitem', { name: 'Start now', exact: true }).click()
   await expect(task).toHaveAttribute('data-task-state', 'running')
   await expect(task.getByRole('button', { name: 'Pause Move report.txt', exact: true })).toBeVisible()
 })
@@ -53,14 +67,19 @@ test('queued holds and running pauses persist after reload', async ({ page }) =>
   await page.goto('/')
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
   const drawer = page.getByRole('complementary')
+  const menu = page.getByRole('menu', { name: 'More task actions' })
   for (const { kind, state } of tasks) {
     const label = `${kind[0]!.toUpperCase()}${kind.slice(1)} ${kind}.bin`
     const queued = state === 'queued'
     const card = drawer.getByRole('article').filter({ hasText: label })
-    await card.getByRole('button', { name: `${queued ? 'Hold' : 'Pause'} ${label}`, exact: true }).click()
+    if (queued) {
+      await card.getByRole('button', { name: `More actions for ${label}`, exact: true }).click()
+      await menu.getByRole('menuitem', { name: 'Hold', exact: true }).click()
+    } else {
+      await card.getByRole('button', { name: `Pause ${label}`, exact: true }).click()
+    }
     await expect(card).toHaveAttribute('data-task-state', queued ? 'held' : 'paused')
     await expect(card.getByText(queued ? 'held' : 'paused', { exact: true }).first()).toBeVisible()
-    if (queued) await expect(card.getByRole('button', { name: `Start now ${label}`, exact: true })).toHaveCount(0)
   }
   await expect(drawer.locator('[data-thumbnail-job]')).toHaveCount(1)
   await expect(drawer.locator('[data-thumbnail-job]').getByRole('button', { name: /Hold|Pause|Resume/i })).toHaveCount(0)
@@ -71,8 +90,15 @@ test('queued holds and running pauses persist after reload', async ({ page }) =>
     const queued = state === 'queued'
     const card = drawer.getByRole('article').filter({ hasText: label })
     await expect(card).toHaveAttribute('data-task-state', queued ? 'held' : 'paused')
-    await card.getByRole('button', { name: `${queued ? 'Release hold on' : 'Resume'} ${label}`, exact: true }).click()
-    await expect(card.getByRole('button', { name: `${queued ? 'Hold' : 'Pause'} ${label}`, exact: true })).toBeVisible()
+    if (queued) {
+      await card.getByRole('button', { name: `More actions for ${label}`, exact: true }).click()
+      await expect(menu.getByRole('menuitem', { name: 'Start now', exact: true })).toHaveCount(0)
+      await menu.getByRole('menuitem', { name: 'Release hold', exact: true }).click()
+      await expect(card).toHaveAttribute('data-task-state', 'queued')
+    } else {
+      await card.getByRole('button', { name: `Resume ${label}`, exact: true }).click()
+      await expect(card.getByRole('button', { name: `Pause ${label}`, exact: true })).toBeVisible()
+    }
   }
 })
 

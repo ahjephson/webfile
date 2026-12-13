@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Button from 'primevue/button'
 import Drawer from 'primevue/drawer'
+import Menu from 'primevue/menu'
+import type { MenuItem } from 'primevue/menuitem'
 import OperationDetails from './OperationDetails.vue'
 import type { FileOperation, VideoThumbnailJob } from '@/types/files'
 
@@ -35,6 +37,45 @@ const activeTasks = computed(() => props.operations.filter(active).sort((a, b) =
 }))
 const history = computed(() => ordered.value.filter(operation => !active(operation)))
 const maxQueuePosition = computed(() => Math.max(0, ...activeTasks.value.map(operation => operation.queue_position ?? 0)))
+const queueMenuId = useId()
+const queueMenu = ref<InstanceType<typeof Menu> | null>(null)
+const queueMenuOperationId = ref<string | null>(null)
+const queueActions = computed<MenuItem[]>(() => {
+  const operation = props.operations.find(item => item.id === queueMenuOperationId.value)
+  if (operation?.state !== 'queued') return []
+
+  const actions: MenuItem[] = []
+  if (operation.kind !== 'upload' && !operation.paused) {
+    actions.push({ label: 'Start now', icon: 'pi pi-play', command: () => emit('start-task', operation) })
+  }
+  if (operation.cancellable) {
+    actions.push({
+      label: operation.paused ? 'Release hold' : 'Hold',
+      icon: operation.paused ? 'pi pi-lock-open' : 'pi pi-lock',
+      command: () => emit('pause', operation),
+    })
+  }
+  return actions
+})
+
+function toggleQueueMenu(event: MouseEvent, operation: FileOperation) {
+  const trigger = event.currentTarget as HTMLElement
+  // A touch can finish scrolling the drawer just as the button is activated.
+  // Let that scroll settle before PrimeVue starts watching for scroll to dismiss.
+  requestAnimationFrame(() => {
+    if (!props.visible || !trigger.isConnected) return
+    queueMenuOperationId.value = operation.id
+    queueMenu.value?.toggle(event, trigger)
+  })
+}
+
+watch(queueActions, actions => {
+  if (!actions.length) queueMenu.value?.hide()
+})
+watch(() => props.visible, visible => {
+  if (!visible) queueMenuOperationId.value = null
+})
+
 const processingThumbnailStates = ['probing', 'generating', 'publishing']
 const visibleThumbnailJobs = computed(() => props.thumbnailJobs
   .filter(job => !['settling', 'ready', 'cancelled'].includes(job.state))
@@ -193,6 +234,11 @@ function formatDate(value?: string) {
 
 <template>
   <Drawer :visible="visible" position="right" header="Tasks" :style="{ width: 'min(32rem, 94vw)' }" @update:visible="emit('update:visible', $event)">
+    <Menu
+      :id="queueMenuId" ref="queueMenu" popup :model="queueActions" :base-z-index="1100" aria-label="More task actions"
+      :pt="{ list: { onKeydown: (event: KeyboardEvent) => { if (event.key === 'Escape') event.stopPropagation() } }, transition: { css: false } }"
+      @hide="queueMenuOperationId = null"
+    />
     <div ref="taskPanelContent">
       <div v-if="ordered.length === 0 && visibleThumbnailJobs.length === 0" class="py-12 text-center text-sm text-zinc-500">No tasks yet.</div>
       <div v-else class="space-y-5">
@@ -273,11 +319,15 @@ function formatDate(value?: string) {
               <div v-if="operation.state === 'queued'" class="flex items-center justify-between gap-3 text-xs text-zinc-500">
                 <span>{{ operation.kind === 'upload' ? 'Waiting to upload' : `Queue position ${operation.queue_position}` }}</span>
                 <div class="flex flex-wrap items-center justify-end gap-1">
-                  <Button v-if="operation.kind !== 'upload' && !operation.paused" label="Start now" :aria-label="`Start now ${label(operation)}`" size="small" severity="secondary" text @click="emit('start-task', operation)" />
-                  <Button v-if="operation.cancellable" :label="operation.paused ? 'Release hold' : 'Hold'" :icon="operation.paused ? 'pi pi-lock-open' : 'pi pi-lock'" :aria-label="`${operation.paused ? 'Release hold on' : 'Hold'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move up'" icon="pi pi-arrow-up" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) <= 1" :aria-label="`Move ${label(operation)} up`" @click="emit('reorder', operation.id, 'up')" />
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move down'" icon="pi pi-arrow-down" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) >= maxQueuePosition" :aria-label="`Move ${label(operation)} down`" @click="emit('reorder', operation.id, 'down')" />
                   <Button label="Cancel" size="small" severity="secondary" text @click="emit('cancel', operation)" />
+                  <Button
+                    v-if="operation.cancellable || (operation.kind !== 'upload' && !operation.paused)" v-tooltip.top="'More actions'"
+                    icon="pi pi-ellipsis-v" size="small" severity="secondary" text aria-haspopup="menu" :aria-controls="queueMenuId"
+                    :aria-label="`More actions for ${label(operation)}`" :aria-expanded="queueMenuOperationId === operation.id"
+                    @click="toggleQueueMenu($event, operation)"
+                  />
                 </div>
               </div>
               <div v-else-if="percent(operation) !== null && (operation.state === 'running' || operation.kind === 'delete')" class="h-2 overflow-hidden rounded bg-zinc-800" role="progressbar" :aria-label="`${label(operation)} progress`" :aria-valuenow="percent(operation) ?? undefined" :aria-valuetext="formatProgress(operation)" aria-valuemin="0" aria-valuemax="100">
