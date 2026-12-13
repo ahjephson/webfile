@@ -7,6 +7,21 @@ import (
 	"webfile/internal/taskcontrol"
 )
 
+var errTaskSlotsBusy = errors.New("Regular task slots are busy. Pause a copy or move, or wait for a slot.")
+
+func (m *Manager) transferParked(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.records[id]
+	if m.closed || rec == nil || rec.op.State != StateRunning || !rec.op.Paused || rec.yieldedSlot {
+		return
+	}
+	rec.yieldedSlot = true
+	m.running--
+	m.runningKinds[rec.op.Kind]--
+	m.scheduleLocked()
+}
+
 func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -23,6 +38,9 @@ func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 	if rec.op.Paused == paused {
 		return cloneOperation(rec.op), nil
 	}
+	if !paused && rec.yieldedSlot && m.running >= m.maxConcurrent {
+		return Operation{}, errTaskSlotsBusy
+	}
 	if rec.control == nil {
 		rec.control = taskcontrol.New()
 	}
@@ -34,6 +52,11 @@ func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 	rec.op.advanceUpdatedAt(now)
 	resetTransferRate(rec)
 	if !paused {
+		if rec.yieldedSlot {
+			rec.yieldedSlot = false
+			m.running++
+			m.runningKinds[rec.op.Kind]++
+		}
 		m.updateTaskMetricsLocked(rec, now)
 	}
 	m.persistLocked(rec, true)

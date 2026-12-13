@@ -485,6 +485,15 @@ func (s *Server) setOperationPaused(w http.ResponseWriter, r *http.Request, paus
 	writeJSON(w, http.StatusOK, op)
 }
 
+func (s *Server) startQueuedMove(w http.ResponseWriter, r *http.Request) {
+	op, err := s.ops.StartMoveNow(r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, op)
+}
+
 func (s *Server) reorderOperation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Direction string `json:"direction"`

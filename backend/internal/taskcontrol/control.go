@@ -7,6 +7,7 @@ import (
 )
 
 type contextKey struct{}
+type parkObserverKey struct{}
 
 type Control struct {
 	mu        sync.Mutex
@@ -19,6 +20,20 @@ func New() *Control { return &Control{changed: make(chan struct{}), processes: m
 
 func With(ctx context.Context, control *Control) context.Context {
 	return context.WithValue(ctx, contextKey{}, control)
+}
+
+// OnPark observes the worker reaching a pause checkpoint before it blocks.
+func OnPark(ctx context.Context, observe func()) context.Context {
+	return context.WithValue(ctx, parkObserverKey{}, observe)
+}
+
+// FinishBatch lets the parent reach the pause checkpoint after its bounded
+// group of workers joins. The workers still observe cancellation.
+func FinishBatch(ctx context.Context) context.Context {
+	if ctx.Value(parkObserverKey{}) != nil {
+		return With(ctx, nil)
+	}
+	return ctx
 }
 
 func from(ctx context.Context) *Control {
@@ -41,6 +56,9 @@ func Wait(ctx context.Context) error {
 		control.mu.Unlock()
 		if !paused {
 			return ctx.Err()
+		}
+		if observe, ok := ctx.Value(parkObserverKey{}).(func()); ok {
+			observe()
 		}
 		select {
 		case <-ctx.Done():

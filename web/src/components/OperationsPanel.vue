@@ -14,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   undo: [operation: FileOperation]
   pause: [operation: FileOperation]
+  'start-move': [operation: FileOperation]
   'update:visible': [value: boolean]
   cancel: [operation: FileOperation]
   reorder: [id: string, direction: 'up' | 'down']
@@ -272,7 +273,8 @@ function formatDate(value?: string) {
             <div class="mt-3">
               <div v-if="operation.state === 'queued'" class="flex items-center justify-between gap-3 text-xs text-zinc-500">
                 <span>{{ operation.kind === 'upload' ? 'Waiting to upload' : `Queue position ${operation.queue_position}` }}</span>
-                <div class="flex items-center gap-1">
+                <div class="flex flex-wrap items-center justify-end gap-1">
+                  <Button v-if="operation.kind === 'move' && !operation.paused" label="Start now" :aria-label="`Start now ${label(operation)}`" size="small" severity="secondary" text @click="emit('start-move', operation)" />
                   <Button v-if="operation.cancellable" :label="operation.paused ? 'Resume' : 'Pause'" :icon="operation.paused ? 'pi pi-play' : 'pi pi-pause'" :aria-label="`${operation.paused ? 'Resume' : 'Pause'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move up'" icon="pi pi-arrow-up" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) <= 1" :aria-label="`Move ${label(operation)} up`" @click="emit('reorder', operation.id, 'up')" />
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move down'" icon="pi pi-arrow-down" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) >= maxQueuePosition" :aria-label="`Move ${label(operation)} down`" @click="emit('reorder', operation.id, 'down')" />

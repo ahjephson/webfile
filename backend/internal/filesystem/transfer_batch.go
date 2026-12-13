@@ -81,6 +81,7 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 	var workers sync.WaitGroup
 	results := make([]error, len(batch))
 	published := make([]os.FileInfo, len(batch))
+	batchContext := taskcontrol.FinishBatch(ctx)
 	for index, copy := range batch {
 		workers.Add(1)
 		go func() {
@@ -94,7 +95,7 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 				reported = worker.bytes
 				emit(phase, message)
 			}
-			results[index] = worker.copyItem(ctx, copy.source, copy.target, copy.item.target, copy.info, nil, false, report)
+			results[index] = worker.copyItem(batchContext, copy.source, copy.target, copy.item.target, copy.info, nil, false, report)
 			published[index] = worker.published
 			if results[index] != nil {
 				progressMu.Lock()

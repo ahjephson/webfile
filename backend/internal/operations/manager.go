@@ -191,6 +191,7 @@ type record struct {
 	run                RunFunc
 	runEarly           RunFunc
 	paths              []string
+	yieldedSlot        bool
 	cleanup            CleanupFunc
 	cancel             context.CancelFunc
 	external           bool
@@ -380,7 +381,7 @@ func (m *Manager) scheduleLocked() {
 				break
 			}
 			if m.running < m.maxConcurrent && m.runningKinds[rec.op.Kind] == 0 &&
-				(m.earlyID == "" || !taskPathsOverlap(rec.paths, m.records[m.earlyID].paths)) {
+				!m.hasActivePathConflictLocked(rec, true) {
 				queueIndex, run = index, rec.run
 				break
 			}
@@ -388,31 +389,64 @@ func (m *Manager) scheduleLocked() {
 		if queueIndex < 0 {
 			return
 		}
-		id := m.queue[queueIndex]
-		rec := m.records[id]
-		// Keep the early task's place until it is done or needs a regular slot.
-		if early {
-			m.earlyID = id
-		} else {
-			m.removeFromQueueLocked(id)
-			m.running++
-			m.runningKinds[rec.op.Kind]++
-		}
-		rec.runEarly = nil
-		rec.op.QueuePosition = 0
-		ctx, cancel := context.WithCancel(context.Background())
-		ctx = taskcontrol.With(ctx, rec.control)
-		rec.cancel = cancel
-		rec.op.State = StateRunning
-		rec.op.Phase = "running"
-		rec.op.Message = "Starting"
-		rec.op.advanceUpdatedAt(time.Now())
-		m.persistLocked(rec, true)
-		m.broadcastLocked(rec.op)
-		m.refreshQueuePositionsLocked()
-		m.wg.Add(1)
-		go m.execute(ctx, id, rec.op.Kind, run, early)
+		m.startQueuedLocked(m.records[m.queue[queueIndex]], run, early)
 	}
+}
+
+func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
+	id, kind := rec.op.ID, rec.op.Kind
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx = taskcontrol.With(ctx, rec.control)
+	// Keep the early task's place until it is done or needs a regular slot.
+	if early {
+		m.earlyID = id
+	} else {
+		m.removeFromQueueLocked(id)
+		m.running++
+		m.runningKinds[kind]++
+		if (kind == "copy" || kind == "move") && len(rec.paths) > 0 {
+			ctx = taskcontrol.OnPark(ctx, func() { m.transferParked(id) })
+		}
+	}
+	rec.runEarly = nil
+	rec.op.QueuePosition = 0
+	rec.cancel = cancel
+	rec.op.State = StateRunning
+	rec.op.Phase = "running"
+	rec.op.Message = "Starting"
+	rec.op.advanceUpdatedAt(time.Now())
+	m.persistLocked(rec, true)
+	m.broadcastLocked(rec.op)
+	m.refreshQueuePositionsLocked()
+	m.wg.Add(1)
+	go m.execute(ctx, id, kind, run, early)
+}
+
+// StartMoveNow admits a queued move into a free regular slot, even when
+// another move is already using the other regular slot.
+func (m *Manager) StartMoveNow(id string) (Operation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.records[id]
+	if m.closed || rec == nil || rec.op.Kind != "move" || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
+		return Operation{}, errors.New("only an unpaused queued move can be started now")
+	}
+	if m.running >= m.maxConcurrent {
+		return Operation{}, errTaskSlotsBusy
+	}
+	for _, queuedID := range m.queue {
+		if queuedID == id {
+			break
+		}
+		if other := m.records[queuedID]; other != nil && taskPathsOverlap(rec.paths, other.paths) {
+			return Operation{}, errors.New("this move uses paths needed by an earlier queued task")
+		}
+	}
+	if m.hasActivePathConflictLocked(rec, false) {
+		return Operation{}, errors.New("this move uses paths needed by an active task")
+	}
+	m.startQueuedLocked(rec, rec.run, false)
+	return cloneOperation(rec.op), nil
 }
 
 func (m *Manager) canRunEarlyLocked(rec *record, index int) bool {
@@ -424,12 +458,19 @@ func (m *Manager) canRunEarlyLocked(rec *record, index int) bool {
 			return false
 		}
 	}
-	for _, other := range m.records {
-		if other != rec && !other.external && other.op.State != StateQueued && activeState(other.op.State) && taskPathsOverlap(rec.paths, other.paths) {
-			return false
+	return !m.hasActivePathConflictLocked(rec, false)
+}
+
+func (m *Manager) hasActivePathConflictLocked(rec *record, reservedOnly bool) bool {
+	for id, other := range m.records {
+		if other == rec || other.external || other.op.State == StateQueued || !activeState(other.op.State) {
+			continue
+		}
+		if (!reservedOnly || id == m.earlyID || other.yieldedSlot) && taskPathsOverlap(rec.paths, other.paths) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func taskPathsOverlap(first, second []string) bool {
@@ -454,8 +495,12 @@ func (m *Manager) releaseSlotLocked(id, kind string, early, requeue bool) {
 		}
 		return
 	}
-	m.running--
-	m.runningKinds[kind]--
+	if rec := m.records[id]; rec == nil || !rec.yieldedSlot {
+		m.running--
+		m.runningKinds[kind]--
+	} else {
+		rec.yieldedSlot = false
+	}
 }
 
 func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, early bool) {
