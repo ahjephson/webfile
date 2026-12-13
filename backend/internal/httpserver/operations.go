@@ -35,6 +35,30 @@ func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"operations": s.ops.List()})
 }
 
+func (s *Server) startTask(kind string, sources []string, destination string, options operations.TaskOptions, run operations.RunFunc) operations.Operation {
+	resolver := s.files.Resolver()
+	paths := make([]string, 0, len(sources)+1)
+	for _, virtual := range append(append([]string(nil), sources...), destination) {
+		if virtual == "" {
+			continue
+		}
+		_, entry, entryErr := resolver.ResolveForCreate(virtual)
+		_, resolved, resolvedErr := resolver.ResolveExisting(virtual)
+		if entryErr != nil && resolvedErr != nil {
+			paths = nil
+			break
+		}
+		if entryErr == nil {
+			paths = append(paths, entry)
+		}
+		if resolvedErr == nil && resolved != entry {
+			paths = append(paths, resolved)
+		}
+	}
+	options.Paths = paths
+	return s.ops.StartTask(kind, sources, destination, options, run)
+}
+
 func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 	var req operationRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -57,17 +81,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 		}
 		transfer := s.files.NewTransfer(req.Kind, req.Sources, req.Destination)
 		journalPrepared := false
-		op := s.ops.StartTask(req.Kind, req.Sources, req.Destination, operations.TaskOptions{
-			Cancellable:   true,
-			CleanupPolicy: "The incomplete item is removed. Items completed before cancellation are retained.",
-			InputHandler: func(data json.RawMessage) error {
-				var decision filesystem.ConflictDecision
-				if err := json.Unmarshal(data, &decision); err != nil {
-					return err
-				}
-				return transfer.Decide(decision)
-			},
-		}, func(ctx context.Context, reporter operations.Reporter) error {
+		run := func(ctx context.Context, reporter operations.Reporter, renameOnly bool) error {
 			if !journalPrepared {
 				journalPrepared = true
 				name, err := reporter.UndoJournalPath()
@@ -80,9 +94,16 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			ctx = filesystem.WithCopyChunkSize(ctx, req.CopyChunkMiB*1024*1024)
-			err := transfer.Run(ctx, func(p filesystem.TransferProgress) {
+			runTransfer := transfer.Run
+			if renameOnly {
+				runTransfer = transfer.RunRenameOnly
+			}
+			err := runTransfer(ctx, func(p filesystem.TransferProgress) {
 				reporter.UpdatePhase(p.Phase, p.BytesDone, p.BytesTotal, p.ItemsDone, p.ItemsTotal, p.Message)
 			})
+			if errors.Is(err, filesystem.ErrMoveNeedsQueue) {
+				return operations.ErrUseRegularQueue
+			}
 			var conflict *filesystem.TransferConflict
 			if errors.As(err, &conflict) {
 				if err := reporter.SetInput(conflict); err != nil {
@@ -99,6 +120,25 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			}
 			transfer.DiscardUndo()
 			return err
+		}
+		options := operations.TaskOptions{
+			Cancellable:   true,
+			CleanupPolicy: "The incomplete item is removed. Items completed before cancellation are retained.",
+			InputHandler: func(data json.RawMessage) error {
+				var decision filesystem.ConflictDecision
+				if err := json.Unmarshal(data, &decision); err != nil {
+					return err
+				}
+				return transfer.Decide(decision)
+			},
+		}
+		if transfer.CanRenameOnly(r.Context()) {
+			options.RunEarly = func(ctx context.Context, reporter operations.Reporter) error {
+				return run(ctx, reporter, true)
+			}
+		}
+		op := s.startTask(req.Kind, req.Sources, req.Destination, options, func(ctx context.Context, reporter operations.Reporter) error {
+			return run(ctx, reporter, false)
 		})
 		writeJSON(w, http.StatusAccepted, op)
 
@@ -107,7 +147,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sources are required"})
 			return
 		}
-		op := s.ops.StartTask(req.Kind, req.Sources, "", operations.TaskOptions{
+		op := s.startTask(req.Kind, req.Sources, "", operations.TaskOptions{
 			Cancellable:   true,
 			CleanupPolicy: "Deleted items cannot be recovered. Cancellation keeps items not yet deleted.",
 		}, func(ctx context.Context, reporter operations.Reporter) error {
@@ -213,7 +253,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		source := filesystem.CleanVirtual(req.Sources[0])
-		op := s.ops.StartTask("archive", []string{source}, "", operations.TaskOptions{
+		op := s.startTask("archive", []string{source}, "", operations.TaskOptions{
 			Cancellable:   true,
 			CleanupPolicy: "The incomplete archive is removed. A completed archive is removed after it is downloaded.",
 			Cleanup: func(_ context.Context, operation operations.Operation) error {
@@ -260,7 +300,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) startExtractOperation(source, destination string, policy archive.ExistingFilePolicy, deleteArchive bool) operations.Operation {
 	var recoveryError error
-	return s.ops.StartTask("extract", []string{source}, destination, operations.TaskOptions{
+	return s.startTask("extract", []string{source}, destination, operations.TaskOptions{
 		Cancellable:   true,
 		CleanupPolicy: "Publication is rolled back on cancellation. If restoration fails, recovery files are retained and their location is reported.",
 		Cleanup:       func(context.Context, operations.Operation) error { return recoveryError },

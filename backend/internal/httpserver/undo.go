@@ -42,7 +42,7 @@ func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Undo is unavailable for this task."})
 		return
 	}
-	op := s.ops.StartTask("undo_"+original.Kind, original.Sources, original.Destination, operations.TaskOptions{
+	op := s.startTask("undo_"+original.Kind, original.Sources, original.Destination, operations.TaskOptions{
 		OnFinish:      func() { _ = reader.Close() },
 		Cancellable:   true,
 		CleanupPolicy: "Items already undone are kept. Remaining items stay in place. Undo cannot be retried.",

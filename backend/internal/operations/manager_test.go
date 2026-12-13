@@ -363,6 +363,49 @@ func TestTasksQueueAtConfiguredConcurrency(t *testing.T) {
 	}
 }
 
+func TestEarlyTaskKeepsItsQueuePositionOnFallback(t *testing.T) {
+	manager := newManager(nil, 10, 1)
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	block := func(ctx context.Context, _ Reporter) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	options := TaskOptions{Paths: []string{"/copy"}, Cancellable: true}
+	first := manager.StartTask("copy", nil, "", options, block)
+	second := manager.StartTask("copy", nil, "", options, block)
+	fallback := make(chan struct{})
+	early := manager.StartTask("move", nil, "", TaskOptions{
+		Paths: []string{"/move"},
+		RunEarly: func(ctx context.Context, _ Reporter) error {
+			select {
+			case <-fallback:
+				return ErrUseRegularQueue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}, block)
+	last := manager.StartTask("move", nil, "", TaskOptions{Paths: []string{"/later"}}, block)
+	if early.State != StateRunning || last.QueuePosition != 2 {
+		t.Fatalf("early move should run without occupying a queue position: early=%+v last=%+v", early, last)
+	}
+	close(fallback)
+	if op := waitForState(t, manager, early.ID, StateQueued); op.QueuePosition != 2 {
+		t.Fatalf("move did not return to its original queue position: %+v", op)
+	}
+	if op, _ := manager.Get(last.ID); op.QueuePosition != 3 {
+		t.Fatalf("later task jumped the queue: %+v", op)
+	}
+	if !manager.Cancel(first.ID) {
+		t.Fatal("could not release the regular slot")
+	}
+	waitForState(t, manager, second.ID, StateRunning)
+	if !manager.Cancel(second.ID) {
+		t.Fatal("could not release the regular slot again")
+	}
+	waitForState(t, manager, early.ID, StateRunning)
+}
+
 func TestTasksRunAtMostOneOfEachKind(t *testing.T) {
 	manager := newManager(nil, 10, 2)
 	firstCopyStarted := make(chan struct{})

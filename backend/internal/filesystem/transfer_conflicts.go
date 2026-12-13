@@ -56,6 +56,7 @@ type Transfer struct {
 	sources                              []string
 	destination                          string
 	initialized                          bool
+	needsMeasurement                     bool
 	queue                                []transferItem
 	pending                              *TransferConflict
 	decision                             *ConflictDecision
@@ -68,6 +69,54 @@ type Transfer struct {
 func (s *Service) NewTransfer(kind string, sources []string, destination string) *Transfer {
 	return &Transfer{service: s, kind: kind, sources: append([]string(nil), sources...), destination: CleanVirtual(destination), defaults: map[string]string{}, undoParents: map[string]undoStamp{}}
 }
+
+// ErrMoveNeedsQueue indicates that a rename-only run needs the normal transfer path.
+var ErrMoveNeedsQueue = errors.New("move requires the regular transfer queue")
+
+// CanRenameOnly checks top-level entries without walking directory trees. The
+// actual rename still decides whether the kernel can move an entry atomically.
+func (t *Transfer) CanRenameOnly(ctx context.Context) bool {
+	if t.kind != "move" || len(t.sources) == 0 || len(t.sources) > 1000 {
+		return false
+	}
+	resolver := t.service.resolver
+	targetRoot, destination, err := resolver.ResolveExisting(t.destination)
+	if err != nil {
+		return false
+	}
+	parent, err := resolver.disk.Stat(destination)
+	if err != nil || !parent.IsDir() {
+		return false
+	}
+	targets := make(map[string]bool, len(t.sources))
+	for _, virtual := range t.sources {
+		if ctx.Err() != nil || IsConfiguredRootPath(virtual) {
+			return false
+		}
+		sourceRoot, source, err := resolver.ResolveEntry(virtual)
+		if err != nil {
+			return false
+		}
+		info, err := resolver.disk.Lstat(source)
+		if err != nil || info.Sys().(*syscall.Stat_t).Dev != parent.Sys().(*syscall.Stat_t).Dev ||
+			(info.IsDir() && !canRenameTransferTree(sourceRoot, targetRoot)) {
+			return false
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return false
+		}
+		_, target, err := resolver.ResolveForCreate(VirtualJoin(t.destination, path.Base(CleanVirtual(virtual))))
+		if err != nil || targets[target] || isSameOrDescendant(source, target) {
+			return false
+		}
+		if _, err := resolver.disk.Lstat(target); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		targets[target] = true
+	}
+	return true
+}
+
 func (t *Transfer) Decide(decision ConflictDecision) error {
 	if t.pending == nil || decision.Revision != t.pending.Revision {
 		return fmt.Errorf("this conflict has changed; review it again")
@@ -89,7 +138,7 @@ func fingerprint(info os.FileInfo) string {
 	stat, _ := info.Sys().(*syscall.Stat_t)
 	return fmt.Sprintf("%v:%d:%d:%d:%d:%v", info.Mode(), info.Size(), info.ModTime().UnixNano(), stat.Dev, stat.Ino, stat.Ctim)
 }
-func (t *Transfer) initialize(ctx context.Context) error {
+func (t *Transfer) initialize(ctx context.Context, renameOnly bool) error {
 	if t.kind != "copy" && t.kind != "move" {
 		return fmt.Errorf("invalid transfer kind")
 	}
@@ -144,19 +193,55 @@ func (t *Transfer) initialize(ctx context.Context) error {
 		if targetInfo, e := t.service.resolver.disk.Lstat(target); e == nil && os.SameFile(sourceInfo, targetInfo) {
 			return fmt.Errorf("source and destination are the same item")
 		}
-		bytes, items, err := measureTree(ctx, absolute)
-		if err != nil {
-			return err
+		item := transferItem{top: true, source: CleanVirtual(source), target: path.Join(t.destination, path.Base(CleanVirtual(source))), items: 1}
+		if !renameOnly {
+			item.bytes, item.items, err = measureTree(ctx, absolute)
+			if err != nil {
+				return err
+			}
+			item.measured = true
 		}
-		t.totalBytes += bytes
-		t.totalItems += items
-		t.queue = append(t.queue, transferItem{top: true, source: CleanVirtual(source), target: path.Join(t.destination, path.Base(CleanVirtual(source))), bytes: bytes, items: items, measured: true})
+		t.totalBytes += item.bytes
+		t.totalItems += item.items
+		t.queue = append(t.queue, item)
 	}
+	t.needsMeasurement = renameOnly
 	t.initialized = true
 	return nil
 }
 
+func (t *Transfer) measureRemaining(ctx context.Context) error {
+	t.totalBytes, t.totalItems = t.bytes, t.items
+	for i := range t.queue {
+		item := &t.queue[i]
+		_, absolute, err := t.service.resolver.ResolveEntry(item.source)
+		if err != nil {
+			return err
+		}
+		bytes, items, err := measureTree(ctx, absolute)
+		if err != nil {
+			return err
+		}
+		item.bytes, item.items, item.measured = bytes, items, true
+		t.totalBytes += bytes
+		t.totalItems += items
+	}
+	t.needsMeasurement = false
+	return nil
+}
+
 func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error {
+	return t.run(ctx, report, false)
+}
+
+func (t *Transfer) RunRenameOnly(ctx context.Context, report func(TransferProgress)) error {
+	if !t.CanRenameOnly(ctx) {
+		return ErrMoveNeedsQueue
+	}
+	return t.run(ctx, report, true)
+}
+
+func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renameOnly bool) error {
 	defer t.service.InvalidateFolderSizes(append(append([]string(nil), t.sources...), t.destination)...)
 	capturedThumbnails := t.service.captureThumbnailTransfer(ctx, t.kind, t.sources, t.destination)
 	defer t.service.finishThumbnailTransfer(capturedThumbnails)
@@ -166,8 +251,16 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 		}
 	}
 	if !t.initialized {
-		emit(transferPhaseScanning, "Scanning")
-		if err := t.initialize(ctx); err != nil {
+		if !renameOnly {
+			emit(transferPhaseScanning, "Scanning")
+		}
+		if err := t.initialize(ctx, renameOnly); err != nil {
+			return err
+		}
+	}
+	if !renameOnly && t.needsMeasurement {
+		emit(transferPhaseScanning, "Scanning remaining items")
+		if err := t.measureRemaining(ctx); err != nil {
 			return err
 		}
 	}
@@ -175,11 +268,13 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 		if err := taskcontrol.Wait(ctx); err != nil {
 			return err
 		}
-		if copied, err := t.copySmallBatch(ctx, emit); copied || err != nil {
-			if err != nil {
-				return err
+		if !renameOnly {
+			if copied, err := t.copySmallBatch(ctx, emit); copied || err != nil {
+				if err != nil {
+					return err
+				}
+				continue
 			}
-			continue
 		}
 		item := t.queue[0]
 		if item.finish {
@@ -225,6 +320,9 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 		targetInfo, targetErr := t.service.resolver.disk.Lstat(target)
 		if targetErr != nil && !errors.Is(targetErr, fs.ErrNotExist) {
 			return targetErr
+		}
+		if renameOnly && targetErr == nil {
+			return ErrMoveNeedsQueue
 		}
 		choice := ""
 		expected := targetInfo
@@ -331,7 +429,7 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 			// follow the explicit merge path and review child conflicts.
 			if t.kind == "move" && choice != "merge" && canRenameTransferTree(sourceRoot, targetRoot) {
 				bytes, items := item.bytes, item.items
-				if !item.measured {
+				if !renameOnly && !item.measured {
 					var err error
 					bytes, items, err = measureTree(ctx, source)
 					if err != nil {
@@ -353,12 +451,18 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 					continue
 				}
 				if errors.Is(err, ErrConflict) {
+					if renameOnly {
+						return ErrMoveNeedsQueue
+					}
 					t.forceReview = true
 					continue
 				}
 				if !errors.Is(err, unix.EXDEV) && !errors.Is(err, errRenameNoReplaceUnsupported) {
 					return err
 				}
+			}
+			if renameOnly {
+				return ErrMoveNeedsQueue
 			}
 			if choice != "merge" {
 				err := t.service.resolver.disk.Mkdir(target, sourceInfo.Mode().Perm()|0700)
@@ -402,7 +506,9 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 				if sourceInfo.Mode().IsRegular() {
 					t.service.QueueThumbnailChange(item.target, false)
 				}
-				t.bytes += sourceInfo.Size()
+				if !renameOnly {
+					t.bytes += sourceInfo.Size()
+				}
 				t.items++
 				t.queue = t.queue[1:]
 				emit(transferPhaseCopying, "Moved "+path.Base(item.source))
@@ -410,6 +516,9 @@ func (t *Transfer) Run(ctx context.Context, report func(TransferProgress)) error
 			} else if !errors.Is(err, unix.EXDEV) && !errors.Is(err, ErrConflict) && !errors.Is(err, errRenameNoReplaceUnsupported) {
 				return err
 			}
+		}
+		if renameOnly {
+			return ErrMoveNeedsQueue
 		}
 		err = t.copyItem(ctx, source, target, item.target, sourceInfo, expected, choice == "replace", emit)
 		if errors.Is(err, ErrConflict) {

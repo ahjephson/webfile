@@ -314,7 +314,7 @@ func (s *Service) UndoTransferJournal(ctx context.Context, plan UndoPlan, reader
 				transfer.totalItems = 1
 				transfer.queue = []transferItem{{top: true, source: entry.Target, target: entry.Source, measured: true, items: 1}}
 			} else {
-				if err := transfer.initialize(ctx); err != nil {
+				if err := transfer.initialize(ctx, false); err != nil {
 					return err
 				}
 				transfer.queue[0].target = entry.Source

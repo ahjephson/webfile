@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,6 +119,10 @@ func (s *Service) captureThumbnailTransfer(ctx context.Context, kind string, sou
 	var captured []thumbnailTransferCapture
 	for _, source := range sources {
 		_, absolute, err := s.resolver.ResolveEntry(source)
+		if errors.Is(err, os.ErrNotExist) {
+			// A resumed move may already have completed some of its sources.
+			continue
+		}
 		if err != nil {
 			return nil
 		}

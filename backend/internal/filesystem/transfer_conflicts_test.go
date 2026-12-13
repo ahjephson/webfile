@@ -6,8 +6,90 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
+
+func TestRenameOnlyMoveReturnsToQueueAfterLateConflict(t *testing.T) {
+	service, root := testService(t)
+	ctx := context.Background()
+	if err := os.Mkdir(filepath.Join(root, "to"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	move := service.NewTransfer("move", []string{"/Files/first", "/Files/second"}, "/Files/to")
+	enableUndoTest(t, move)
+	if err := move.RunRenameOnly(ctx, func(progress TransferProgress) {
+		if progress.ItemsDone == 1 {
+			if err := os.WriteFile(filepath.Join(root, "to", "second"), []byte("existing"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}); !errors.Is(err, ErrMoveNeedsQueue) {
+		t.Fatalf("got %v, want the regular queue", err)
+	}
+	var conflict *TransferConflict
+	if err := move.Run(ctx, nil); !errors.As(err, &conflict) || conflict.Source.Name != "second" {
+		t.Fatalf("regular run should continue at the second source: %v", err)
+	}
+	if err := move.Decide(ConflictDecision{Revision: conflict.Revision, Choice: "keep_both"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := move.Run(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"first": "first", "second": "existing", "second (copy)": "second"} {
+		if data, err := os.ReadFile(filepath.Join(root, "to", name)); err != nil || string(data) != want {
+			t.Errorf("%s contains %q, want %q: %v", name, data, want, err)
+		}
+	}
+	if plan, reason := move.UndoPlan(); plan == nil || len(plan.Roots) != 2 {
+		t.Fatalf("both moves should be undoable: %+v (%s)", plan, reason)
+	}
+}
+
+func TestRenameOnlyMoveRejectsCrossFilesystemSources(t *testing.T) {
+	from := t.TempDir()
+	to, err := os.MkdirTemp("/dev/shm", "webfile-move-queue-")
+	if err != nil {
+		t.Skip("second filesystem unavailable", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(to) })
+	fromInfo, err := os.Stat(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toInfo, err := os.Stat(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromInfo.Sys().(*syscall.Stat_t).Dev == toInfo.Sys().(*syscall.Stat_t).Dev {
+		t.Skip("requires different filesystems")
+	}
+	if err := os.WriteFile(filepath.Join(from, "item"), []byte("contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := NewResolver([]Root{{Name: "From", Path: from}, {Name: "To", Path: to}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(resolver, 1024)
+	t.Cleanup(service.Close)
+	move := service.NewTransfer("move", []string{"/From/item"}, "/To")
+	if move.CanRenameOnly(context.Background()) {
+		t.Fatal("cross-filesystem move qualified for early execution")
+	}
+	if err := move.RunRenameOnly(context.Background(), nil); !errors.Is(err, ErrMoveNeedsQueue) {
+		t.Fatalf("got %v, want the regular queue", err)
+	}
+	if _, err := os.Stat(filepath.Join(to, "item")); !os.IsNotExist(err) {
+		t.Fatalf("early move wrote to the destination: %v", err)
+	}
+}
 
 func TestTransferDecisionsPreserveOrReplaceOnlyReviewedFiles(t *testing.T) {
 	for _, choice := range []string{"skip", "keep_both", "replace"} {

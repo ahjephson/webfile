@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -164,6 +165,9 @@ func primaryProgress(bytesDone, bytesTotal, itemsDone, itemsTotal int64) (int64,
 type RunFunc func(context.Context, Reporter) error
 type CleanupFunc func(context.Context, Operation) error
 
+// ErrUseRegularQueue stops an early run before it needs a regular worker slot.
+var ErrUseRegularQueue = errors.New("task needs a regular worker slot")
+
 type TaskOptions struct {
 	// OnFinish releases resources on every terminal path and must not call Manager.
 	OnFinish      func()
@@ -171,6 +175,10 @@ type TaskOptions struct {
 	Cancellable   bool
 	CleanupPolicy string
 	Cleanup       CleanupFunc
+	// Paths are resolved filesystem paths touched by a scheduled task. An empty
+	// list means the task's paths are unknown to the early scheduler.
+	Paths    []string
+	RunEarly RunFunc
 }
 
 type record struct {
@@ -181,6 +189,8 @@ type record struct {
 	inputHandler       func(json.RawMessage) error
 	op                 Operation
 	run                RunFunc
+	runEarly           RunFunc
+	paths              []string
 	cleanup            CleanupFunc
 	cancel             context.CancelFunc
 	external           bool
@@ -207,6 +217,7 @@ type Manager struct {
 	maxConcurrent  int
 	running        int
 	runningKinds   map[string]int
+	earlyID        string
 	closed         bool
 	wg             sync.WaitGroup
 }
@@ -341,7 +352,7 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 			return op
 		}
 	}
-	rec := &record{op: op, run: run, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish}
+	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish}
 	m.records[id] = rec
 	m.queue = append(m.queue, id)
 	m.refreshQueuePositionsLocked()
@@ -355,12 +366,22 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 }
 
 func (m *Manager) scheduleLocked() {
-	for !m.closed && m.running < m.maxConcurrent {
+	for !m.closed {
 		queueIndex := -1
+		var run RunFunc
+		early := false
 		for index, id := range m.queue {
 			rec := m.records[id]
-			if rec != nil && rec.op.State == StateQueued && !rec.op.Paused && rec.run != nil && m.runningKinds[rec.op.Kind] == 0 {
-				queueIndex = index
+			if rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
+				continue
+			}
+			if rec.runEarly != nil && m.canRunEarlyLocked(rec, index) {
+				queueIndex, run, early = index, rec.runEarly, true
+				break
+			}
+			if m.running < m.maxConcurrent && m.runningKinds[rec.op.Kind] == 0 &&
+				(m.earlyID == "" || !taskPathsOverlap(rec.paths, m.records[m.earlyID].paths)) {
+				queueIndex, run = index, rec.run
 				break
 			}
 		}
@@ -368,8 +389,16 @@ func (m *Manager) scheduleLocked() {
 			return
 		}
 		id := m.queue[queueIndex]
-		m.queue = append(m.queue[:queueIndex], m.queue[queueIndex+1:]...)
 		rec := m.records[id]
+		// Keep the early task's place until it is done or needs a regular slot.
+		if early {
+			m.earlyID = id
+		} else {
+			m.removeFromQueueLocked(id)
+			m.running++
+			m.runningKinds[rec.op.Kind]++
+		}
+		rec.runEarly = nil
 		rec.op.QueuePosition = 0
 		ctx, cancel := context.WithCancel(context.Background())
 		ctx = taskcontrol.With(ctx, rec.control)
@@ -378,17 +407,58 @@ func (m *Manager) scheduleLocked() {
 		rec.op.Phase = "running"
 		rec.op.Message = "Starting"
 		rec.op.advanceUpdatedAt(time.Now())
-		m.running++
-		m.runningKinds[rec.op.Kind]++
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
 		m.refreshQueuePositionsLocked()
 		m.wg.Add(1)
-		go m.execute(ctx, id, rec.op.Kind, rec.run)
+		go m.execute(ctx, id, rec.op.Kind, run, early)
 	}
 }
 
-func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
+func (m *Manager) canRunEarlyLocked(rec *record, index int) bool {
+	if m.earlyID != "" || len(rec.paths) == 0 {
+		return false
+	}
+	for _, earlier := range m.queue[:index] {
+		if other := m.records[earlier]; other != nil && taskPathsOverlap(rec.paths, other.paths) {
+			return false
+		}
+	}
+	for _, other := range m.records {
+		if other != rec && !other.external && other.op.State != StateQueued && activeState(other.op.State) && taskPathsOverlap(rec.paths, other.paths) {
+			return false
+		}
+	}
+	return true
+}
+
+func taskPathsOverlap(first, second []string) bool {
+	if len(first) == 0 || len(second) == 0 {
+		return true
+	}
+	for _, a := range first {
+		for _, b := range second {
+			if a == b || strings.HasPrefix(a, strings.TrimSuffix(b, "/")+"/") || strings.HasPrefix(b, strings.TrimSuffix(a, "/")+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *Manager) releaseSlotLocked(id, kind string, early, requeue bool) {
+	if early {
+		m.earlyID = ""
+		if !requeue {
+			m.removeFromQueueLocked(id)
+		}
+		return
+	}
+	m.running--
+	m.runningKinds[kind]--
+}
+
+func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, early bool) {
 	defer m.wg.Done()
 	err := taskError(func() error {
 		if err := taskcontrol.Wait(ctx); err != nil {
@@ -403,13 +473,25 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 	m.mu.Lock()
 	rec := m.records[id]
 	if rec == nil {
-		m.running--
-		m.runningKinds[kind]--
+		m.releaseSlotLocked(id, kind, early, false)
 		m.scheduleLocked()
 		m.mu.Unlock()
 		return
 	}
 	cancelled := errors.Is(err, context.Canceled) || rec.op.State == StateCancelling || ctx.Err() != nil
+	if early && !cancelled && errors.Is(err, ErrUseRegularQueue) {
+		rec.cancel()
+		rec.cancel = nil
+		rec.op.State = StateQueued
+		rec.op.Phase = "queued"
+		rec.op.Message = "Queued"
+		resetTransferRate(rec)
+		m.releaseSlotLocked(id, kind, early, true)
+		m.refreshQueuePositionsLocked()
+		m.scheduleLocked()
+		m.mu.Unlock()
+		return
+	}
 	if !cancelled && errors.Is(err, ErrAwaitingInput) && rec.inputHandler != nil && len(rec.op.Input) > 0 {
 		if rec.cancel != nil {
 			rec.cancel()
@@ -422,8 +504,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 		resetTransferRate(rec)
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
-		m.running--
-		m.runningKinds[kind]--
+		m.releaseSlotLocked(id, kind, early, false)
 		m.scheduleLocked()
 		m.mu.Unlock()
 		return
@@ -480,7 +561,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 				rec.op.Message = "Completed"
 			}
 		}
-		rec.run, rec.cleanup, rec.inputHandler = nil, nil, nil
+		rec.run, rec.cleanup, rec.inputHandler, rec.paths = nil, nil, nil, nil
 		if rec.onFinish != nil {
 			rec.onFinish()
 			rec.onFinish = nil
@@ -497,8 +578,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc) {
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
 	}
-	m.running--
-	m.runningKinds[kind]--
+	m.releaseSlotLocked(id, kind, early, false)
 	m.trimLocked()
 	m.scheduleLocked()
 	m.mu.Unlock()
@@ -685,7 +765,7 @@ func (m *Manager) Cancel(id string) bool {
 			rec.onFinish()
 			rec.onFinish = nil
 		}
-		rec.run, rec.cleanup, rec.inputHandler = nil, nil, nil
+		rec.run, rec.runEarly, rec.cleanup, rec.inputHandler, rec.paths = nil, nil, nil, nil, nil
 		rec.op.Input = nil
 		rec.op.State = StateCancelled
 		rec.op.Phase = "cancelled"
@@ -697,6 +777,7 @@ func (m *Manager) Cancel(id string) bool {
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
 		m.refreshQueuePositionsLocked()
+		m.scheduleLocked()
 		m.mu.Unlock()
 		return true
 	}
@@ -842,11 +923,15 @@ func (m *Manager) MoveQueued(id string, direction int) (Operation, bool) {
 		}
 	}
 	target := index + direction
+	if target >= 0 && target < len(m.queue) && m.queue[target] == m.earlyID {
+		target += direction
+	}
 	if index < 0 || target < 0 || target >= len(m.queue) {
 		return cloneOperation(rec.op), false
 	}
 	m.queue[index], m.queue[target] = m.queue[target], m.queue[index]
 	m.refreshQueuePositionsLocked()
+	m.scheduleLocked()
 	return cloneOperation(rec.op), true
 }
 
@@ -969,7 +1054,7 @@ func (m *Manager) Close(ctx context.Context) error {
 				rec.onFinish()
 				rec.onFinish = nil
 			}
-			rec.run, rec.cleanup, rec.inputHandler = nil, nil, nil
+			rec.run, rec.runEarly, rec.cleanup, rec.inputHandler, rec.paths = nil, nil, nil, nil, nil
 			rec.op.Paused = false
 			rec.op.Input = nil
 			rec.op.State = StateInterrupted
@@ -1093,12 +1178,13 @@ func (m *Manager) persistLocked(rec *record, stateChanged bool) {
 }
 
 func (m *Manager) refreshQueuePositionsLocked() {
-	for index, id := range m.queue {
+	position := 0
+	for _, id := range m.queue {
 		rec := m.records[id]
 		if rec == nil || rec.op.State != StateQueued {
 			continue
 		}
-		position := index + 1
+		position++
 		if rec.op.QueuePosition == position {
 			continue
 		}
