@@ -1609,7 +1609,10 @@ function reorderOperation(id: string, direction: 'up' | 'down') {
 
 async function toggleOperationPause(operation: FileOperation) {
   try { updateOperation(await api.setOperationPaused(operation.id, !operation.paused)) }
-  catch (err) { showError(err, operation.paused ? 'Could not resume task' : 'Could not pause task') }
+  catch (err) {
+    if (operation.state === 'queued') showError(err, operation.paused ? 'Could not release hold' : 'Could not hold task')
+    else showError(err, operation.paused ? 'Could not resume task' : 'Could not pause task')
+  }
 }
 
 async function startQueuedTask(operation: FileOperation) {

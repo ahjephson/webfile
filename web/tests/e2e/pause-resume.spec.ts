@@ -28,7 +28,7 @@ test('a queued move shows its position and Start now while another task runs', a
   await expect(task.getByRole('button', { name: 'Pause Move report.txt', exact: true })).toBeVisible()
 })
 
-test('all file task controls retain paused status after reload and exclude video thumbnails', async ({ page }) => {
+test('queued holds and running pauses persist after reload', async ({ page }) => {
   let revision = 0
   const kinds = ['copy', 'move', 'delete', 'extract', 'archive', 'upload']
   const tasks = kinds.map((kind, index) => ({
@@ -53,20 +53,26 @@ test('all file task controls retain paused status after reload and exclude video
   await page.goto('/')
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
   const drawer = page.getByRole('complementary')
-  for (const kind of kinds) {
+  for (const { kind, state } of tasks) {
     const label = `${kind[0]!.toUpperCase()}${kind.slice(1)} ${kind}.bin`
-    await drawer.getByRole('button', { name: `Pause ${label}`, exact: true }).click()
-    await expect(drawer.getByRole('article').filter({ hasText: label })).toHaveAttribute('data-task-state', 'paused')
+    const queued = state === 'queued'
+    const card = drawer.getByRole('article').filter({ hasText: label })
+    await card.getByRole('button', { name: `${queued ? 'Hold' : 'Pause'} ${label}`, exact: true }).click()
+    await expect(card).toHaveAttribute('data-task-state', queued ? 'held' : 'paused')
+    await expect(card.getByText(queued ? 'held' : 'paused', { exact: true }).first()).toBeVisible()
+    if (queued) await expect(card.getByRole('button', { name: `Start now ${label}`, exact: true })).toHaveCount(0)
   }
   await expect(drawer.locator('[data-thumbnail-job]')).toHaveCount(1)
-  await expect(drawer.locator('[data-thumbnail-job]').getByRole('button', { name: /Pause|Resume/ })).toHaveCount(0)
+  await expect(drawer.locator('[data-thumbnail-job]').getByRole('button', { name: /Hold|Pause|Resume/i })).toHaveCount(0)
   await page.reload()
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  for (const kind of kinds) {
+  for (const { kind, state } of tasks) {
     const label = `${kind[0]!.toUpperCase()}${kind.slice(1)} ${kind}.bin`
-    await expect(drawer.getByRole('article').filter({ hasText: label })).toHaveAttribute('data-task-state', 'paused')
-    await drawer.getByRole('button', { name: `Resume ${label}`, exact: true }).click()
-    await expect(drawer.getByRole('button', { name: `Pause ${label}`, exact: true })).toBeVisible()
+    const queued = state === 'queued'
+    const card = drawer.getByRole('article').filter({ hasText: label })
+    await expect(card).toHaveAttribute('data-task-state', queued ? 'held' : 'paused')
+    await card.getByRole('button', { name: `${queued ? 'Release hold on' : 'Resume'} ${label}`, exact: true }).click()
+    await expect(card.getByRole('button', { name: `${queued ? 'Hold' : 'Pause'} ${label}`, exact: true })).toBeVisible()
   }
 })
 

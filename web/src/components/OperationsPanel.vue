@@ -129,14 +129,13 @@ function label(operation: FileOperation) {
 }
 
 function stateLabel(operation: FileOperation) {
-  if (operation.paused) return 'paused'
+  if (operation.paused) return operation.state === 'queued' ? 'held' : 'paused'
   if (operation.kind === 'archive' && (operation.phase === 'downloaded' || operation.phase === 'unavailable')) return operation.phase
   return operation.state.replaceAll('_', ' ')
 }
 
 function phaseLabel(operation: FileOperation) {
-  if (operation.paused) return 'Paused'
-  const value = operation.phase?.replaceAll('_', ' ') ?? stateLabel(operation)
+  const value = operation.paused ? stateLabel(operation) : operation.phase?.replaceAll('_', ' ') ?? stateLabel(operation)
   return `${value.charAt(0).toUpperCase()}${value.slice(1)}`
 }
 
@@ -261,11 +260,11 @@ function formatDate(value?: string) {
           </button>
         </h3>
         <div v-if="activeExpanded" id="active-tasks-content" class="space-y-3">
-          <article v-for="operation in activeTasks" :key="operation.id" class="rounded-lg border p-3" :class="operation.state === 'running' && !operation.paused ? 'webfile-task-processing' : 'border-zinc-800 bg-zinc-900/60'" :data-task-state="operation.paused ? 'paused' : operation.state">
+          <article v-for="operation in activeTasks" :key="operation.id" class="rounded-lg border p-3" :class="operation.state === 'running' && !operation.paused ? 'webfile-task-processing' : 'border-zinc-800 bg-zinc-900/60'" :data-task-state="operation.paused ? stateLabel(operation) : operation.state">
             <div class="flex items-start gap-3">
               <div class="min-w-0 flex-1">
                 <div class="truncate text-sm font-medium">{{ label(operation) }}</div>
-                <div class="mt-1 truncate text-xs capitalize text-zinc-500">{{ operation.message || phaseLabel(operation) }}</div>
+                <div v-if="operation.state !== 'queued' || !operation.paused" class="mt-1 truncate text-xs capitalize text-zinc-500">{{ operation.message || phaseLabel(operation) }}</div>
               </div>
               <span class="webfile-status-processing rounded px-2 py-0.5 text-xs capitalize">{{ stateLabel(operation) }}</span>
               <Button v-if="operation.input && operation.state === 'awaiting_input'" label="Review conflict" size="small" severity="warn" @click="emit('resolve', operation)" />
@@ -275,7 +274,7 @@ function formatDate(value?: string) {
                 <span>{{ operation.kind === 'upload' ? 'Waiting to upload' : `Queue position ${operation.queue_position}` }}</span>
                 <div class="flex flex-wrap items-center justify-end gap-1">
                   <Button v-if="operation.kind !== 'upload' && !operation.paused" label="Start now" :aria-label="`Start now ${label(operation)}`" size="small" severity="secondary" text @click="emit('start-task', operation)" />
-                  <Button v-if="operation.cancellable" :label="operation.paused ? 'Resume' : 'Pause'" :icon="operation.paused ? 'pi pi-play' : 'pi pi-pause'" :aria-label="`${operation.paused ? 'Resume' : 'Pause'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
+                  <Button v-if="operation.cancellable" :label="operation.paused ? 'Release hold' : 'Hold'" :icon="operation.paused ? 'pi pi-lock-open' : 'pi pi-lock'" :aria-label="`${operation.paused ? 'Release hold on' : 'Hold'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move up'" icon="pi pi-arrow-up" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) <= 1" :aria-label="`Move ${label(operation)} up`" @click="emit('reorder', operation.id, 'up')" />
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move down'" icon="pi pi-arrow-down" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) >= maxQueuePosition" :aria-label="`Move ${label(operation)} down`" @click="emit('reorder', operation.id, 'down')" />
                   <Button label="Cancel" size="small" severity="secondary" text @click="emit('cancel', operation)" />
