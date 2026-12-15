@@ -53,13 +53,13 @@ Local production validation includes development tests/vet, production/PAM tests
 - Run real 7-Zip integration coverage, including encrypted extraction, an incorrect-password retry, progress, extracted content and archive creation.
 - Run the complete Playwright suite in touch-enabled Chromium and WebKit.
 - Run the browser path-mount smoke test with a non-root `--public-url`.
-- Publish a SHA-256 checksum beside the release archive.
+- Include a SHA-256 checksum beside the release archive.
 
 `Validate release candidate` runs on branch pushes and pull requests, with independent Production package, Chromium and WebKit jobs. The browser jobs each have their own server and state. Production and all eight browser shards must pass. Retry only a failed job after examining its named test output, screenshots, traces and server logs; do not blindly restart the entire pipeline or add retries that hide failures.
 
 The production job uploads the archive, checksum and `release-candidate.json` provenance manifest under `release-candidate-<full-commit-SHA>`, retained for 30 days. A package is publishable only after the entire validation run succeeds for a push or manual validation of `main` at that exact commit. A PR or feature-branch validation does not replace validation of the final merged `main` commit.
 
-The release workflow only downloads and verifies that tested package. It checks the tag/version, source SHA and archive/checksum hashes and publishes the same bytes without rebuilding. Missing, failed, expired or mismatched validation blocks publication. If an artifact has expired, rerun validation for the same `main` commit before publishing; do not move the tag or increment a version just to retry infrastructure. Published assets are not overwritten by this workflow.
+Pushing a release tag starts **Prepare Linux release draft**. It verifies the tag and version, source commit, and hashes, then attaches the previously tested package and checksum to an unpublished GitHub draft. If a draft already exists, the workflow verifies matching assets and adds any missing ones. If the artifact has expired, rerun validation for the same `main` commit and retry draft preparation. Keep the same tag and version when retrying infrastructure.
 
 ## Manual release checks
 
@@ -80,6 +80,6 @@ The release workflow only downloads and verifies that tested package. It checks 
 - Run the complete local release checks above and inspect `dist/webfile-<version>-linux-amd64.tar.gz`, its checksum and binary metadata.
 - Create and review `releases/RELEASE_NOTES_<version>.md`; commit it before tagging so the workflow can use it as the GitHub Release description.
 - Push the candidate commit to `main` only when the user authorizes a push. Wait for production and every browser shard to succeed at that exact commit. Inspect the candidate artifact and provenance before tagging. If checks fail, diagnose and fix them, validate locally, then validate the revised commit in CI.
-- Create an annotated bare semantic-version tag, without a `v` prefix, pointing to the validated commit. Push the tag separately from `main` from the authoritative Windows checkout. Never push the candidate and tag together.
-- For an already validated tag whose publication was interrupted, manually run **Release Linux binary** with that exact tag. This process applies to commits containing the new validation workflow and `releases/RELEASE_VERSION`; older releases do not have candidate artifacts in this format.
-- Confirm publication succeeded, both assets are present, and their hashes match the tested candidate manifest. The publication job must not rebuild.
+- Create an annotated bare semantic-version tag, without a `v` prefix, pointing to the validated commit. Push the tag separately from `main` from the authoritative Windows checkout. Check that the tagged commit contains the draft workflow because GitHub uses the workflow at that commit for tag pushes.
+- To retry staging a draft, manually run **Prepare Linux release draft** with the exact remote tag.
+- Confirm the GitHub release is a draft, both assets are present, and their hashes match the tested candidate manifest. Complete the manual release checks before publishing the draft in GitHub.

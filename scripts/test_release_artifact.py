@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name('release-artifact.py')
 SPEC = importlib.util.spec_from_file_location('release_artifact', SCRIPT)
@@ -82,6 +83,56 @@ class ReleaseArtifactTests(unittest.TestCase):
         for version, commit in [('1.2.3', 'short'), ('../escape', self.commit), ('v1.2.3', self.commit)]:
             with self.assertRaises(ValueError):
                 ARTIFACT.manifest(self.directory, version, commit)
+
+    def stage_draft(self, releases):
+        manifest = ARTIFACT.manifest(self.directory, self.version, self.commit)
+        response = subprocess.CompletedProcess([], 0, stdout=json.dumps([releases]))
+        with patch.object(ARTIFACT.subprocess, 'run', return_value=response) as run:
+            ARTIFACT.stage_draft(self.directory, manifest, 'example/webfile')
+        return [call.args[0] for call in run.call_args_list[1:]]
+
+    def existing_release(self, *, draft=True, target=None):
+        return {
+            'tag_name': self.version, 'draft': draft, 'target_commitish': target or self.commit,
+            'html_url': 'https://github.com/example/webfile/releases/tag/1.2.3',
+            'assets': [{'name': file.name, 'state': 'uploaded',
+                        'digest': 'sha256:' + ARTIFACT.digest(file)} for file in (self.archive, self.checksum)],
+        }
+
+    def test_creates_draft_with_verified_tag_and_tested_assets(self):
+        self.assertEqual(self.stage_draft([]), [[
+            'gh', 'release', 'create', self.version, str(self.archive), str(self.checksum),
+            '--repo', 'example/webfile', '--draft', '--verify-tag', '--target', self.commit,
+            '--notes-file', 'releases/RELEASE_NOTES_1.2.3.md', '--title', 'WebFile 1.2.3',
+        ]])
+
+    def test_keeps_matching_assets_and_resumes_an_incomplete_draft(self):
+        release = self.existing_release(target='main')
+        self.assertEqual(self.stage_draft([release]), [])
+        release['assets'].pop()
+        self.assertEqual(self.stage_draft([release]), [[
+            'gh', 'release', 'upload', self.version, str(self.checksum), '--repo', 'example/webfile',
+        ]])
+
+    def test_leaves_a_published_release_untouched(self):
+        self.assertEqual(self.stage_draft([self.existing_release(draft=False)]), [])
+
+    def test_rejects_conflicting_existing_draft(self):
+        mismatched_target = self.existing_release(target='b' * 40)
+        mismatched_asset = self.existing_release()
+        mismatched_asset['assets'][1]['digest'] = 'sha256:wrong'
+        for draft in (mismatched_target, mismatched_asset):
+            with self.subTest(draft=draft), self.assertRaisesRegex(ValueError, 'existing draft'):
+                self.stage_draft([draft])
+
+    def test_prepare_draft_checks_provenance_before_contacting_github(self):
+        self.assertEqual(self.command('create').returncode, 0)
+        argv = [str(SCRIPT), 'prepare-draft', '--directory', str(self.directory),
+                '--version', self.version, '--commit', 'b' * 40, '--repository', 'example/webfile']
+        with patch.object(sys, 'argv', argv), patch.object(ARTIFACT, 'stage_draft') as stage:
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                ARTIFACT.main()
+            stage.assert_not_called()
 
 
 if __name__ == '__main__':

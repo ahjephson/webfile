@@ -1,4 +1,4 @@
-name: Release Linux binary
+name: Prepare Linux release draft
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Validated bare semantic-version tag to publish
+        description: Validated bare semantic-version tag for the release draft
         required: true
         type: string
 
@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish tested Linux package
+  prepare:
+    name: Prepare draft with the tested Linux package
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -73,18 +73,9 @@ jobs:
           gh run download "$VALIDATION_RUN" --repo "$GITHUB_REPOSITORY" \
             --name "release-candidate-$SOURCE_COMMIT" --dir dist/tested-release
 
-      - name: Verify version, source commit and package hashes
+      - name: Verify the tested package and stage the release draft
         env:
           SOURCE_COMMIT: ${{ steps.validation.outputs.commit }}
         run: |
-          python3 scripts/release-artifact.py verify --directory dist/tested-release \
-            --version "$RELEASE_TAG" --commit "$SOURCE_COMMIT"
-
-      - name: Publish verified package without rebuilding
-        run: |
-          set -euo pipefail
-          gh release create "$RELEASE_TAG" \
-            "dist/tested-release/webfile-$RELEASE_TAG-linux-amd64.tar.gz" \
-            "dist/tested-release/webfile-$RELEASE_TAG-linux-amd64.tar.gz.sha256" \
-            --verify-tag --notes-file "releases/RELEASE_NOTES_$RELEASE_TAG.md" \
-            --title "WebFile $RELEASE_TAG"
+          python3 scripts/release-artifact.py prepare-draft --directory dist/tested-release \
+            --version "$RELEASE_TAG" --commit "$SOURCE_COMMIT" --repository "$GITHUB_REPOSITORY"

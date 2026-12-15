@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 
@@ -44,25 +45,69 @@ def select_run(payload, commit):
     return max(run['id'] for run in runs)
 
 
+def stage_draft(directory, manifest, repository):
+    version, commit = manifest['version'], manifest['commit']
+    response = subprocess.run(['gh', 'api', '--paginate', '--slurp',
+                               f'repos/{repository}/releases?per_page=100'],
+                              check=True, capture_output=True, text=True)
+    releases = [release for page in json.loads(response.stdout) for release in page
+                if release['tag_name'] == version]
+    if not releases:
+        subprocess.run(['gh', 'release', 'create', version,
+                        *(str(directory / name) for name in manifest['files']),
+                        '--repo', repository, '--draft', '--verify-tag', '--target', commit,
+                        '--notes-file', f'releases/RELEASE_NOTES_{version}.md',
+                        '--title', f'WebFile {version}'], check=True)
+        return
+
+    if len(releases) != 1:
+        raise ValueError(f'multiple GitHub releases match {version}')
+    release = releases[0]
+    if not release['draft']:
+        print(f'WebFile {version} is already published. {release["html_url"]}')
+        return
+    # GitHub uses the existing tag as the target when a draft is published.
+    if release['target_commitish'] not in (commit, 'main'):
+        raise ValueError(f'existing draft {version} targets a different commit')
+
+    assets = {asset['name']: asset for asset in release['assets']}
+    missing = []
+    for name, sha256 in manifest['files'].items():
+        asset = assets.get(name)
+        if asset is None:
+            missing.append(str(directory / name))
+        elif asset['state'] != 'uploaded' or asset.get('digest') != f'sha256:{sha256}':
+            raise ValueError(f'existing draft asset {name} does not match the tested package')
+    if missing:
+        subprocess.run(['gh', 'release', 'upload', version, *missing, '--repo', repository], check=True)
+    print(f'WebFile {version} is staged as a draft. {release["html_url"]}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['create', 'verify', 'select-run'])
+    parser.add_argument('operation', choices=['create', 'verify', 'select-run', 'prepare-draft'])
     parser.add_argument('--directory', type=Path)
     parser.add_argument('--version')
     parser.add_argument('--commit', required=True)
+    parser.add_argument('--repository')
     args = parser.parse_args()
     if args.operation == 'select-run':
         print(select_run(json.load(sys.stdin), args.commit))
         return
     if args.directory is None or args.version is None:
-        parser.error('create and verify require --directory and --version')
+        parser.error(f'{args.operation} requires --directory and --version')
+    if args.operation == 'prepare-draft' and not args.repository:
+        parser.error('prepare-draft requires --repository')
     expected = manifest(args.directory, args.version, args.commit)
     record = args.directory / 'release-candidate.json'
     if args.operation == 'create':
         record.write_text(json.dumps(expected, indent=2) + '\n')
     elif json.loads(record.read_text()) != expected:
         raise ValueError('tested package provenance does not match this release')
-    print(f'{args.operation}: {args.version} from {args.commit}')
+    if args.operation == 'prepare-draft':
+        stage_draft(args.directory, expected, args.repository)
+    else:
+        print(f'{args.operation}: {args.version} from {args.commit}')
 
 
 if __name__ == '__main__':
