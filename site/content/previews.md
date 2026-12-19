@@ -4,6 +4,14 @@ WebFile uses the logged-in user's read permissions for previews and downloads. F
 
 Text and code files open in the [Monaco editor](editor.md), which also provides a live Markdown preview.
 
+## Spreadsheets and Word documents
+
+CSV and TSV files open as a grid. Choose **Edit as text** to open the source in the editor. XLSX previews offer a worksheet selector and show formatted numbers, merged cells and basic cell styles. Formula results come from the saved workbook.
+
+Choose **Charts** on an XLSX worksheet to see its supported column, bar, line, area, pie and doughnut charts. Hover or tap chart points for values, or expand **Chart data** to read them in a table. The preview uses saved chart and cell values. Download the workbook for advanced chart types or the original Excel layout.
+
+DOCX previews render formatted text, images, tables, headers and footers in the browser. Page breaks and fonts may differ from Word. WebFile falls back to a text preview when formatted rendering is unavailable. Large previews may show only part of the file.
+
 ## Images, video and audio
 
 Images can open in the gallery, with touch navigation and fullscreen/immersive controls. Video thumbnails use server-side FFmpeg; the browser does not download a source video just to animate a file tile.

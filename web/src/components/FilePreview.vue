@@ -3,9 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import { api } from '@/api/client'
 import type { FileEntry } from '@/types/files'
-import type { PreviewKind } from '@/utils/preview'
+import { isDelimitedFile, type PreviewKind } from '@/utils/preview'
 import ImageGallery from '@/components/ImageGallery.vue'
 import ArchivePreview from '@/components/ArchivePreview.vue'
+import DocumentPreview from '@/components/DocumentPreview.vue'
+import WordPreview from '@/components/WordPreview.vue'
 
 const props = defineProps<{
   visible: boolean
@@ -16,7 +18,7 @@ const props = defineProps<{
   folderPath: string
   entries: FileEntry[]
 }>()
-const emit = defineEmits<{ 'update:visible': [value: boolean]; navigate: [path: string]; 'return-to-folder': [] }>()
+const emit = defineEmits<{ 'update:visible': [value: boolean]; navigate: [path: string]; 'return-to-folder': []; 'edit-text': [path: string] }>()
 const mediaError = ref(false)
 const audioPlayer = ref<HTMLAudioElement | null>(null)
 const previewRoot = ref<HTMLElement | null>(null)
@@ -110,6 +112,10 @@ function onKeyDown(event: KeyboardEvent) {
       <div v-if="canImmerse" class="ml-auto flex items-center gap-1">
         <Button v-tooltip.bottom="'Fullscreen'" icon="pi pi-window-maximize" severity="secondary" text aria-label="Enter fullscreen" @click="toggleFullscreen" />
       </div>
+      <div v-else-if="kind === 'spreadsheet' || kind === 'document'" class="ml-auto flex shrink-0 items-center gap-1">
+        <Button v-if="isDelimitedFile(path)" v-tooltip.bottom="'Edit as text'" icon="pi pi-pencil" severity="secondary" text aria-label="Edit as text" @click="emit('edit-text', path)" />
+        <Button as="a" :href="api.downloadUrl(path)" v-tooltip.bottom="'Download'" icon="pi pi-download" severity="secondary" text aria-label="Download" />
+      </div>
     </header>
 
     <div v-if="immersiveActive" class="absolute right-3 top-3 z-50">
@@ -118,6 +124,8 @@ function onKeyDown(event: KeyboardEvent) {
 
     <div class="relative grid min-h-0 flex-1 place-items-center overflow-hidden">
       <ArchivePreview v-if="kind === 'archive'" :key="path" :path="path" />
+      <DocumentPreview v-else-if="kind === 'spreadsheet'" :key="path" :path="path" kind="spreadsheet" />
+      <WordPreview v-else-if="kind === 'document'" :key="path" :path="path" :active="active" @escape="returnToFolder" />
       <video
         v-else-if="kind === 'video' && !mediaError"
         :src="source"

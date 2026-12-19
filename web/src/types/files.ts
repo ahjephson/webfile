@@ -120,6 +120,36 @@ export interface SevenZipOptions {
 
 export type OperationOptions = Pick<Preferences, 'copy_chunk_mib' | 'skip_missing_sources'> & { compression?: CompressionOptions }
 
+export interface PreviewCellStyle {
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  color?: string
+  background?: string
+  align?: 'left' | 'center' | 'right'
+}
+
+export interface WorkbookChart {
+  kind: 'bar' | 'horizontal-bar' | 'line' | 'area' | 'pie' | 'doughnut'
+  title?: string
+  labels: string[]
+  series: { name?: string; color?: string; values: (number | null)[] }[]
+  stacked?: boolean
+  value_format?: 'percent' | 'usd'
+}
+
+export interface DocumentPreviewData {
+  rows?: string[][]
+  sheets?: string[]
+  blocks?: { text?: string; heading?: number; table?: string[][] }[]
+  styles?: Record<number, PreviewCellStyle>
+  cell_styles?: Record<number, Record<number, number>>
+  merges?: { row: number; column: number; rows: number; columns: number }[]
+  charts?: WorkbookChart[]
+  charts_partial?: boolean
+  truncated?: boolean
+}
+
 export interface UploadSession {
   id: string
   path: string

@@ -1,5 +1,6 @@
 import type {
   DirectoryResponse,
+  DocumentPreviewData,
   FileContent,
   FileDetails,
   FileEntry,
@@ -303,6 +304,16 @@ export const api = {
 
   readFile(path: string) {
     return request<FileContent>(withPath('/api/fs/file', path))
+  },
+
+  documentPreview(path: string, sheet: number, signal: AbortSignal) {
+    return request<DocumentPreviewData>(`${withPath('/api/fs/document-preview', path)}&sheet=${sheet}`, { signal })
+  },
+
+  async wordPreviewSource(path: string, signal: AbortSignal) {
+    const response = await fetch(appPath(withPath('/api/fs/document-preview/word', path)), { signal })
+    if (!response.ok) throw new Error('Formatted preview unavailable')
+    return response.arrayBuffer()
   },
 
   contentType(path: string, signal?: AbortSignal) {

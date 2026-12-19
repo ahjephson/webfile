@@ -10,21 +10,26 @@ ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / 'docs' / 'THIRD_PARTY_NOTICES.txt'
 
 
-def license_files(directory):
+def license_files(directory, name, version):
     files = sorted(path for path in directory.iterdir() if path.is_file() and
                    path.name.lower().startswith(('license', 'copying', 'copyright',
                                                  'notice', 'thirdpartynotice', 'patents')))
     if not files:
+        # This exact npm release publishes its complete MIT license in its README.
+        if name == 'isarray' and version == '1.0.0':
+            readme = directory / 'README.md'
+            _, marker, license_text = readme.read_text(encoding='utf-8').partition('\n## License\n')
+            if marker and 'Permission is hereby granted' in license_text and 'THE SOFTWARE IS PROVIDED' in license_text:
+                return [(readme.name + ' (License section)', license_text)]
         raise RuntimeError(f'Missing license files for dependency {directory.name}')
-    return files
+    return [(file.name, file.read_text(encoding='utf-8-sig')) for file in files]
 
 
 def append_package(lines, name, version, directory):
     lines.extend(['', '=' * 72, f'{name} {version}', '=' * 72])
-    for source in license_files(directory):
-        text = source.read_text(encoding='utf-8-sig').strip()
-        text = '\n'.join(line.rstrip() for line in text.splitlines())
-        lines.extend(['', f'--- {source.name} ---', '', text])
+    for source, content in license_files(directory, name, version):
+        text = '\n'.join(line.rstrip() for line in content.strip().splitlines())
+        lines.extend(['', f'--- {source} ---', '', text])
 
 
 def generate():

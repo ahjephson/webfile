@@ -27,20 +27,21 @@ import (
 )
 
 type Server struct {
-	files               *filesystem.Service
-	uploads             *filesystem.UploadManager
-	watch               *watch.Manager
-	extractor           *archive.Extractor
-	ops                 *operations.Manager
-	passwords           *passwordBroker
-	archivePassword     passwordCache
-	archiveDir          string
-	archivePreviewSlots chan struct{}
-	mux                 *http.ServeMux
+	files                *filesystem.Service
+	uploads              *filesystem.UploadManager
+	watch                *watch.Manager
+	extractor            *archive.Extractor
+	ops                  *operations.Manager
+	passwords            *passwordBroker
+	archivePassword      passwordCache
+	archiveDir           string
+	archivePreviewSlots  chan struct{}
+	documentPreviewSlots chan struct{}
+	mux                  *http.ServeMux
 }
 
 func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, watchManager *watch.Manager, extractor *archive.Extractor, opManager *operations.Manager, archiveDir string) *Server {
-	s := &Server{files: files, uploads: uploads, watch: watchManager, extractor: extractor, ops: opManager, passwords: newPasswordBroker(), archiveDir: archiveDir, archivePreviewSlots: make(chan struct{}, 2), mux: http.NewServeMux()}
+	s := &Server{files: files, uploads: uploads, watch: watchManager, extractor: extractor, ops: opManager, passwords: newPasswordBroker(), archiveDir: archiveDir, archivePreviewSlots: make(chan struct{}, 2), documentPreviewSlots: make(chan struct{}, 2), mux: http.NewServeMux()}
 	opManager.SetHistoryCleanup(func(operation operations.Operation) error {
 		if operation.Kind == "archive" {
 			return removeArchiveArtifacts(archiveDir, operation.ID)
@@ -78,6 +79,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/fs/search", s.search)
 	s.mux.HandleFunc("GET /api/fs/file", s.readFile)
 	s.mux.HandleFunc("GET /api/fs/content-type", s.contentType)
+	s.mux.HandleFunc("GET /api/fs/document-preview", s.previewDocument)
+	s.mux.HandleFunc("GET /api/fs/document-preview/word", s.previewWordSource)
 	s.mux.HandleFunc("POST /api/fs/archive/preview", s.previewArchive)
 	s.mux.HandleFunc("PUT /api/fs/file", s.writeFile)
 	s.mux.HandleFunc("POST /api/fs/mkdir", s.mkdir)

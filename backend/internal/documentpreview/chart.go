@@ -1,0 +1,391 @@
+package documentpreview
+
+import (
+	"context"
+	"encoding/xml"
+	"math"
+	"net/url"
+	"path"
+	"strconv"
+	"strings"
+
+	"github.com/xuri/excelize/v2"
+)
+
+const (
+	maxCharts      = 8
+	maxChartSeries = 12
+	maxChartPoints = 200
+)
+
+type WorkbookChart struct {
+	Kind        string        `json:"kind"`
+	Title       string        `json:"title,omitempty"`
+	Labels      []string      `json:"labels"`
+	Series      []ChartSeries `json:"series"`
+	Stacked     bool          `json:"stacked,omitempty"`
+	ValueFormat string        `json:"value_format,omitempty"`
+}
+
+type ChartSeries struct {
+	Name   string     `json:"name,omitempty"`
+	Color  string     `json:"color,omitempty"`
+	Values []*float64 `json:"values"`
+}
+
+type relationship struct {
+	ID     string `xml:"Id,attr"`
+	Type   string `xml:"Type,attr"`
+	Target string `xml:"Target,attr"`
+	Mode   string `xml:"TargetMode,attr"`
+}
+
+type chartPoint struct {
+	Index int    `xml:"idx,attr"`
+	Value string `xml:"v"`
+}
+
+type chartRef struct {
+	Formula string       `xml:"f"`
+	Numbers []chartPoint `xml:"numCache>pt"`
+	Strings []chartPoint `xml:"strCache>pt"`
+	Format  string       `xml:"numCache>formatCode"`
+}
+
+type chartData struct {
+	Value   string       `xml:"v"`
+	Numbers chartRef     `xml:"numRef"`
+	Strings chartRef     `xml:"strRef"`
+	NumLit  []chartPoint `xml:"numLit>pt"`
+	StrLit  []chartPoint `xml:"strLit>pt"`
+}
+
+type chartSeriesXML struct {
+	Name       chartData `xml:"tx"`
+	Categories chartData `xml:"cat"`
+	Values     chartData `xml:"val"`
+	Fill       chartFlag `xml:"spPr>solidFill>srgbClr"`
+	Outline    chartFlag `xml:"spPr>ln>solidFill>srgbClr"`
+}
+
+type chartTypeXML struct {
+	XMLName   xml.Name
+	Direction chartFlag        `xml:"barDir"`
+	Grouping  chartFlag        `xml:"grouping"`
+	Series    []chartSeriesXML `xml:"ser"`
+}
+
+type chartFlag struct {
+	Value string `xml:"val,attr"`
+}
+
+func (p *Preview) readWorkbookCharts(ctx context.Context, pkg officePackage, book *excelize.File, sheet string) {
+	paths, err := pkg.chartParts(sheet)
+	if err != nil {
+		p.ChartsPartial = true
+		return
+	}
+	if len(paths) > maxCharts {
+		p.ChartsPartial = true
+		paths = paths[:maxCharts]
+	}
+	for _, name := range paths {
+		if ctx.Err() != nil {
+			return
+		}
+		chart, partial := p.readChart(pkg, book, name)
+		p.ChartsPartial = p.ChartsPartial || partial
+		if chart.Kind != "" {
+			p.Charts = append(p.Charts, chart)
+		}
+	}
+}
+
+func (p officePackage) decodeXML(name string, output any) error {
+	decoder, file, err := p.open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return decoder.Decode(output)
+}
+
+func (p officePackage) links(part string) ([]relationship, error) {
+	relPath := path.Join(path.Dir(part), "_rels", path.Base(part)+".rels")
+	if p.parts[relPath] == nil {
+		return nil, nil
+	}
+	var document struct {
+		Links []relationship `xml:"Relationship"`
+	}
+	if err := p.decodeXML(relPath, &document); err != nil {
+		return nil, err
+	}
+	for i := range document.Links {
+		link := &document.Links[i]
+		target, err := url.PathUnescape(link.Target)
+		if err != nil || target == "" || (link.Mode != "" && link.Mode != "Internal") {
+			link.Target = ""
+		} else if strings.HasPrefix(target, "/") {
+			link.Target = path.Clean(strings.TrimPrefix(target, "/"))
+		} else {
+			link.Target = path.Join(path.Dir(part), target)
+		}
+	}
+	return document.Links, nil
+}
+
+func (p officePackage) chartParts(sheet string) ([]string, error) {
+	const workbook = "xl/workbook.xml"
+	var model struct {
+		Sheets []struct {
+			Name string `xml:"name,attr"`
+			ID   string `xml:"id,attr"`
+		} `xml:"sheets>sheet"`
+	}
+	if err := p.decodeXML(workbook, &model); err != nil {
+		return nil, err
+	}
+	var id string
+	for _, entry := range model.Sheets {
+		if entry.Name == sheet {
+			id = entry.ID
+			break
+		}
+	}
+	if id == "" {
+		return nil, nil
+	}
+	workbookLinks, err := p.links(workbook)
+	if err != nil {
+		return nil, err
+	}
+	var charts []string
+	for _, worksheet := range workbookLinks {
+		if worksheet.ID != id || worksheet.Target == "" {
+			continue
+		}
+		drawings, err := p.links(worksheet.Target)
+		if err != nil {
+			return nil, err
+		}
+		var drawingCount int
+		for _, drawing := range drawings {
+			if drawing.Target == "" || !strings.HasSuffix(drawing.Type, "/drawing") {
+				continue
+			}
+			drawingCount++
+			if drawingCount > maxCharts {
+				return nil, ErrTooLarge
+			}
+			links, err := p.links(drawing.Target)
+			if err != nil {
+				return nil, err
+			}
+			for _, chart := range links {
+				if chart.Target != "" && strings.HasSuffix(chart.Type, "/chart") {
+					charts = append(charts, chart.Target)
+					if len(charts) > maxCharts {
+						return charts, nil
+					}
+				}
+			}
+		}
+		break
+	}
+	return charts, nil
+}
+
+func (p *Preview) readChart(pkg officePackage, book *excelize.File, name string) (WorkbookChart, bool) {
+	var document struct {
+		Title []string `xml:"chart>title>tx>rich>p>r>t"`
+		Plot  struct {
+			Axis struct {
+				Format string `xml:"formatCode,attr"`
+			} `xml:"valAx>numFmt"`
+			Types []chartTypeXML `xml:",any"`
+		} `xml:"chart>plotArea"`
+	}
+	if err := pkg.decodeXML(name, &document); err != nil {
+		return WorkbookChart{}, true
+	}
+	result := WorkbookChart{Title: p.clip(strings.Join(document.Title, " "), 256)}
+	var partial bool
+	for _, plot := range document.Plot.Types {
+		if !strings.HasSuffix(plot.XMLName.Local, "Chart") {
+			continue
+		}
+		kind := plot.kind()
+		if kind == "" || result.Kind != "" {
+			partial = true
+			continue
+		}
+		result.Kind = kind
+		result.Stacked = plot.Grouping.Value == "stacked"
+		if len(plot.Series) > maxChartSeries {
+			partial = true
+			plot.Series = plot.Series[:maxChartSeries]
+		}
+		for _, series := range plot.Series {
+			legend, _ := chartStrings(book, series.Name)
+			var seriesName string
+			if len(legend) > 0 {
+				seriesName = p.clip(legend[0], 128)
+			}
+			categories, labelsPartial := chartStrings(book, series.Categories)
+			values, valuesPartial := chartNumbers(book, series.Values)
+			partial = partial || labelsPartial || valuesPartial
+			if len(values) == 0 {
+				partial = true
+				continue
+			}
+			for len(result.Labels) < max(len(categories), len(values)) {
+				result.Labels = append(result.Labels, "")
+			}
+			for i, label := range categories {
+				if result.Labels[i] == "" {
+					result.Labels[i] = p.clip(label, 128)
+				}
+			}
+			result.Series = append(result.Series, ChartSeries{
+				Name: seriesName, Color: previewColor(firstNonBlank(series.Fill.Value, series.Outline.Value)), Values: values,
+			})
+			if result.ValueFormat == "" {
+				result.ValueFormat = chartValueFormat(firstNonBlank(document.Plot.Axis.Format, series.Values.Numbers.Format))
+			}
+		}
+	}
+	if len(result.Series) == 0 {
+		return WorkbookChart{}, true
+	}
+	for i, label := range result.Labels {
+		if label == "" {
+			result.Labels[i] = strconv.Itoa(i + 1)
+		}
+	}
+	return result, partial
+}
+
+func (p chartTypeXML) kind() string {
+	if p.Grouping.Value == "percentStacked" {
+		return ""
+	}
+	switch p.XMLName.Local {
+	case "barChart":
+		if p.Direction.Value == "bar" {
+			return "horizontal-bar"
+		}
+		return "bar"
+	case "lineChart":
+		return "line"
+	case "areaChart":
+		return "area"
+	case "pieChart":
+		return "pie"
+	case "doughnutChart":
+		return "doughnut"
+	default:
+		return ""
+	}
+}
+
+func chartValueFormat(format string) string {
+	switch {
+	case strings.Contains(format, "%"):
+		return "percent"
+	case strings.Contains(format, "$"):
+		return "usd"
+	default:
+		return ""
+	}
+}
+
+func firstNonBlank(first, second string) string {
+	if first != "" {
+		return first
+	}
+	return second
+}
+
+func chartStrings(book *excelize.File, data chartData) ([]string, bool) {
+	if data.Value != "" {
+		return []string{data.Value}, false
+	}
+	formula := firstNonBlank(data.Strings.Formula, data.Numbers.Formula)
+	if values, partial := chartRange(book, formula, false); len(values) != 0 {
+		return values, partial
+	}
+	return chartCache(data.Strings.Strings, data.Numbers.Numbers, data.StrLit, data.NumLit)
+}
+
+func chartNumbers(book *excelize.File, data chartData) ([]*float64, bool) {
+	values, partial := chartCache(data.Numbers.Numbers, data.NumLit)
+	if len(values) == 0 {
+		values, partial = chartRange(book, data.Numbers.Formula, true)
+	}
+	parsed := make([]*float64, len(values))
+	var hasNumbers bool
+	for i, v := range values {
+		if number, err := strconv.ParseFloat(v, 64); err == nil && !math.IsInf(number, 0) && !math.IsNaN(number) {
+			parsed[i] = &number
+			hasNumbers = true
+		}
+	}
+	if !hasNumbers {
+		return nil, true
+	}
+	return parsed, partial
+}
+
+func chartCache(caches ...[]chartPoint) ([]string, bool) {
+	for _, cache := range caches {
+		if len(cache) == 0 {
+			continue
+		}
+		var values []string
+		var partial bool
+		for _, point := range cache {
+			if point.Index < 0 || point.Index >= maxChartPoints {
+				partial = true
+				continue
+			}
+			for len(values) <= point.Index {
+				values = append(values, "")
+			}
+			values[point.Index] = point.Value
+		}
+		return values, partial
+	}
+	return nil, false
+}
+
+func chartRange(book *excelize.File, formula string, raw bool) ([]string, bool) {
+	split := strings.LastIndexByte(formula, '!')
+	if split < 1 || strings.ContainsAny(formula[:split], "[]") {
+		return nil, false
+	}
+	sheet := strings.TrimPrefix(formula[:split], "=")
+	if strings.HasPrefix(sheet, "'") && strings.HasSuffix(sheet, "'") {
+		sheet = strings.ReplaceAll(sheet[1:len(sheet)-1], "''", "'")
+	}
+	start, end, rangeRef := strings.Cut(strings.ReplaceAll(formula[split+1:], "$", ""), ":")
+	if !rangeRef {
+		end = start
+	}
+	firstCol, firstRow, startErr := excelize.CellNameToCoordinates(start)
+	lastCol, lastRow, endErr := excelize.CellNameToCoordinates(end)
+	if startErr != nil || endErr != nil || firstCol > lastCol || firstRow > lastRow || (firstCol != lastCol && firstRow != lastRow) {
+		return nil, false
+	}
+	count := max(lastCol-firstCol, lastRow-firstRow) + 1
+	values := make([]string, 0, min(count, maxChartPoints))
+	for i := 0; i < min(count, maxChartPoints); i++ {
+		cell, _ := excelize.CoordinatesToCellName(min(firstCol+i, lastCol), min(firstRow+i, lastRow))
+		value, err := book.GetCellValue(sheet, cell, excelize.Options{RawCellValue: raw})
+		if err != nil {
+			return nil, false
+		}
+		values = append(values, value)
+	}
+	return values, count > maxChartPoints
+}

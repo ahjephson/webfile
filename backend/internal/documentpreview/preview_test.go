@@ -1,0 +1,194 @@
+package documentpreview
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xuri/excelize/v2"
+)
+
+func TestDelimitedPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		rows [][]string
+	}{
+		{"sample.csv", "\xef\xbb\xbfName,Note\r\nAda,\"Hello,\nworld\"\r\n", [][]string{{"Name", "Note"}, {"Ada", "Hello,\nworld"}}},
+		{"sample.TSV", "Name\tValue\nAda\t3\n", [][]string{{"Name", "Value"}, {"Ada", "3"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := Read(t.Context(), strings.NewReader(tc.data), int64(len(tc.data)), tc.name, 0)
+			if err != nil || !reflect.DeepEqual(result.Rows, tc.rows) || result.Truncated {
+				t.Fatalf("preview = %+v, error = %v", result, err)
+			}
+		})
+	}
+	content := strings.Repeat("value\n", maxRows+1)
+	result, err := Read(t.Context(), strings.NewReader(content), int64(len(content)), "large.csv", 0)
+	if err != nil || len(result.Rows) != maxRows || !result.Truncated {
+		t.Fatalf("row limit: %d rows, truncated %v, error %v", len(result.Rows), result.Truncated, err)
+	}
+}
+
+func TestWorkbookPreview(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(book.SetSheetName("Sheet1", "Summary"))
+	_, err := book.NewSheet("Forecast")
+	check(err)
+	_, err = book.NewSheet("Internal")
+	check(err)
+	check(book.SetSheetVisible("Internal", false))
+	check(book.SetCellValue("Summary", "A1", "Net sales"))
+	check(book.MergeCell("Summary", "A1", "B1"))
+	header, err := book.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true, Color: "FFFFFF"}, Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"234567"}}})
+	check(err)
+	check(book.SetCellStyle("Summary", "A1", "A1", header))
+	currency := "$#,##0.00"
+	currencyID, err := book.NewStyle(&excelize.Style{CustomNumFmt: &currency})
+	check(err)
+	check(book.SetCellValue("Summary", "C3", 1234.50))
+	check(book.SetCellStyle("Summary", "C3", "C3", currencyID))
+	date := "yyyy-mm-dd"
+	dateID, err := book.NewStyle(&excelize.Style{CustomNumFmt: &date})
+	check(err)
+	check(book.SetCellValue("Forecast", "A1", time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)))
+	check(book.SetCellStyle("Forecast", "A1", "A1", dateID))
+	buffer, err := book.WriteToBuffer()
+	check(err)
+	data := buffer.Bytes()
+	result, err := Read(t.Context(), bytes.NewReader(data), int64(len(data)), "book.xlsx", 0)
+	if err != nil || !reflect.DeepEqual(result.Sheets, []string{"Summary", "Forecast"}) ||
+		len(result.Rows) != 3 || len(result.Rows[1]) != 0 || result.Rows[0][0] != "Net sales" || result.Rows[2][2] != "$1,234.50" {
+		t.Fatalf("first sheet = %+v, error = %v", result, err)
+	}
+	style := result.Styles[result.CellStyles[0][0]]
+	if !style.Bold || style.Color != "#FFFFFF" || style.Background != "#234567" ||
+		!reflect.DeepEqual(result.Merges, []CellMerge{{Row: 0, Column: 0, Rows: 1, Columns: 2}}) {
+		t.Fatalf("style = %+v, merged ranges = %+v", style, result.Merges)
+	}
+	result, err = Read(t.Context(), bytes.NewReader(data), int64(len(data)), "book.xlsx", 1)
+	if err != nil || !reflect.DeepEqual(result.Rows, [][]string{{"2026-12-01"}}) {
+		t.Fatalf("second sheet = %+v, error = %v", result, err)
+	}
+}
+
+func TestWordPreview(t *testing.T) {
+	data := officeFixture(t, map[string]string{
+		"word/document.xml": `<w:document xmlns:w="urn:word"><w:body>
+			<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Quarterly report</w:t></w:r></w:p>
+			<w:p><w:r><w:t>See </w:t></w:r><w:hyperlink><w:r><w:t>the notes</w:t></w:r></w:hyperlink>
+				<w:r><w:br/><w:t>&lt;script&gt;</w:t></w:r><w:del><w:r><w:t>old text</w:t></w:r></w:del></w:p>
+			<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Revenue</w:t></w:r></w:p></w:tc>
+				<w:tc><w:p><w:r><w:t>42</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+		</w:body></w:document>`,
+	})
+	result, err := Read(t.Context(), bytes.NewReader(data), int64(len(data)), "report.docx", 0)
+	want := []Block{{Text: "Quarterly report", Heading: 1}, {Text: "See the notes\n<script>"}, {Table: [][]string{{"Revenue", "42"}}}}
+	if err != nil || !reflect.DeepEqual(result.Blocks, want) {
+		t.Fatalf("document = %+v, error = %v", result, err)
+	}
+}
+
+func TestWorkbookChartReadsSheetReferences(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := book.NewSheet("Monthly Data")
+	check(err)
+	check(book.SetSheetRow("Monthly Data", "A1", &[]any{"Period", "Sales"}))
+	check(book.SetSheetRow("Monthly Data", "A2", &[]any{"Jan", 120}))
+	check(book.SetSheetRow("Monthly Data", "A3", &[]any{"Feb", 140}))
+	check(book.AddChart("Sheet1", "A1", &excelize.Chart{
+		Type:   excelize.Col,
+		Title:  excelize.ChartTitle{Paragraph: []excelize.RichTextRun{{Text: "Revenue by month"}}},
+		Series: []excelize.ChartSeries{{Name: "'Monthly Data'!$B$1", Categories: "'Monthly Data'!$A$2:$A$3", Values: "'Monthly Data'!$B$2:$B$3"}},
+	}))
+	buffer, err := book.WriteToBuffer()
+	check(err)
+	result, err := Read(t.Context(), bytes.NewReader(buffer.Bytes()), int64(buffer.Len()), "charts.xlsx", 0)
+	if err != nil || len(result.Charts) != 1 || result.ChartsPartial {
+		t.Fatalf("charts = %+v, partial = %v, error = %v", result.Charts, result.ChartsPartial, err)
+	}
+	chart := result.Charts[0]
+	if chart.Kind != "bar" || chart.Title != "Revenue by month" || !reflect.DeepEqual(chart.Labels, []string{"Jan", "Feb"}) ||
+		len(chart.Series) != 1 || chart.Series[0].Name != "Sales" {
+		t.Fatalf("unexpected chart: %+v", chart)
+	}
+	values := chart.Series[0].Values
+	if len(values) != 2 || values[0] == nil || *values[0] != 120 || values[1] == nil || *values[1] != 140 {
+		t.Fatalf("unexpected chart values: %+v", values)
+	}
+	result, err = Read(t.Context(), bytes.NewReader(buffer.Bytes()), int64(buffer.Len()), "charts.xlsx", 1)
+	if err != nil || len(result.Charts) != 0 {
+		t.Fatalf("charts should only appear on their owning sheet: %+v, %v", result.Charts, err)
+	}
+}
+
+func TestOversizedAndInvalidFiles(t *testing.T) {
+	data := officeFixture(t, map[string]string{"word/document.xml": strings.Repeat("x", maxPartBytes+1)})
+	if _, err := Read(t.Context(), bytes.NewReader(data), int64(len(data)), "large.docx", 0); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("oversized part: %v", err)
+	}
+	if _, err := Read(t.Context(), strings.NewReader("invalid"), 7, "invalid.xlsx", 0); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid office file: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Read(ctx, strings.NewReader("hello"), 5, "cancelled.csv", 0); err == nil {
+		t.Fatal("cancelled input was read")
+	}
+}
+
+func TestWordSourcePublishesOnlyValidatedZIP(t *testing.T) {
+	const document = `<w:document xmlns:w="urn:word"><w:body/></w:document>`
+	data := officeFixture(t, map[string]string{"word/document.xml": document})
+	source, err := WordSource(t.Context(), bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(source), int64(len(source)))
+	if err != nil || len(archive.File) != 1 || archive.File[0].Name != "word/document.xml" || archive.File[0].Method != zip.Store {
+		t.Fatalf("unexpected preview archive: %v", err)
+	}
+	input := officeFixture(t, map[string]string{"word/document.xml": document, "../outside": "outside"})
+	if _, err := WordSource(t.Context(), bytes.NewReader(input), int64(len(input))); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid package: %v", err)
+	}
+}
+
+func officeFixture(t *testing.T, parts map[string]string) []byte {
+	t.Helper()
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	for name, text := range parts {
+		file, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buffer.Bytes()
+}
