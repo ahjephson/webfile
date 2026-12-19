@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import { expect, test, type Download, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import { featureFixture } from './feature-fixture'
 
 async function touchPoint(page: Page, target: Locator) {
   const box = await target.boundingBox()
@@ -446,7 +447,7 @@ for (const view of ['list', 'grid'] as const) {
 
       const menu = page.getByRole('menu').filter({ visible: true })
       await expect(menu.getByRole('menuitem', { name: 'Copy 3 items', exact: true })).toBeVisible()
-      await expect(menu.locator('[role="separator"]')).toHaveCount(0)
+      await expect(menu.locator('[role="separator"]:first-child')).toHaveCount(0)
     })
 
     test('touch long-press opens while held and remains open after release', async ({ page, browserName }) => {
@@ -2929,6 +2930,33 @@ test('task drawer separates active work from persistent history', async ({ page 
   await expect(reloadedDrawer.getByText('History', { exact: true })).toHaveCount(0)
   await expect(reloadedDrawer.getByText('Copying photos')).toBeVisible()
 })
+
+for (const menu of ['Actions', 'context menu'] as const) {
+  test(`${menu} downloads selected files as separate attachments`, async ({ page }) => {
+    const fixture = await featureFixture(page, 'multi-download')
+    const names = ['Report#1.txt', 'résumé.txt']
+    for (const name of names) await fixture.write(`${fixture.path}/${name}`, name)
+    await fixture.mkdir(`${fixture.path}/Folder`)
+    const downloads: Download[] = []
+    page.on('download', download => downloads.push(download))
+
+    await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+    await showSelectionControls(page)
+    await expect(selectionButtons(page)).toHaveCount(3)
+    for (const button of await selectionButtons(page).all()) await button.click()
+    if (menu === 'Actions') await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    else await dispatchContextMenu(page.getByText(names[0], { exact: true }))
+    await page.getByRole('menuitem', { name: 'Download 2 files', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Download 2 files', exact: true })
+    await expect(dialog.getByRole('link')).toHaveText(names)
+    if (menu === 'Actions') await dialog.getByRole('button', { name: 'Download all' }).click()
+    else for (const name of names) await dialog.getByRole('link', { name, exact: true }).click()
+
+    await expect.poll(() => downloads.map(download => download.suggestedFilename()).sort()).toEqual(names)
+    expect(downloads.map(download => new URL(download.url()).searchParams.get('path')).sort()).toEqual(names.map(name => `${fixture.path}/${name}`))
+    expect(await Promise.all(downloads.map(download => download.failure()))).toEqual([null, null])
+  })
+}
 
 test('folder download starts an archive task without opening the task drawer', async ({ page }) => {
   let operationRequest: Record<string, unknown> | undefined

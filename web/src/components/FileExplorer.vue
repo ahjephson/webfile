@@ -20,6 +20,7 @@ import { sortEntries, type SortField, type SortDirection } from '@/utils/sorting
 import { isArchiveName, firstArchiveVolume } from '@/utils/archives'
 import type { ListingScrollPosition } from '@/utils/listingScroll'
 import SettingsDialog from '@/components/SettingsDialog.vue'
+import Dialog from '@/components/AppDialog.vue'
 import SearchDialog from '@/components/SearchDialog.vue'
 import ConflictDialog from '@/components/ConflictDialog.vue'
 import { useRealtime } from '@/composables/useRealtime'
@@ -453,6 +454,7 @@ const selectedEntries = computed(() => [...selectedPaths.value]
   .sort((a, b) => a - b)
   .map(index => viewEntries.value[index]))
 const selectedOne = computed(() => selectedEntries.value.length === 1 ? selectedEntries.value[0] : null)
+const downloadSelection = shallowRef<FileEntry[]>([])
 const canMutate = computed(() => currentPath.value !== '/' && !viewingSearch.value)
 const canPaste = computed(() => canMutate.value && Boolean(fileClipboard.value?.paths.length))
 const cutPaths = computed(() => fileClipboard.value?.mode === 'move' ? fileClipboard.value.paths : [])
@@ -488,6 +490,16 @@ const contextItems = computed(() => {
     if (viewingSearch.value) result.push({ label: 'Show in folder', icon: 'pi pi-folder-open', command: () => locateSearchResult(one) })
     result.push({ label: 'Download', icon: 'pi pi-download', disabled: !one.is_dir && one.can_read === false, command: () => download(one) })
     result.push({ label: 'Details', icon: 'pi pi-info-circle', command: () => toggleDetails(one) })
+  } else {
+    const files = items.filter(item => !item.is_dir && item.can_read !== false)
+    if (files.length) result.push({
+      label: `Download ${files.length} ${files.length === 1 ? 'file' : 'files'}`,
+      icon: 'pi pi-download',
+      command: () => {
+        if (files.length === 1) void download(files[0])
+        else downloadSelection.value = files
+      },
+    })
   }
 
   if (items.every(isArchive)) {
@@ -1460,6 +1472,10 @@ async function download(item: FileEntry) {
   downloadURL(api.downloadUrl(item.path), item.name)
 }
 
+function downloadAllSelected() {
+  for (const file of downloadSelection.value) void download(file)
+}
+
 function downloadOperation(operation: FileOperation) {
   const sourceName = operation.sources?.[0]?.split('/').pop() || 'folder'
   downloadURL(api.operationDownloadUrl(operation.id), `${sourceName}.zip`)
@@ -2216,6 +2232,20 @@ function operationLabel(value: string) {
 
     <ContextMenu ref="contextMenu" :model="contextItems" :base-z-index="1100" :pt="{ transition: { css: false } }" @hide="onContextMenuHide" />
     <Menu ref="actionsMenu" popup :model="contextItems" />
+
+    <Dialog :visible="downloadSelection.length > 0" :header="`Download ${downloadSelection.length} files`" modal :style="{ width: 'min(28rem, 96vw)' }" @update:visible="!$event && (downloadSelection = [])">
+      <ul class="max-h-[45vh] space-y-1 overflow-y-auto">
+        <li v-for="file in downloadSelection" :key="file.path">
+          <a :href="api.downloadUrl(file.path)" :download="file.name" class="flex items-center justify-between gap-3 rounded px-3 py-2 text-sm hover:bg-zinc-800">
+            <span class="min-w-0 break-all">{{ file.name }}</span>
+            <i class="pi pi-download shrink-0" aria-hidden="true" />
+          </a>
+        </li>
+      </ul>
+      <template #footer>
+        <Button label="Download all" icon="pi pi-download" @click="downloadAllSelected" />
+      </template>
+    </Dialog>
 
     <NewDocumentDialog v-model:visible="newDocumentVisible" @create="createDocument" />
     <NameDialog
