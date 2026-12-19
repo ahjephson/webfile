@@ -166,18 +166,22 @@ type officePackage struct {
 }
 
 func (p officePackage) open(name string) (*xml.Decoder, io.Closer, error) {
+	return p.openPart(name, maxPartBytes)
+}
+
+func (p officePackage) openPart(name string, limit uint64) (*xml.Decoder, io.Closer, error) {
 	part := p.parts[name]
 	if part == nil {
 		return nil, nil, ErrInvalid
 	}
-	if part.UncompressedSize64 > maxPartBytes {
+	if part.UncompressedSize64 > limit {
 		return nil, nil, ErrTooLarge
 	}
 	file, err := part.Open()
 	if err != nil {
 		return nil, nil, ErrInvalid
 	}
-	return xml.NewDecoder(contextReader{p.ctx, io.LimitReader(file, maxPartBytes+1)}), file, nil
+	return xml.NewDecoder(contextReader{p.ctx, io.LimitReader(file, int64(limit)+1)}), file, nil
 }
 
 func startPartBody(decoder *xml.Decoder, rootName, bodyName string) error {

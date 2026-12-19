@@ -135,7 +135,9 @@ export interface WorkbookChart {
   labels: string[]
   series: { name?: string; color?: string; values: (number | null)[] }[]
   stacked?: boolean
-  value_format?: 'percent' | 'usd'
+  value_format?: 'percent'
+  currency?: string
+  currency_suffix?: boolean
 }
 
 export interface DocumentPreviewData {

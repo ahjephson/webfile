@@ -217,8 +217,11 @@ type TaskOptions struct {
 	Cleanup       CleanupFunc
 	// Paths are resolved filesystem paths touched by a scheduled task. An empty
 	// list means the task's paths are unknown to the early scheduler.
-	Paths    []string
-	RunEarly RunFunc
+	Paths []string
+	// RelatedPath matches additional resolved paths that belong to the task.
+	// It runs under the scheduler lock and must not perform filesystem IO.
+	RelatedPath func(string) bool
+	RunEarly    RunFunc
 }
 
 type record struct {
@@ -231,6 +234,7 @@ type record struct {
 	run                RunFunc
 	runEarly           RunFunc
 	paths              []string
+	relatedPath        func(string) bool
 	yieldedSlot        bool
 	cleanup            CleanupFunc
 	cancel             context.CancelFunc
@@ -392,7 +396,7 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 			return op
 		}
 	}
-	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish}
+	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, relatedPath: options.RelatedPath, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish}
 	m.records[id] = rec
 	m.queue = append(m.queue, id)
 	m.refreshQueuePositionsLocked()
@@ -487,8 +491,20 @@ func (m *Manager) hasActivePathConflictLocked(rec *record, reservedOnly bool) bo
 		if other == rec || other.external || other.op.State == StateQueued || !activeState(other.op.State) {
 			continue
 		}
-		if (!reservedOnly || id == m.earlyID || id == m.manualID || other.yieldedSlot) && taskPathsOverlap(rec.paths, other.paths) {
+		if (!reservedOnly || id == m.earlyID || id == m.manualID || other.yieldedSlot) &&
+			(taskPathsOverlap(rec.paths, other.paths) || rec.matchesRelatedPath(other.paths) || other.matchesRelatedPath(rec.paths)) {
 			return true
+		}
+	}
+	return false
+}
+
+func (rec *record) matchesRelatedPath(paths []string) bool {
+	if rec.relatedPath != nil {
+		for _, path := range paths {
+			if rec.relatedPath(path) {
+				return true
+			}
 		}
 	}
 	return false

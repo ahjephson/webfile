@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,22 @@ func testDownloadServer(t *testing.T) (*Server, string) {
 		t.Fatal(err)
 	}
 	return &Server{files: filesystem.NewService(resolver, 1024*1024)}, root
+}
+
+func TestDocumentPreviewUsesDisplayedLinkName(t *testing.T) {
+	server, root := testDownloadServer(t)
+	server.documentPreviewSlots = make(chan struct{}, 1)
+	if err := os.WriteFile(filepath.Join(root, "report"), []byte("Month,Sales\nJanuary,3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("report", filepath.Join(root, "report.csv")); err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	server.previewDocument(response, httptest.NewRequest(http.MethodGet, "/api/fs/document-preview?path=%2FFiles%2Freport.csv", nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `["January","3"]`) {
+		t.Fatalf("preview returned %d: %s", response.Code, response.Body.String())
+	}
 }
 
 type interruptedResponseWriter struct {

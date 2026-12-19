@@ -161,6 +161,21 @@ func TestBackgroundThumbnailYieldsToForeground(t *testing.T) {
 	defer job.cancel()
 }
 
+func TestForegroundThumbnailPreemptsRunningSweepInSingleSlot(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	now := time.Now()
+	background := &videoThumbnailJob{ctx: ctx, cancel: cancel, done: make(chan struct{}), view: VideoThumbnailJob{StartedAt: &now}}
+	queue := &videoThumbnailQueue{
+		workers: 1, maxQueued: 1, active: 1, background: background,
+		jobs: make(map[string]*videoThumbnailJob), ids: make(map[string]*videoThumbnailJob),
+	}
+	jobs := queue.scheduleBatch([]thumbnailSource{{virtualPath: "/Files/foreground.mp4", key: "foreground"}})
+	if len(jobs) != 1 || ctx.Err() == nil || !background.preempted {
+		t.Fatalf("foreground=%+v, cancelled=%v, preempted=%v", jobs, ctx.Err(), background.preempted)
+	}
+}
+
 func TestBackgroundScanSkipsReadingCachedVideo(t *testing.T) {
 	service, root, cache := indexedService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

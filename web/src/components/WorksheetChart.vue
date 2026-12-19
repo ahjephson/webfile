@@ -18,10 +18,18 @@ const title = props.chart.title || `Chart ${props.index + 1}`
 const series = props.chart.series
 const labels = props.chart.labels
 const palette = ['#126d69', '#3468a6', '#ad681c', '#7559a3', '#ad4962', '#538345', '#3e7b91', '#925d49']
-const format = new Intl.NumberFormat(undefined, props.chart.value_format === 'percent'
+const formatter = new Intl.NumberFormat(undefined, props.chart.value_format === 'percent'
   ? { style: 'percent', maximumFractionDigits: 1 }
-  : props.chart.value_format === 'usd' ? { style: 'currency', currency: 'USD' } : { maximumFractionDigits: 3 })
+  : props.chart.currency ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 3 })
 let instance: Chart | undefined
+
+function formatValue(value: number): string {
+  const { currency, currency_suffix: suffix, value_format: kind } = props.chart
+  if (!currency || kind === 'percent') return formatter.format(value)
+  const number = formatter.format(Math.abs(value))
+  const sign = value < 0 ? '−' : ''
+  return suffix ? `${sign}${number}\u00a0${currency}` : `${sign}${currency}${number}`
+}
 
 function color(index: number): string {
   return palette[index % palette.length]
@@ -37,7 +45,7 @@ onMounted(() => {
   const radial = kind === 'pie' || kind === 'doughnut'
   const horizontal = kind === 'horizontal-bar'
   const linear = kind === 'line' || kind === 'area'
-  const valueAxis = { stacked, ticks: { callback: (value: string | number) => format.format(Number(value)) } }
+  const valueAxis = { stacked, ticks: { callback: (value: string | number) => formatValue(Number(value)) } }
   const config: ChartConfiguration = {
     type: linear ? 'line' : radial ? kind : 'bar',
     data: {
@@ -69,7 +77,7 @@ onMounted(() => {
           callbacks: {
             label(item) {
               const value = item.raw
-              return typeof value === 'number' ? `${item.dataset.label}: ${format.format(value)}` : undefined
+              return typeof value === 'number' ? `${item.dataset.label}: ${formatValue(value)}` : undefined
             },
           },
         },
@@ -101,7 +109,7 @@ onBeforeUnmount(() => instance?.destroy())
           <tbody>
             <tr v-for="(label, row) in labels" :key="row">
               <th scope="row" class="border-b border-zinc-200 px-2 py-1 font-normal">{{ label }}</th>
-              <td v-for="(entry, index) in series" :key="index" class="border-b border-zinc-200 px-2 py-1 text-right tabular-nums">{{ entry.values[row] == null ? '—' : format.format(entry.values[row]!) }}</td>
+              <td v-for="(entry, index) in series" :key="index" class="border-b border-zinc-200 px-2 py-1 text-right tabular-nums">{{ entry.values[row] == null ? '—' : formatValue(entry.values[row]!) }}</td>
             </tr>
           </tbody>
         </table>

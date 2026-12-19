@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -49,5 +51,33 @@ func TestMultipartSelectionStartsOneTask(t *testing.T) {
 	op := started.Operations[0]
 	if !reflect.DeepEqual(op.Sources, []string{"/Files/sample.7z.001"}) || op.Destination != "/Files/out/sample" {
 		t.Fatalf("operation=%+v", op)
+	}
+}
+
+func TestEarlyTaskWaitsForActiveMultipartVolume(t *testing.T) {
+	server, root := testDownloadServer(t)
+	server.ops = operations.New(10)
+	server.extractor = archive.New(archive.Config{}, server.files.Resolver())
+	t.Cleanup(func() { _ = server.ops.Close(context.Background()) })
+	for _, name := range []string{"sample.7z.001", "sample.7z.002", "unrelated"} {
+		if err := os.WriteFile(filepath.Join(root, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	related, paths := server.extractor.MultipartReservation(filepath.Join(root, "sample.7z.001"))
+	block := func(ctx context.Context, _ operations.Reporter) error { <-ctx.Done(); return ctx.Err() }
+	extract := server.startTask("extract", []string{"/Files/sample.7z.001"}, "/Files/out", operations.TaskOptions{Paths: paths, RelatedPath: related}, block)
+	if extract.State != operations.StateRunning {
+		t.Fatalf("extract state = %s", extract.State)
+	}
+	for _, name := range []string{"sample.7z.002", "sample.7z.003", "unrelated"} {
+		deleteTask := server.startTask("delete", []string{"/Files/" + name}, "", operations.TaskOptions{RunEarly: block}, block)
+		want := operations.StateQueued
+		if name == "unrelated" {
+			want = operations.StateRunning
+		}
+		if deleteTask.State != want {
+			t.Fatalf("%s state = %s, want %s", name, deleteTask.State, want)
+		}
 	}
 }

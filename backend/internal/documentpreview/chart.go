@@ -8,6 +8,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -19,12 +21,14 @@ const (
 )
 
 type WorkbookChart struct {
-	Kind        string        `json:"kind"`
-	Title       string        `json:"title,omitempty"`
-	Labels      []string      `json:"labels"`
-	Series      []ChartSeries `json:"series"`
-	Stacked     bool          `json:"stacked,omitempty"`
-	ValueFormat string        `json:"value_format,omitempty"`
+	Kind           string        `json:"kind"`
+	Title          string        `json:"title,omitempty"`
+	Labels         []string      `json:"labels"`
+	Series         []ChartSeries `json:"series"`
+	Stacked        bool          `json:"stacked,omitempty"`
+	ValueFormat    string        `json:"value_format,omitempty"`
+	Currency       string        `json:"currency,omitempty"`
+	CurrencySuffix bool          `json:"currency_suffix,omitempty"`
 }
 
 type ChartSeries struct {
@@ -79,8 +83,8 @@ type chartFlag struct {
 	Value string `xml:"val,attr"`
 }
 
-func (p *Preview) readWorkbookCharts(ctx context.Context, pkg officePackage, book *excelize.File, sheet string) {
-	paths, err := pkg.chartParts(sheet)
+func (p *Preview) readWorkbookCharts(ctx context.Context, pkg officePackage, book *excelize.File, worksheet string) {
+	paths, err := pkg.chartParts(worksheet)
 	if err != nil {
 		p.ChartsPartial = true
 		return
@@ -112,6 +116,9 @@ func (p officePackage) decodeXML(name string, output any) error {
 
 func (p officePackage) links(part string) ([]relationship, error) {
 	relPath := path.Join(path.Dir(part), "_rels", path.Base(part)+".rels")
+	if part == "" {
+		relPath = "_rels/.rels"
+	}
 	if p.parts[relPath] == nil {
 		return nil, nil
 	}
@@ -135,8 +142,18 @@ func (p officePackage) links(part string) ([]relationship, error) {
 	return document.Links, nil
 }
 
-func (p officePackage) chartParts(sheet string) ([]string, error) {
-	const workbook = "xl/workbook.xml"
+func (p officePackage) sheetPart(sheet string) (relationship, error) {
+	workbook := "xl/workbook.xml"
+	rootLinks, err := p.links("")
+	if err != nil {
+		return relationship{}, err
+	}
+	for _, link := range rootLinks {
+		if link.Target != "" && strings.HasSuffix(link.Type, "/officeDocument") {
+			workbook = link.Target
+			break
+		}
+	}
 	var model struct {
 		Sheets []struct {
 			Name string `xml:"name,attr"`
@@ -144,7 +161,7 @@ func (p officePackage) chartParts(sheet string) ([]string, error) {
 		} `xml:"sheets>sheet"`
 	}
 	if err := p.decodeXML(workbook, &model); err != nil {
-		return nil, err
+		return relationship{}, err
 	}
 	var id string
 	for _, entry := range model.Sheets {
@@ -154,44 +171,47 @@ func (p officePackage) chartParts(sheet string) ([]string, error) {
 		}
 	}
 	if id == "" {
-		return nil, nil
+		return relationship{}, ErrSheet
 	}
 	workbookLinks, err := p.links(workbook)
+	if err != nil {
+		return relationship{}, err
+	}
+	for _, worksheet := range workbookLinks {
+		if worksheet.ID == id && worksheet.Target != "" {
+			return worksheet, nil
+		}
+	}
+	return relationship{}, ErrSheet
+}
+
+func (p officePackage) chartParts(worksheet string) ([]string, error) {
+	drawings, err := p.links(worksheet)
 	if err != nil {
 		return nil, err
 	}
 	var charts []string
-	for _, worksheet := range workbookLinks {
-		if worksheet.ID != id || worksheet.Target == "" {
+	var drawingCount int
+	for _, drawing := range drawings {
+		if drawing.Target == "" || !strings.HasSuffix(drawing.Type, "/drawing") {
 			continue
 		}
-		drawings, err := p.links(worksheet.Target)
+		drawingCount++
+		if drawingCount > maxCharts {
+			return nil, ErrTooLarge
+		}
+		links, err := p.links(drawing.Target)
 		if err != nil {
 			return nil, err
 		}
-		var drawingCount int
-		for _, drawing := range drawings {
-			if drawing.Target == "" || !strings.HasSuffix(drawing.Type, "/drawing") {
-				continue
-			}
-			drawingCount++
-			if drawingCount > maxCharts {
-				return nil, ErrTooLarge
-			}
-			links, err := p.links(drawing.Target)
-			if err != nil {
-				return nil, err
-			}
-			for _, chart := range links {
-				if chart.Target != "" && strings.HasSuffix(chart.Type, "/chart") {
-					charts = append(charts, chart.Target)
-					if len(charts) > maxCharts {
-						return charts, nil
-					}
+		for _, chart := range links {
+			if chart.Target != "" && strings.HasSuffix(chart.Type, "/chart") {
+				charts = append(charts, chart.Target)
+				if len(charts) > maxCharts {
+					return charts, nil
 				}
 			}
 		}
-		break
 	}
 	return charts, nil
 }
@@ -250,8 +270,8 @@ func (p *Preview) readChart(pkg officePackage, book *excelize.File, name string)
 			result.Series = append(result.Series, ChartSeries{
 				Name: seriesName, Color: previewColor(firstNonBlank(series.Fill.Value, series.Outline.Value)), Values: values,
 			})
-			if result.ValueFormat == "" {
-				result.ValueFormat = chartValueFormat(firstNonBlank(document.Plot.Axis.Format, series.Values.Numbers.Format))
+			if result.ValueFormat == "" && result.Currency == "" {
+				result.ValueFormat, result.Currency, result.CurrencySuffix = chartValueFormat(firstNonBlank(document.Plot.Axis.Format, series.Values.Numbers.Format))
 			}
 		}
 	}
@@ -289,15 +309,46 @@ func (p chartTypeXML) kind() string {
 	}
 }
 
-func chartValueFormat(format string) string {
-	switch {
-	case strings.Contains(format, "%"):
-		return "percent"
-	case strings.Contains(format, "$"):
-		return "usd"
-	default:
-		return ""
+func chartValueFormat(format string) (kind, currency string, suffix bool) {
+	quoted, escaped, number := false, false, false
+	for len(format) > 0 {
+		if !quoted && !escaped && format[0] == '[' {
+			if end := strings.IndexByte(format, ']'); end > 0 {
+				if symbol, ok := strings.CutPrefix(format[1:end], "$"); ok && currency == "" {
+					symbol, _, _ = strings.Cut(symbol, "-")
+					if len(symbol) <= 12 && strings.IndexFunc(symbol, unicode.IsControl) == -1 {
+						currency, suffix = symbol, number
+					}
+				}
+				format = format[end+1:]
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(format)
+		format = format[size:]
+		if unicode.Is(unicode.Sc, r) && currency == "" {
+			currency, suffix = string(r), number
+		}
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '"' {
+			quoted = !quoted
+		} else if !quoted {
+			switch r {
+			case ';':
+				return kind, currency, suffix
+			case '\\', '_', '*':
+				escaped = true
+			case '%':
+				kind = "percent"
+			case '0', '#', '?':
+				number = true
+			}
+		}
 	}
+	return kind, currency, suffix
 }
 
 func firstNonBlank(first, second string) string {

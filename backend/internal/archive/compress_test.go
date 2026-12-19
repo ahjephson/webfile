@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"webfile/internal/clienterror"
 	"webfile/internal/filesystem"
@@ -191,6 +192,52 @@ func TestCompressWithSevenZipAndPassword(t *testing.T) {
 				t.Fatalf("test archive contents: %v", err)
 			}
 		})
+	}
+}
+
+func TestSevenZipUsesDestinationScratchAndPreservesMetadata(t *testing.T) {
+	tool := realSevenZip(t)
+	root := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(root, "unavailable"))
+	directory := filepath.Join(root, "source")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(directory, "report.txt")
+	writeTestFile(t, file, "content")
+	if err := os.Chmod(file, 0444); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Date(2020, 4, 5, 6, 7, 8, 0, time.UTC)
+	if err := os.Chtimes(directory, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(directory, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(directory, 0700) })
+	compressor := New(Config{Executable: tool}, testResolver(t, filesystem.Root{Name: "Files", Path: root}))
+	if _, err := compressor.Compress(t.Context(), []string{"/Files/source"}, "/Files/out.7z", CompressionOptions{}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if scratch, err := filepath.Glob(filepath.Join(root, stagingPrefix+"*")); err != nil || len(scratch) != 0 {
+		t.Fatalf("scratch remaining: %v, error: %v", scratch, err)
+	}
+	archivePath := filepath.Join(root, "out.7z")
+	listing, err := exec.Command(tool, "l", "-slt", "--", archivePath).CombinedOutput()
+	if err != nil || !strings.Contains(string(listing), "dr-xr-xr-x") || !strings.Contains(string(listing), "-r--r--r--") {
+		t.Fatalf("stored permissions: %v\n%s", err, listing)
+	}
+	extracted := filepath.Join(root, "extracted")
+	output, err := exec.Command(tool, "x", "-o"+extracted, "--", archivePath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("extract archive: %v\n%s", err, output)
+	}
+	extractedDirectory := filepath.Join(extracted, "source")
+	t.Cleanup(func() { _ = os.Chmod(extractedDirectory, 0700) })
+	info, err := os.Stat(extractedDirectory)
+	if err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatalf("extracted directory metadata = %v, error = %v", info, err)
 	}
 }
 

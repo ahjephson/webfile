@@ -2,6 +2,8 @@ package documentpreview
 
 import (
 	"context"
+	"encoding/xml"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
@@ -94,11 +96,100 @@ func readWorkbook(ctx context.Context, source io.Reader, selected int, pkg offic
 	if err := result.readWorksheetStyles(ctx, book, sheet); err != nil {
 		return Preview{}, err
 	}
-	if err := result.readMergedCells(book, sheet); err != nil {
+	part, err := pkg.sheetPart(sheet)
+	if err != nil {
 		return Preview{}, err
 	}
-	result.readWorkbookCharts(ctx, pkg, book, sheet)
+	if strings.HasSuffix(part.Type, "/worksheet") {
+		if err := result.readMergedCells(pkg, part.Target); err != nil {
+			return Preview{}, err
+		}
+	}
+	result.readWorkbookCharts(ctx, pkg, book, part.Target)
 	return result, nil
+}
+
+func (p *Preview) readMergedCells(pkg officePackage, name string) error {
+	decoder, file, err := pkg.openPart(name, maxOfficeBytes)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var covered [maxRows][maxColumns]bool
+	// Stream valid worksheet merge references. Excelize compares every pair of
+	// ranges, including those outside the preview, to repair overlapping merges.
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok || start.Name.Local != "mergeCells" {
+			continue
+		}
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			if end, ok := token.(xml.EndElement); ok && end.Name == start.Name {
+				return nil
+			}
+			if entry, ok := token.(xml.StartElement); ok && entry.Name.Local == "mergeCell" {
+				for _, attr := range entry.Attr {
+					if attr.Name.Local == "ref" {
+						if err := p.addMergedRange(attr.Value, &covered); err != nil {
+							return err
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+func (p *Preview) addMergedRange(reference string, covered *[maxRows][maxColumns]bool) error {
+	first, last, ok := strings.Cut(reference, ":")
+	if !ok {
+		return ErrInvalid
+	}
+	firstColumn, firstRow, err := excelize.CellNameToCoordinates(first)
+	if err != nil {
+		return ErrInvalid
+	}
+	lastColumn, lastRow, err := excelize.CellNameToCoordinates(last)
+	if err != nil {
+		return ErrInvalid
+	}
+	if firstRow > maxRows || firstColumn > maxColumns || lastRow > maxRows || lastColumn > maxColumns {
+		p.Truncated = true
+	}
+	lastRow, lastColumn = min(lastRow, maxRows), min(lastColumn, maxColumns)
+	if firstRow > lastRow || firstColumn > lastColumn || (firstRow == lastRow && firstColumn == lastColumn) {
+		return nil
+	}
+	for row := firstRow - 1; row < lastRow; row++ {
+		for column := firstColumn - 1; column < lastColumn; column++ {
+			if covered[row][column] {
+				p.Truncated = true
+				return nil
+			}
+		}
+	}
+	for row := firstRow - 1; row < lastRow; row++ {
+		for column := firstColumn - 1; column < lastColumn; column++ {
+			covered[row][column] = true
+		}
+	}
+	for len(p.Rows) < lastRow {
+		p.Rows = append(p.Rows, []string{})
+	}
+	p.Merges = append(p.Merges, CellMerge{Row: firstRow - 1, Column: firstColumn - 1, Rows: lastRow - firstRow + 1, Columns: lastColumn - firstColumn + 1})
+	return nil
 }
 
 func (p *Preview) readWorksheetStyles(ctx context.Context, book *excelize.File, sheet string) error {
@@ -133,35 +224,6 @@ func (p *Preview) readWorksheetStyles(ctx context.Context, book *excelize.File, 
 				p.CellStyles[row][column] = id
 			}
 		}
-	}
-	return nil
-}
-
-func (p *Preview) readMergedCells(book *excelize.File, sheet string) error {
-	merges, err := book.GetMergeCells(sheet, true)
-	if err != nil {
-		return ErrInvalid
-	}
-	for _, merge := range merges {
-		firstColumn, firstRow, err := excelize.CellNameToCoordinates(merge.GetStartAxis())
-		if err != nil {
-			return ErrInvalid
-		}
-		lastColumn, lastRow, err := excelize.CellNameToCoordinates(merge.GetEndAxis())
-		if err != nil {
-			return ErrInvalid
-		}
-		if firstRow > maxRows || firstColumn > maxColumns || lastRow > maxRows || lastColumn > maxColumns {
-			p.Truncated = true
-		}
-		lastRow, lastColumn = min(lastRow, maxRows), min(lastColumn, maxColumns)
-		if firstRow > lastRow || firstColumn > lastColumn || (firstRow == lastRow && firstColumn == lastColumn) {
-			continue
-		}
-		for len(p.Rows) < lastRow {
-			p.Rows = append(p.Rows, []string{})
-		}
-		p.Merges = append(p.Merges, CellMerge{Row: firstRow - 1, Column: firstColumn - 1, Rows: lastRow - firstRow + 1, Columns: lastColumn - firstColumn + 1})
 	}
 	return nil
 }

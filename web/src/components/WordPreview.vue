@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import DocumentPreview from '@/components/DocumentPreview.vue'
-import frameScript from '@/utils/docxFrame?worker&url'
+import zipScript from 'jszip/dist/jszip.min.js?url&no-inline'
+// The package's browser build is a classic script for the opaque iframe.
+import wordScript from '../../node_modules/docx-preview/dist/docx-preview.min.js?url&no-inline'
+import frameScript from '@/utils/docxFrame.js?url&no-inline'
 import { api } from '@/api/client'
 
 const props = defineProps<{ path: string; active?: boolean }>()
@@ -10,12 +13,12 @@ const frame = ref<HTMLIFrameElement>()
 const loading = ref(true)
 const fallback = ref(false)
 const request = new AbortController()
-const scriptURL = new URL(frameScript, window.location.href)
+const scripts = [zipScript, wordScript, frameScript].map(script => new URL(script, window.location.href))
 const source = `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${scriptURL.origin}${scriptURL.pathname}; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${scripts.map(url => url.origin + url.pathname).join(' ')}; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'">
 <title>Word document preview</title>
 <style>
   html,body{margin:0;min-height:100%;background:#d4d4d8}
@@ -24,7 +27,7 @@ const source = `<!doctype html>
 </style>
 <div id="styles"></div>
 <main id="contents" aria-label="Formatted document"></main>
-<script src="${scriptURL.href}" defer><\/script>
+${scripts.map(url => `<script src="${url.href}" defer><\/script>`).join('\n')}
 </html>`
 
 let timeout: ReturnType<typeof setTimeout> | undefined

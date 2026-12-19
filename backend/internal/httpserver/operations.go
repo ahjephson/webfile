@@ -39,7 +39,7 @@ func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) startTask(kind string, sources []string, destination string, options operations.TaskOptions, run operations.RunFunc) operations.Operation {
 	resolver := s.files.Resolver()
-	paths := make([]string, 0, len(sources)+1)
+	paths := options.Paths
 	for _, virtual := range append(append([]string(nil), sources...), destination) {
 		if virtual == "" {
 			continue
@@ -350,7 +350,16 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) startExtractOperation(source, destination string, policy archive.ExistingFilePolicy, deleteArchive bool) operations.Operation {
 	var recoveryError error
+	var related func(string) bool
+	var relatedTargets []string
+	if archive.IsMultipart(source) {
+		if _, absolute, err := s.files.Resolver().ResolveExisting(source); err == nil {
+			related, relatedTargets = s.extractor.MultipartReservation(absolute)
+		}
+	}
 	return s.startTask("extract", []string{source}, destination, operations.TaskOptions{
+		Paths:         relatedTargets,
+		RelatedPath:   related,
 		Cancellable:   true,
 		CleanupPolicy: "Publication is rolled back on cancellation. If restoration fails, recovery files are retained and their location is reported.",
 		Cleanup:       func(context.Context, operations.Operation) error { return recoveryError },

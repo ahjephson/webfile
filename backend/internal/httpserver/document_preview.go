@@ -24,13 +24,14 @@ func (s *Server) previewDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.documentPreviewSlots }()
-	file, info, err := s.files.OpenDownload(r.Context(), queryPath(r))
+	virtual := queryPath(r)
+	file, info, err := s.files.OpenDownload(r.Context(), virtual)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	defer file.Close()
-	preview, err := documentpreview.Read(r.Context(), file, info.Size(), info.Name(), sheet)
+	preview, err := documentpreview.Read(r.Context(), file, info.Size(), virtual, sheet)
 	if r.Context().Err() != nil {
 		return
 	}
@@ -47,13 +48,14 @@ func (s *Server) previewWordSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.documentPreviewSlots }()
-	file, info, err := s.files.OpenDownload(r.Context(), queryPath(r))
+	virtual := queryPath(r)
+	file, info, err := s.files.OpenDownload(r.Context(), virtual)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	defer file.Close()
-	if !strings.EqualFold(path.Ext(info.Name()), ".docx") {
+	if !strings.EqualFold(path.Ext(virtual), ".docx") {
 		writeDocumentPreviewError(w, documentpreview.ErrUnsupported)
 		return
 	}

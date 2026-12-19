@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -139,6 +140,45 @@ func TestWorkbookChartReadsSheetReferences(t *testing.T) {
 	result, err = Read(t.Context(), bytes.NewReader(buffer.Bytes()), int64(buffer.Len()), "charts.xlsx", 1)
 	if err != nil || len(result.Charts) != 0 {
 		t.Fatalf("charts should only appear on their owning sheet: %+v, %v", result.Charts, err)
+	}
+}
+
+func TestChartValueFormatsPreserveCurrency(t *testing.T) {
+	for _, tc := range []struct {
+		format, kind, currency string
+		suffix                 bool
+	}{
+		{`[$-409]0.00`, "", "", false},
+		{`[$€-407]#,##0.00`, "", "€", false},
+		{`#,##0.00 "CHF"`, "", "", false},
+		{`#,##0.00 [$CHF-807]`, "", "CHF", true},
+		{`$#,##0.00`, "", "$", false},
+		{`0.0%`, "percent", "", false},
+		{`0.0"%"`, "", "", false},
+	} {
+		kind, currency, suffix := chartValueFormat(tc.format)
+		if kind != tc.kind || currency != tc.currency || suffix != tc.suffix {
+			t.Errorf("%s: got %q, %q, %v", tc.format, kind, currency, suffix)
+		}
+	}
+}
+
+func TestWorksheetMergesOnlyKeepVisibleRanges(t *testing.T) {
+	var worksheet strings.Builder
+	worksheet.WriteString(`<worksheet><sheetData/><mergeCells><mergeCell ref="A1:B1"/><mergeCell ref="A1:B1"/>`)
+	for row := maxRows + 1; row < maxRows+25001; row++ {
+		fmt.Fprintf(&worksheet, `<mergeCell ref="A%d:B%d"/>`, row, row)
+	}
+	worksheet.WriteString(`</mergeCells></worksheet>`)
+	data := officeFixture(t, map[string]string{"sheet.xml": worksheet.String()})
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := officePackage{ctx: t.Context(), parts: map[string]*zip.File{"sheet.xml": archive.File[0]}}
+	var result Preview
+	if err := result.readMergedCells(pkg, "sheet.xml"); err != nil || !result.Truncated || len(result.Merges) != 1 || len(result.Rows) != 1 {
+		t.Fatalf("merges = %+v, truncated = %v, error = %v", result.Merges, result.Truncated, err)
 	}
 }
 

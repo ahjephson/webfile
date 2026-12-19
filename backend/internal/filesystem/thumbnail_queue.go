@@ -43,6 +43,7 @@ type videoThumbnailJob struct {
 	cancel           context.CancelFunc
 	ctx              context.Context
 	retryWhenEnabled bool
+	preempted        bool
 }
 
 type videoThumbnailQueue struct {
@@ -106,6 +107,10 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 	for _, source := range sources {
 		logicalKey := videoThumbnailLogicalKey(source)
 		if existing := q.jobs[logicalKey]; existing != nil {
+			if existing == q.background && !existing.preempted {
+				// This video is now needed by a foreground caller.
+				q.clearBackgroundLocked(existing)
+			}
 			retryCancelled := existing.view.State == "cancelled" && existing.retryWhenEnabled
 			needsSlot := isThumbnailTerminal(existing.view.State) && (existing.source.key != source.key || retryCancelled || existing.view.State == "failed" && time.Since(existing.view.UpdatedAt) >= q.retryBackoff)
 			if needsSlot && q.foregroundQueueFullLocked() {
@@ -153,6 +158,11 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 		job := q.addSettlingLocked(source, logicalKey)
 		jobs = append(jobs, q.snapshotLocked(job))
 		added++
+	}
+	if job := q.background; added > 0 && job != nil && q.active >= q.workers &&
+		job.view.StartedAt != nil && !job.preempted && job.cancel != nil {
+		job.preempted = true
+		job.cancel()
 	}
 	q.mu.Unlock()
 	if added > 0 {
@@ -491,6 +501,10 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 	job.view.State, job.view.Error, job.view.UpdatedAt, job.view.FinishedAt, job.view.Cancellable = state, detail, now, &now, false
 	job.cancel = nil
 	q.clearBackgroundLocked(job)
+	if job.preempted {
+		delete(q.jobs, job.logicalKey)
+		delete(q.ids, job.view.ID)
+	}
 	close(job.done)
 	q.publishLocked(q.snapshotLocked(job))
 	if state == "failed" {

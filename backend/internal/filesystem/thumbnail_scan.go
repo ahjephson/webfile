@@ -185,6 +185,13 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string)
 			q.signalSettler()
 			select {
 			case <-done:
+				if job.preempted && q.waitForScanIdle(ctx) == nil {
+					source, missing = s.inspectUncachedVideo(ctx, path, absolute)
+					if missing {
+						key = videoThumbnailLogicalKey(source)
+						continue
+					}
+				}
 				return nil
 			case <-ctx.Done():
 				q.mu.Lock()

@@ -329,31 +329,64 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 	if !e.Enabled() {
 		return clienterror.New("archive creation tool is not configured", clienterror.ArchiveToolUnavailable)
 	}
-	// Keep plaintext inputs in private worker-local storage, away from the output volume.
-	inputPath, err := os.MkdirTemp("", "webfile-compress-inputs-")
-	if err != nil {
+	// Keep tool inputs private and use the destination filesystem's capacity.
+	const inputDirName = "inputs"
+	if err := staging.Mkdir(inputDirName, 0700); err != nil {
 		return err
 	}
-	defer os.RemoveAll(inputPath)
-	inputRoot, err := os.OpenRoot(inputPath)
+	defer staging.RemoveAll(inputDirName)
+	inputRoot, err := staging.OpenRoot(inputDirName)
 	if err != nil {
 		return err
 	}
 	defer inputRoot.Close()
+	type directoryMetadata struct {
+		name  string
+		mode  fs.FileMode
+		mtime time.Time
+	}
+	var directories []directoryMetadata
+	defer func() {
+		// Restore owner access in parent-first order so cleanup can remove
+		// directories that were archived with read-only permissions.
+		for _, directory := range directories {
+			_ = inputRoot.Chmod(directory.name, 0700)
+		}
+	}()
 	if err := writeCompressionSources(ctx, disk, inputs, result, "Preparing", report, func(name string, info fs.FileInfo, copyTo func(io.Writer) error) error {
 		if info.IsDir() {
-			return inputRoot.Mkdir(name, info.Mode().Perm()|0700)
+			if err := inputRoot.Mkdir(name, 0700); err != nil {
+				return err
+			}
+			directories = append(directories, directoryMetadata{name, info.Mode().Perm(), info.ModTime()})
+			return nil
 		}
-		output, err := inputRoot.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()|0600)
+		output, err := inputRoot.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return err
 		}
-		if err := errors.Join(copyTo(output), output.Close()); err != nil {
+		err = copyTo(output)
+		if err == nil {
+			err = output.Chmod(stagedReadMode(info.Mode().Perm(), 0400))
+		}
+		if err := errors.Join(err, output.Close()); err != nil {
 			return err
 		}
 		return inputRoot.Chtimes(name, time.Time{}, info.ModTime())
 	}); err != nil {
 		return err
+	}
+	for index := len(directories) - 1; index >= 0; index-- {
+		directory := directories[index]
+		if err := taskcontrol.Wait(ctx); err != nil {
+			return err
+		}
+		if err := inputRoot.Chtimes(directory.name, time.Time{}, directory.mtime); err != nil {
+			return err
+		}
+		if err := inputRoot.Chmod(directory.name, stagedReadMode(directory.mode, 0500)); err != nil {
+			return err
+		}
 	}
 	outputDir, err := staging.Open(".")
 	if err != nil {
@@ -405,6 +438,15 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 		return err
 	}
 	return errors.Join(output.Chmod(0600), output.Sync(), output.Close())
+}
+
+func stagedReadMode(mode, required fs.FileMode) fs.FileMode {
+	if os.Geteuid() != 0 {
+		// A source readable through its group or ACL becomes owned by the
+		// worker in the staging tree, where the tool needs owner access.
+		mode |= required
+	}
+	return mode
 }
 
 func writeCompressionSources(ctx context.Context, disk *rootedio.FS, inputs []compressionSource, result *CreateResult, activity string, report ProgressReporter, writeEntry compressionEntry) error {
@@ -484,9 +526,12 @@ func copyArchiveSource(ctx context.Context, disk *rootedio.FS, output io.Writer,
 	if !actual.Mode().IsRegular() || !os.SameFile(expected, actual) {
 		return clienterror.New("source changed before archive write", clienterror.ArchiveSourceChanged)
 	}
-	_, err = io.Copy(output, zipInput{ctx: ctx, file: file, report: report})
-	if err != nil {
-		return err
+	if destination, ok := output.(*os.File); ok && unix.IoctlFileClone(int(destination.Fd()), int(file.Fd())) == nil {
+		report(actual.Size())
+	} else {
+		if _, err := io.Copy(output, zipInput{ctx: ctx, file: file, report: report}); err != nil {
+			return err
+		}
 	}
 	current, err := file.Stat()
 	if err != nil {

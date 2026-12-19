@@ -1,13 +1,11 @@
-import { renderAsync } from 'docx-preview'
+const contents = document.getElementById('contents')
+const styles = document.getElementById('styles')
 
-const contents = document.getElementById('contents')!
-const styles = document.getElementById('styles')!
-
-async function render(event: MessageEvent) {
+async function render(event) {
   if (event.source !== window.parent || event.data?.type !== 'word-document' || !(event.data.buffer instanceof ArrayBuffer)) return
   window.removeEventListener('message', render)
   try {
-    await renderAsync(event.data.buffer, contents, styles, {
+    await window.docx.renderAsync(event.data.buffer, contents, styles, {
       renderAltChunks: false,
       renderComments: false,
       renderChanges: false,

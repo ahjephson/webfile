@@ -28,6 +28,27 @@ func FirstVolume(name string) string {
 	return name[:match[4]] + "001"
 }
 
+// MultipartReservation matches volume filenames, including volumes created
+// after the extraction was queued. Also reserve current symlink targets.
+func (e *Extractor) MultipartReservation(absolute string) (func(string) bool, []string) {
+	if !IsMultipart(absolute) {
+		return nil, nil
+	}
+	first := FirstVolume(absolute)
+	matches := func(candidate string) bool { return IsMultipart(candidate) && FirstVolume(candidate) == first }
+	entries, _ := e.resolver.IO().ReadDir(filepath.Dir(first))
+	var targets []string
+	for _, entry := range entries {
+		name := filepath.Join(filepath.Dir(first), entry.Name())
+		if entry.Type()&os.ModeSymlink != 0 && matches(name) {
+			if target, err := filepath.EvalSymlinks(name); err == nil {
+				targets = append(targets, target)
+			}
+		}
+	}
+	return matches, targets
+}
+
 type multipartInput struct {
 	directory string
 	name      string

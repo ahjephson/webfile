@@ -31,7 +31,7 @@ test('XLSX switches worksheets and retries a preview error', async ({ page }) =>
       cell_styles: { 0: { 0: 2 } }, styles: { 2: { bold: true, background: '#234567' } },
       merges: [{ row: 0, column: 0, rows: 1, columns: 2 }],
       charts: [{
-        kind: 'bar', title: 'Actuals chart', labels: ['January', 'February'],
+        kind: 'bar', title: 'Actuals chart', labels: ['January', 'February'], currency: '€',
         series: [{ name: 'Sales', values: [72, 85] }],
       }],
     } })
@@ -45,7 +45,7 @@ test('XLSX switches worksheets and retries a preview error', async ({ page }) =>
   await page.getByRole('button', { name: 'Charts (1)', exact: true }).click()
   await expect(page.getByRole('img', { name: 'Actuals chart', exact: true })).toBeVisible()
   await page.getByText('Chart data', { exact: true }).click()
-  await expect(page.getByRole('table', { name: 'Actuals chart data' }).getByRole('cell', { name: '85', exact: true })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Actuals chart data' }).getByRole('cell', { name: /^€85[.,]00$/ })).toBeVisible()
   await page.getByRole('button', { name: 'Cells', exact: true }).click()
   await expect(headingCell).toBeVisible()
   await page.getByRole('combobox', { name: 'Worksheet', exact: true }).selectOption('1')
