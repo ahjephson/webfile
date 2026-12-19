@@ -195,7 +195,7 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string)
 				return nil
 			case <-ctx.Done():
 				q.mu.Lock()
-				if q.background == job {
+				if q.background == job && !job.promoteOnFinish {
 					job.retryWhenEnabled = true
 					q.cancelJobLocked(job)
 				} else {

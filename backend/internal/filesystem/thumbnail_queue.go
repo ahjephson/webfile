@@ -44,6 +44,7 @@ type videoThumbnailJob struct {
 	ctx              context.Context
 	retryWhenEnabled bool
 	preempted        bool
+	promoteOnFinish  bool
 }
 
 type videoThumbnailQueue struct {
@@ -107,9 +108,16 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 	for _, source := range sources {
 		logicalKey := videoThumbnailLogicalKey(source)
 		if existing := q.jobs[logicalKey]; existing != nil {
-			if existing == q.background && !existing.preempted {
-				// This video is now needed by a foreground caller.
-				q.clearBackgroundLocked(existing)
+			if existing == q.background {
+				if !existing.preempted {
+					q.clearBackgroundLocked(existing)
+				} else if !existing.promoteOnFinish {
+					if q.foregroundQueueFullLocked() {
+						continue
+					}
+					// Preserve this request while the cancelled attempt exits.
+					existing.promoteOnFinish = true
+				}
 			}
 			retryCancelled := existing.view.State == "cancelled" && existing.retryWhenEnabled
 			needsSlot := isThumbnailTerminal(existing.view.State) && (existing.source.key != source.key || retryCancelled || existing.view.State == "failed" && time.Since(existing.view.UpdatedAt) >= q.retryBackoff)
@@ -187,6 +195,9 @@ func (q *videoThumbnailQueue) addSettlingLocked(source thumbnailSource, logicalK
 
 func (q *videoThumbnailQueue) foregroundQueueFullLocked() bool {
 	waiting := len(q.queued) + len(q.settling)
+	if q.background != nil && q.background.promoteOnFinish {
+		waiting++
+	}
 	if waiting == q.maxQueued && q.background != nil {
 		return !slices.Contains(q.queued, q.background) && !slices.Contains(q.settling, q.background)
 	}
@@ -484,6 +495,20 @@ func (q *videoThumbnailQueue) setState(job *videoThumbnailJob, state, detail str
 func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expectedKey string) {
 	q.mu.Lock()
 	if job == q.background && job.ctx != nil && job.ctx.Err() != nil {
+		if job.promoteOnFinish && !q.disabled {
+			q.clearBackgroundLocked(job)
+			job.preempted, job.promoteOnFinish = false, false
+			job.cancel, job.ctx = nil, nil
+			now := time.Now()
+			job.eligibleAt = now
+			job.view.State, job.view.Error, job.view.UpdatedAt = "settling", "", now.UTC()
+			job.view.StartedAt, job.view.FinishedAt = nil, nil
+			q.settling = append(q.settling, job)
+			q.publishLocked(q.snapshotLocked(job))
+			q.mu.Unlock()
+			q.signalSettler()
+			return
+		}
 		state, detail = "cancelled", "cancelled"
 	}
 	if expectedKey != "" && state != "cancelled" && job.source.key != expectedKey {
@@ -595,6 +620,7 @@ func (q *videoThumbnailQueue) cancelJobLocked(job *videoThumbnailJob) bool {
 		q.mu.Unlock()
 		return false
 	}
+	job.promoteOnFinish = false
 	if job.view.State == "queued" {
 		q.removeQueuedLocked(job)
 		q.mu.Unlock()
@@ -735,6 +761,7 @@ func (q *videoThumbnailQueue) close() {
 	q.closeOnce.Do(func() {
 		close(q.stop)
 		q.mu.Lock()
+		q.disabled = true
 		queued := append([]*videoThumbnailJob(nil), q.queued...)
 		queued = append(queued, q.settling...)
 		q.queued = nil

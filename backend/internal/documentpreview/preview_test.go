@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
@@ -160,6 +161,55 @@ func TestChartValueFormatsPreserveCurrency(t *testing.T) {
 		if kind != tc.kind || currency != tc.currency || suffix != tc.suffix {
 			t.Errorf("%s: got %q, %q, %v", tc.format, kind, currency, suffix)
 		}
+	}
+}
+
+func TestChartFractionDigitsFollowWorkbookPlaceholders(t *testing.T) {
+	for format, want := range map[string]ChartFractionDigits{
+		`[$KWD]#,##0.000`: {3, 3}, `#,##0.0## [$€-407]`: {1, 3},
+		`[$¥-411]#,##0`: {0, 0}, `0.000%`: {3, 3}, `"EUR." #,##0.00`: {2, 2},
+	} {
+		if got := chartFractionDigits(format); got == nil || *got != want {
+			t.Errorf("format %q: got %v, want %+v", format, got, want)
+		}
+	}
+}
+
+func TestSparseWorksheetKeepsVisibleStyles(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	style, err := book.NewStyle(&excelize.Style{Font: &excelize.Font{Bold: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := book.SetCellValue("Sheet1", "A1", "Visible"); err != nil {
+		t.Fatal(err)
+	}
+	if err := book.SetCellStyle("Sheet1", "A1", "A1", style); err != nil {
+		t.Fatal(err)
+	}
+	base, err := book.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(base.Bytes()), int64(base.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := make(map[string]string)
+	for _, part := range archive.File {
+		data, err := fs.ReadFile(archive, part.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts[part.Name] = string(data)
+	}
+	const sheet = "xl/worksheets/sheet1.xml"
+	parts[sheet] = strings.Replace(parts[sheet], `</sheetData>`, `<row r="1048576"><c r="XFD1048576"><v>9</v></c></row></sheetData>`, 1)
+	data := officeFixture(t, parts)
+	result, err := Read(t.Context(), bytes.NewReader(data), int64(len(data)), "sparse.xlsx", 0)
+	if err != nil || !result.Truncated || len(result.Rows) != maxRows || !result.Styles[result.CellStyles[0][0]].Bold {
+		t.Fatalf("rows=%d, truncated=%v, styles=%v, error=%v", len(result.Rows), result.Truncated, result.Styles, err)
 	}
 }
 

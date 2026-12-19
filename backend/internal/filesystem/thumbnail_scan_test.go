@@ -176,6 +176,29 @@ func TestForegroundThumbnailPreemptsRunningSweepInSingleSlot(t *testing.T) {
 	}
 }
 
+func TestForegroundRequestSurvivesPreemptedThumbnail(t *testing.T) {
+	source := thumbnailSource{virtualPath: "/Files/video.mp4", key: "matching video"}
+	ctx, cancel := context.WithCancel(t.Context())
+	key := videoThumbnailLogicalKey(source)
+	job := &videoThumbnailJob{source: source, logicalKey: key, ctx: ctx, cancel: cancel,
+		done: make(chan struct{}), preempted: true, view: VideoThumbnailJob{State: "generating", Cancellable: true}}
+	queue := &videoThumbnailQueue{workers: 1, maxQueued: 1, active: 1, background: job,
+		jobs: map[string]*videoThumbnailJob{key: job}}
+	cancel()
+	if jobs := queue.scheduleBatch([]thumbnailSource{source}); len(jobs) != 1 || !job.promoteOnFinish {
+		t.Fatalf("foreground did not join the preempted job: %+v", jobs)
+	}
+	queue.finish(job, "cancelled", "cancelled", source.key)
+	if queue.background != nil || len(queue.settling) != 1 || queue.settling[0] != job || queue.jobs[key] != job {
+		t.Fatal("foreground request was lost when the cancelled attempt finished")
+	}
+	select {
+	case <-job.done:
+		t.Fatal("foreground request completed before its retry ran")
+	default:
+	}
+}
+
 func TestBackgroundScanSkipsReadingCachedVideo(t *testing.T) {
 	service, root, cache := indexedService(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

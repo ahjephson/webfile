@@ -59,12 +59,18 @@ func TestEarlyTaskWaitsForActiveMultipartVolume(t *testing.T) {
 	server.ops = operations.New(10)
 	server.extractor = archive.New(archive.Config{}, server.files.Resolver())
 	t.Cleanup(func() { _ = server.ops.Close(context.Background()) })
-	for _, name := range []string{"sample.7z.001", "sample.7z.002", "unrelated"} {
+	for _, name := range []string{"sample.7z.002", "unrelated"} {
 		if err := os.WriteFile(filepath.Join(root, name), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	related, paths := server.extractor.MultipartReservation(filepath.Join(root, "sample.7z.001"))
+	related, paths := server.reserveMultipart("/Files/sample.7z.001")
+	if related == nil || !related(filepath.Join(root, "sample.7z.002")) {
+		t.Fatal("no volume reservation before the first volume arrives")
+	}
+	if err := os.WriteFile(filepath.Join(root, "sample.7z.001"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	block := func(ctx context.Context, _ operations.Reporter) error { <-ctx.Done(); return ctx.Err() }
 	extract := server.startTask("extract", []string{"/Files/sample.7z.001"}, "/Files/out", operations.TaskOptions{Paths: paths, RelatedPath: related}, block)
 	if extract.State != operations.StateRunning {

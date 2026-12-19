@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/xuri/excelize/v2"
@@ -93,14 +94,14 @@ func readWorkbook(ctx context.Context, source io.Reader, selected int, pkg offic
 	if err := rows.Error(); err != nil {
 		return Preview{}, ErrInvalid
 	}
-	if err := result.readWorksheetStyles(ctx, book, sheet); err != nil {
-		return Preview{}, err
-	}
 	part, err := pkg.sheetPart(sheet)
 	if err != nil {
 		return Preview{}, err
 	}
 	if strings.HasSuffix(part.Type, "/worksheet") {
+		if err := result.readWorksheetStyles(pkg, book, part.Target); err != nil {
+			return Preview{}, err
+		}
 		if err := result.readMergedCells(pkg, part.Target); err != nil {
 			return Preview{}, err
 		}
@@ -192,18 +193,97 @@ func (p *Preview) addMergedRange(reference string, covered *[maxRows][maxColumns
 	return nil
 }
 
-func (p *Preview) readWorksheetStyles(ctx context.Context, book *excelize.File, sheet string) error {
+func (p *Preview) readWorksheetStyles(pkg officePackage, book *excelize.File, part string) error {
+	decoder, file, err := pkg.openPart(part, maxOfficeBytes)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var columns [maxColumns]int
+	var rows [maxRows]int
+	var cells [maxRows][maxColumns]int
+	row, column := 0, 0
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if end, ok := token.(xml.EndElement); ok && end.Name.Local == "sheetData" {
+			break
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch start.Name.Local {
+		case "col":
+			first, last := xmlInt(start, "min"), xmlInt(start, "max")
+			style := xmlInt(start, "style")
+			for i := max(1, first); style != 0 && i <= min(last, maxColumns); i++ {
+				if columns[i-1] == 0 {
+					columns[i-1] = style
+				}
+			}
+		case "row":
+			if index := xmlInt(start, "r"); index > 0 {
+				row = index
+			} else {
+				row++
+			}
+			if row > len(p.Rows) {
+				return p.applyWorksheetStyles(book, &columns, &rows, &cells)
+			}
+			rows[row-1], column = xmlInt(start, "s"), 0
+		case "c":
+			if row == 0 {
+				continue
+			}
+			column++
+			for _, attr := range start.Attr {
+				if attr.Name.Local == "r" {
+					col, _, err := excelize.CellNameToCoordinates(attr.Value)
+					if err != nil {
+						return ErrInvalid
+					}
+					column = col
+					break
+				}
+			}
+			if column <= maxColumns {
+				cells[row-1][column-1] = xmlInt(start, "s")
+			}
+			if err := decoder.Skip(); err != nil {
+				return err
+			}
+		}
+	}
+	return p.applyWorksheetStyles(book, &columns, &rows, &cells)
+}
+
+func xmlInt(element xml.StartElement, key string) int {
+	for _, attr := range element.Attr {
+		if attr.Name.Local == key {
+			value, _ := strconv.Atoi(attr.Value)
+			return value
+		}
+	}
+	return 0
+}
+
+func (p *Preview) applyWorksheetStyles(book *excelize.File, columns *[maxColumns]int, rows *[maxRows]int, cells *[maxRows][maxColumns]int) error {
 	p.Styles = make(map[int]CellStyle)
 	p.CellStyles = make(map[int]map[int]int)
 	for row, values := range p.Rows {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		for column := range values {
-			cell, _ := excelize.CoordinatesToCellName(column+1, row+1)
-			id, err := book.GetCellStyle(sheet, cell)
-			if err != nil {
-				return ErrInvalid
+			id := cells[row][column]
+			if id == 0 {
+				id = rows[row]
+			}
+			if id == 0 {
+				id = columns[column]
 			}
 			if id == 0 {
 				continue

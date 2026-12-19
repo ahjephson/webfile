@@ -28,6 +28,8 @@ Cache paths, the Unix socket and the total cache-size limit are server configura
 
 A compatible 7-Zip executable handles archive inspection, extraction and creation. Browse an archive preview before extracting, then review the destination and conflict choices. Password-protected operations prompt for the archive password; WebFile does not persist plaintext archive passwords.
 
+For password-protected archive creation, the worker keeps any scratch copies of the source files in its private temporary directory. Administrators can set `TMPDIR` for the process that launches workers to use a trusted filesystem with sufficient space.
+
 Folder downloads are prepared as cancellable archive tasks. Download becomes available when creation finishes. Archive previews and extraction retain path-containment and no-overwrite protections; they do not bypass the user's Linux permissions.
 
 If inspection or extraction fails, check the archive tool path, destination permissions and available space. See [troubleshooting](troubleshooting.md).

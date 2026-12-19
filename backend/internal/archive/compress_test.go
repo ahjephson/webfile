@@ -160,7 +160,8 @@ func TestCompressTARFormats(t *testing.T) {
 func TestCompressWithSevenZipAndPassword(t *testing.T) {
 	tool := realSevenZip(t)
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, "source.txt"), "inside the archive")
+	contents := strings.Repeat("inside the archive", 1<<19)
+	writeTestFile(t, filepath.Join(root, "source.txt"), contents)
 	compressor := New(Config{Executable: tool, InspectArgs: []string{"l", "-slt", "{archive}"}}, testResolver(t, filesystem.Root{Name: "Files", Path: root}))
 	for _, options := range []CompressionOptions{
 		{},
@@ -183,7 +184,7 @@ func TestCompressWithSevenZipAndPassword(t *testing.T) {
 				}
 				list, err = compressor.Preview(context.Background(), destination, options.Password)
 			}
-			if err != nil || len(list) != 1 || list[0].Path != "source.txt" || list[0].Encrypted != (options.Password != "") {
+			if err != nil || len(list) != 1 || list[0].Path != "source.txt" || list[0].Size != int64(len(contents)) || list[0].Encrypted != (options.Password != "") {
 				t.Fatalf("archive listing = %+v, error = %v", list, err)
 			}
 			cmd := exec.Command(tool, "t", "-bso0", "--", filepath.Join(root, name))
@@ -192,6 +193,30 @@ func TestCompressWithSevenZipAndPassword(t *testing.T) {
 				t.Fatalf("test archive contents: %v", err)
 			}
 		})
+	}
+}
+
+func TestEncryptedScratchStaysOutsideDestination(t *testing.T) {
+	trusted, destination := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", trusted)
+	stage, err := os.OpenRoot(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stage.Close()
+	scratch, cleanup, err := openCompressionScratch(stage, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(scratch.Name(), trusted+string(os.PathSeparator)) {
+		t.Errorf("scratch = %s, outside trusted directory %s", scratch.Name(), trusted)
+	}
+	cleanup()
+	for _, directory := range []string{trusted, destination} {
+		entries, err := os.ReadDir(directory)
+		if err != nil || len(entries) != 0 {
+			t.Errorf("unexpected files in %s: %v, error %v", directory, entries, err)
+		}
 	}
 }
 

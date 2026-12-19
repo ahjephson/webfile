@@ -117,6 +117,17 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_leaves_a_published_release_untouched(self):
         self.assertEqual(self.stage_draft([self.existing_release(draft=False)]), [])
 
+    def test_retries_empty_starter_asset_in_draft(self):
+        release = self.existing_release()
+        release['assets'][1] = {'id': 31, 'name': self.checksum.name, 'state': 'starter', 'size': 0}
+        self.assertEqual(self.stage_draft([release]), [
+            ['gh', 'api', '--method', 'DELETE', 'repos/example/webfile/releases/assets/31'],
+            ['gh', 'release', 'upload', self.version, str(self.checksum), '--repo', 'example/webfile'],
+        ])
+        release['assets'][1]['size'] = 1
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            self.stage_draft([release])
+
     def test_rejects_conflicting_existing_draft(self):
         mismatched_target = self.existing_release(target='b' * 40)
         mismatched_asset = self.existing_release()

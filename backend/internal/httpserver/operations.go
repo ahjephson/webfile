@@ -348,15 +348,32 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) startExtractOperation(source, destination string, policy archive.ExistingFilePolicy, deleteArchive bool) operations.Operation {
-	var recoveryError error
+func (s *Server) reserveMultipart(source string) (func(string) bool, []string) {
 	var related func(string) bool
 	var relatedTargets []string
 	if archive.IsMultipart(source) {
-		if _, absolute, err := s.files.Resolver().ResolveExisting(source); err == nil {
-			related, relatedTargets = s.extractor.MultipartReservation(absolute)
+		resolver := s.files.Resolver()
+		// Resolve the parent even when volume .001 has yet to arrive.
+		_, entry, entryErr := resolver.ResolveForCreate(source)
+		_, resolved, resolvedErr := resolver.ResolveExisting(source)
+		if entryErr == nil {
+			related, relatedTargets = s.extractor.MultipartReservation(entry)
+		}
+		if resolvedErr == nil && resolved != entry {
+			match, targets := s.extractor.MultipartReservation(resolved)
+			if match != nil {
+				previous := related
+				related = func(candidate string) bool { return match(candidate) || previous != nil && previous(candidate) }
+				relatedTargets = append(relatedTargets, targets...)
+			}
 		}
 	}
+	return related, relatedTargets
+}
+
+func (s *Server) startExtractOperation(source, destination string, policy archive.ExistingFilePolicy, deleteArchive bool) operations.Operation {
+	var recoveryError error
+	related, relatedTargets := s.reserveMultipart(source)
 	return s.startTask("extract", []string{source}, destination, operations.TaskOptions{
 		Paths:         relatedTargets,
 		RelatedPath:   related,

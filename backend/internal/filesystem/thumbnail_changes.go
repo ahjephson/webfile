@@ -2,10 +2,8 @@ package filesystem
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"strings"
-	"time"
 )
 
 type thumbnailChange struct {
@@ -55,27 +53,8 @@ func (s *Service) queueThumbnailChange(ctx context.Context, change thumbnailChan
 		}
 	}
 	if change.tree {
-		walk := thumbnailWalk{service: s, visit: s.queueChangedVideo}
+		walk := thumbnailWalk{service: s, beforeGrant: s.videoQueue.waitForScanIdle, visit: s.scanVideoThumbnail}
 		return walk.directory(ctx, root, excluded, change.path, absolute)
 	}
-	return s.queueChangedVideo(ctx, change.path, absolute)
-}
-
-func (s *Service) queueChangedVideo(ctx context.Context, virtual, absolute string) error {
-	source, missing := s.inspectUncachedVideo(ctx, virtual, absolute)
-	if !missing {
-		return ctx.Err()
-	}
-	for ctx.Err() == nil {
-		_, err := s.videoQueue.schedule(source)
-		if !errors.Is(err, ErrThumbnailQueueFull) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(thumbnailScanIdlePoll):
-		}
-	}
-	return ctx.Err()
+	return s.scanVideoThumbnail(ctx, change.path, absolute)
 }

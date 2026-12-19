@@ -15,20 +15,33 @@ import (
 )
 
 const (
-	maxCharts      = 8
-	maxChartSeries = 12
-	maxChartPoints = 200
+	maxCharts          = 8
+	maxChartSeries     = 12
+	maxChartPoints     = 200
+	maxChartLookupRows = 12000
 )
 
+type chartLookup struct {
+	ctx      context.Context
+	book     *excelize.File
+	rowsLeft int
+}
+
 type WorkbookChart struct {
-	Kind           string        `json:"kind"`
-	Title          string        `json:"title,omitempty"`
-	Labels         []string      `json:"labels"`
-	Series         []ChartSeries `json:"series"`
-	Stacked        bool          `json:"stacked,omitempty"`
-	ValueFormat    string        `json:"value_format,omitempty"`
-	Currency       string        `json:"currency,omitempty"`
-	CurrencySuffix bool          `json:"currency_suffix,omitempty"`
+	Kind           string               `json:"kind"`
+	Title          string               `json:"title,omitempty"`
+	Labels         []string             `json:"labels"`
+	Series         []ChartSeries        `json:"series"`
+	Stacked        bool                 `json:"stacked,omitempty"`
+	ValueFormat    string               `json:"value_format,omitempty"`
+	Currency       string               `json:"currency,omitempty"`
+	CurrencySuffix bool                 `json:"currency_suffix,omitempty"`
+	FractionDigits *ChartFractionDigits `json:"fraction_digits,omitempty"`
+}
+
+type ChartFractionDigits struct {
+	Minimum int `json:"minimum"`
+	Maximum int `json:"maximum"`
 }
 
 type ChartSeries struct {
@@ -93,11 +106,12 @@ func (p *Preview) readWorkbookCharts(ctx context.Context, pkg officePackage, boo
 		p.ChartsPartial = true
 		paths = paths[:maxCharts]
 	}
+	lookup := chartLookup{ctx: ctx, book: book, rowsLeft: maxChartLookupRows}
 	for _, name := range paths {
 		if ctx.Err() != nil {
 			return
 		}
-		chart, partial := p.readChart(pkg, book, name)
+		chart, partial := p.readChart(pkg, &lookup, name)
 		p.ChartsPartial = p.ChartsPartial || partial
 		if chart.Kind != "" {
 			p.Charts = append(p.Charts, chart)
@@ -216,7 +230,7 @@ func (p officePackage) chartParts(worksheet string) ([]string, error) {
 	return charts, nil
 }
 
-func (p *Preview) readChart(pkg officePackage, book *excelize.File, name string) (WorkbookChart, bool) {
+func (p *Preview) readChart(pkg officePackage, lookup *chartLookup, name string) (WorkbookChart, bool) {
 	var document struct {
 		Title []string `xml:"chart>title>tx>rich>p>r>t"`
 		Plot  struct {
@@ -247,14 +261,14 @@ func (p *Preview) readChart(pkg officePackage, book *excelize.File, name string)
 			plot.Series = plot.Series[:maxChartSeries]
 		}
 		for _, series := range plot.Series {
-			legend, _ := chartStrings(book, series.Name)
+			legend, legendPartial := lookup.strings(series.Name)
 			var seriesName string
 			if len(legend) > 0 {
 				seriesName = p.clip(legend[0], 128)
 			}
-			categories, labelsPartial := chartStrings(book, series.Categories)
-			values, valuesPartial := chartNumbers(book, series.Values)
-			partial = partial || labelsPartial || valuesPartial
+			categories, labelsPartial := lookup.strings(series.Categories)
+			values, valuesPartial := lookup.numbers(series.Values)
+			partial = partial || legendPartial || labelsPartial || valuesPartial
 			if len(values) == 0 {
 				partial = true
 				continue
@@ -271,7 +285,11 @@ func (p *Preview) readChart(pkg officePackage, book *excelize.File, name string)
 				Name: seriesName, Color: previewColor(firstNonBlank(series.Fill.Value, series.Outline.Value)), Values: values,
 			})
 			if result.ValueFormat == "" && result.Currency == "" {
-				result.ValueFormat, result.Currency, result.CurrencySuffix = chartValueFormat(firstNonBlank(document.Plot.Axis.Format, series.Values.Numbers.Format))
+				format := firstNonBlank(document.Plot.Axis.Format, series.Values.Numbers.Format)
+				result.ValueFormat, result.Currency, result.CurrencySuffix = chartValueFormat(format)
+				if result.Currency != "" || result.ValueFormat == "percent" {
+					result.FractionDigits = chartFractionDigits(format)
+				}
 			}
 		}
 	}
@@ -351,6 +369,57 @@ func chartValueFormat(format string) (kind, currency string, suffix bool) {
 	return kind, currency, suffix
 }
 
+func chartFractionDigits(format string) *ChartFractionDigits {
+	var digits ChartFractionDigits
+	var quoted, bracketed, escaped, number, fraction bool
+	for _, token := range format {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if token == '"' && !bracketed {
+			quoted = !quoted
+		}
+		if quoted || token == '"' {
+			continue
+		}
+		switch token {
+		case '[':
+			bracketed = true
+		case ']':
+			bracketed = false
+		}
+		if bracketed {
+			continue
+		}
+		switch token {
+		case ';', 'E', 'e':
+			if number {
+				return &digits
+			}
+			if token == ';' {
+				return nil
+			}
+		case '\\', '_', '*':
+			escaped = true
+		case '.':
+			fraction = true
+		case '0', '#', '?':
+			number = true
+			if fraction && digits.Maximum < 15 {
+				digits.Maximum++
+				if token == '0' {
+					digits.Minimum = digits.Maximum
+				}
+			}
+		}
+	}
+	if number {
+		return &digits
+	}
+	return nil
+}
+
 func firstNonBlank(first, second string) string {
 	if first != "" {
 		return first
@@ -358,21 +427,23 @@ func firstNonBlank(first, second string) string {
 	return second
 }
 
-func chartStrings(book *excelize.File, data chartData) ([]string, bool) {
+func (l *chartLookup) strings(data chartData) ([]string, bool) {
 	if data.Value != "" {
 		return []string{data.Value}, false
 	}
 	formula := firstNonBlank(data.Strings.Formula, data.Numbers.Formula)
-	if values, partial := chartRange(book, formula, false); len(values) != 0 {
+	values, partial := l.readRange(formula, false)
+	if len(values) != 0 {
 		return values, partial
 	}
-	return chartCache(data.Strings.Strings, data.Numbers.Numbers, data.StrLit, data.NumLit)
+	values, cachePartial := chartCache(data.Strings.Strings, data.Numbers.Numbers, data.StrLit, data.NumLit)
+	return values, cachePartial || len(values) == 0 && partial
 }
 
-func chartNumbers(book *excelize.File, data chartData) ([]*float64, bool) {
+func (l *chartLookup) numbers(data chartData) ([]*float64, bool) {
 	values, partial := chartCache(data.Numbers.Numbers, data.NumLit)
 	if len(values) == 0 {
-		values, partial = chartRange(book, data.Numbers.Formula, true)
+		values, partial = l.readRange(data.Numbers.Formula, true)
 	}
 	parsed := make([]*float64, len(values))
 	var hasNumbers bool
@@ -410,7 +481,7 @@ func chartCache(caches ...[]chartPoint) ([]string, bool) {
 	return nil, false
 }
 
-func chartRange(book *excelize.File, formula string, raw bool) ([]string, bool) {
+func (l *chartLookup) readRange(formula string, raw bool) ([]string, bool) {
 	split := strings.LastIndexByte(formula, '!')
 	if split < 1 || strings.ContainsAny(formula[:split], "[]") {
 		return nil, false
@@ -429,14 +500,35 @@ func chartRange(book *excelize.File, formula string, raw bool) ([]string, bool) 
 		return nil, false
 	}
 	count := max(lastCol-firstCol, lastRow-firstRow) + 1
-	values := make([]string, 0, min(count, maxChartPoints))
-	for i := 0; i < min(count, maxChartPoints); i++ {
-		cell, _ := excelize.CoordinatesToCellName(min(firstCol+i, lastCol), min(firstRow+i, lastRow))
-		value, err := book.GetCellValue(sheet, cell, excelize.Options{RawCellValue: raw})
-		if err != nil {
-			return nil, false
-		}
-		values = append(values, value)
+	limit := min(firstRow+maxChartPoints-1, lastRow)
+	if limit > l.rowsLeft || l.ctx.Err() != nil {
+		return nil, true
 	}
-	return values, count > maxChartPoints
+	l.rowsLeft -= limit
+	rows, err := l.book.Rows(sheet)
+	if err != nil {
+		return nil, true
+	}
+	defer rows.Close()
+	values := make([]string, min(count, maxChartPoints))
+	for row := 1; row <= limit && rows.Next(); row++ {
+		if l.ctx.Err() != nil {
+			return nil, true
+		}
+		if row < firstRow {
+			continue
+		}
+		cells, err := rows.Columns(excelize.Options{RawCellValue: raw})
+		if err != nil {
+			return nil, true
+		}
+		if firstCol != lastCol {
+			if firstCol <= len(cells) {
+				copy(values, cells[firstCol-1:])
+			}
+		} else if firstCol <= len(cells) {
+			values[row-firstRow] = cells[firstCol-1]
+		}
+	}
+	return values, count > maxChartPoints || rows.Error() != nil
 }

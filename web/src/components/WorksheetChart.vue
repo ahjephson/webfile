@@ -18,9 +18,12 @@ const title = props.chart.title || `Chart ${props.index + 1}`
 const series = props.chart.series
 const labels = props.chart.labels
 const palette = ['#126d69', '#3468a6', '#ad681c', '#7559a3', '#ad4962', '#538345', '#3e7b91', '#925d49']
-const formatter = new Intl.NumberFormat(undefined, props.chart.value_format === 'percent'
-  ? { style: 'percent', maximumFractionDigits: 1 }
-  : props.chart.currency ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 3 })
+const precision = props.chart.fraction_digits
+const formatter = new Intl.NumberFormat(undefined, {
+  style: props.chart.value_format === 'percent' ? 'percent' : 'decimal',
+  minimumFractionDigits: precision?.minimum ?? 0,
+  maximumFractionDigits: precision?.maximum ?? (props.chart.currency ? 15 : 3),
+})
 let instance: Chart | undefined
 
 function formatValue(value: number): string {

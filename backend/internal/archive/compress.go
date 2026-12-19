@@ -251,7 +251,7 @@ func publishCompressedArchive(stagedParent int, staged string, targetParent int,
 	return err
 }
 
-type compressionEntry func(name string, info fs.FileInfo, copyTo func(io.Writer) error) error
+type compressionEntry func(name, source string, info fs.FileInfo, copyTo func(io.Writer) error) error
 
 func writeNativeArchive(ctx context.Context, disk *rootedio.FS, staging *os.Root, name string, inputs []compressionSource, options CompressionOptions, result *CreateResult, report ProgressReporter) error {
 	file, err := staging.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -266,7 +266,7 @@ func writeNativeArchive(ctx context.Context, disk *rootedio.FS, staging *os.Root
 		writer.RegisterCompressor(zip.Deflate, func(output io.Writer) (io.WriteCloser, error) {
 			return flate.NewWriter(output, options.level())
 		})
-		writeEntry = func(name string, info fs.FileInfo, copyTo func(io.Writer) error) error {
+		writeEntry = func(name, _ string, info fs.FileInfo, copyTo func(io.Writer) error) error {
 			header, err := zip.FileInfoHeader(info)
 			if err != nil {
 				return err
@@ -296,7 +296,7 @@ func writeNativeArchive(ctx context.Context, disk *rootedio.FS, staging *os.Root
 			output = zipped
 		}
 		writer := tar.NewWriter(output)
-		writeEntry = func(name string, info fs.FileInfo, copyTo func(io.Writer) error) error {
+		writeEntry = func(name, _ string, info fs.FileInfo, copyTo func(io.Writer) error) error {
 			header, err := tar.FileInfoHeader(info, "")
 			if err != nil {
 				return err
@@ -329,17 +329,25 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 	if !e.Enabled() {
 		return clienterror.New("archive creation tool is not configured", clienterror.ArchiveToolUnavailable)
 	}
-	// Keep tool inputs private and use the destination filesystem's capacity.
-	const inputDirName = "inputs"
-	if err := staging.Mkdir(inputDirName, 0700); err != nil {
-		return err
-	}
-	defer staging.RemoveAll(inputDirName)
-	inputRoot, err := staging.OpenRoot(inputDirName)
+	inputRoot, cleanup, err := openCompressionScratch(staging, options.Password != "")
 	if err != nil {
 		return err
 	}
-	defer inputRoot.Close()
+	defer cleanup()
+	// Pass large regular inputs by descriptor where possible, keeping a
+	// bounded number open so archives with many files still fit the fd limit.
+	const maxPinnedFiles = 64
+	const minPinnedBytes = 8 << 20
+	type pinnedInput struct {
+		file *os.File
+		info fs.FileInfo
+	}
+	var pinned []pinnedInput
+	defer func() {
+		for _, input := range pinned {
+			_ = input.file.Close()
+		}
+	}()
 	type directoryMetadata struct {
 		name  string
 		mode  fs.FileMode
@@ -353,12 +361,27 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 			_ = inputRoot.Chmod(directory.name, 0700)
 		}
 	}()
-	if err := writeCompressionSources(ctx, disk, inputs, result, "Preparing", report, func(name string, info fs.FileInfo, copyTo func(io.Writer) error) error {
+	if err := writeCompressionSources(ctx, disk, inputs, result, "Preparing", report, func(name, source string, info fs.FileInfo, copyTo func(io.Writer) error) error {
 		if info.IsDir() {
 			if err := inputRoot.Mkdir(name, 0700); err != nil {
 				return err
 			}
 			directories = append(directories, directoryMetadata{name, info.Mode().Perm(), info.ModTime()})
+			return nil
+		}
+		if info.Size() >= minPinnedBytes && len(pinned) < maxPinnedFiles {
+			file, actual, err := openArchiveSource(disk, source, info)
+			if err != nil {
+				return err
+			}
+			// The tool sees only the pinned file and the validated archive
+			// name. The output directory occupies descriptor 3.
+			if err := inputRoot.Symlink(fmt.Sprintf("/proc/self/fd/%d", 4+len(pinned)), name); err != nil {
+				_ = file.Close()
+				return err
+			}
+			pinned = append(pinned, pinnedInput{file, actual})
+			result.Files++
 			return nil
 		}
 		output, err := inputRoot.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -418,6 +441,9 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 	cmd := exec.CommandContext(ctx, e.cfg.Executable, args...)
 	cmd.Dir = fmt.Sprintf("/proc/self/fd/%d", inputDir.Fd())
 	cmd.ExtraFiles = []*os.File{outputDir}
+	for _, input := range pinned {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, input.file)
+	}
 	if options.Password != "" {
 		cmd.Stdin = strings.NewReader(options.Password + "\n" + options.Password + "\n")
 	}
@@ -433,11 +459,50 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 		}
 		return fmt.Errorf("archive creation tool failed: %w", err)
 	}
+	for _, input := range pinned {
+		if err := archiveSourceUnchanged(input.file, input.info); err != nil {
+			return err
+		}
+		result.Bytes += input.info.Size()
+	}
 	output, err := staging.OpenFile(outputName, os.O_RDWR, 0)
 	if err != nil {
 		return err
 	}
 	return errors.Join(output.Chmod(0600), output.Sync(), output.Close())
+}
+
+func openCompressionScratch(staging *os.Root, encrypted bool) (*os.Root, func(), error) {
+	if encrypted {
+		// Only encrypted archive data may reach the destination filesystem.
+		// TMPDIR lets the worker use a trusted volume with enough capacity.
+		directory, err := os.MkdirTemp("", "webfile-compress-inputs-")
+		if err != nil {
+			return nil, nil, err
+		}
+		root, err := os.OpenRoot(directory)
+		if err != nil {
+			_ = os.Remove(directory)
+			return nil, nil, err
+		}
+		return root, func() {
+			_ = root.Close()
+			_ = os.RemoveAll(directory)
+		}, nil
+	}
+	const name = "inputs"
+	if err := staging.Mkdir(name, 0700); err != nil {
+		return nil, nil, err
+	}
+	root, err := staging.OpenRoot(name)
+	if err != nil {
+		_ = staging.Remove(name)
+		return nil, nil, err
+	}
+	return root, func() {
+		_ = root.Close()
+		_ = staging.RemoveAll(name)
+	}, nil
 }
 
 func stagedReadMode(mode, required fs.FileMode) fs.FileMode {
@@ -491,7 +556,7 @@ func writeCompressionSource(ctx context.Context, disk *rootedio.FS, source compr
 		if err != nil {
 			return err
 		}
-		return writeEntry(filepath.ToSlash(relative), info, func(output io.Writer) error {
+		return writeEntry(filepath.ToSlash(relative), current, info, func(output io.Writer) error {
 			emit := func() {
 				if report != nil {
 					report(Progress{Phase: strings.ToLower(activity), Message: activity + " " + entry.Name(), ItemsDone: result.Files, BytesDone: result.Bytes})
@@ -513,19 +578,30 @@ func writeCompressionSource(ctx context.Context, disk *rootedio.FS, source compr
 	})
 }
 
+func openArchiveSource(disk *rootedio.FS, source string, expected fs.FileInfo) (*os.File, fs.FileInfo, error) {
+	file, err := disk.OpenFile(source, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	actual, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if !actual.Mode().IsRegular() || !os.SameFile(expected, actual) || actual.Size() != expected.Size() ||
+		!actual.ModTime().Equal(expected.ModTime()) || actual.Mode() != expected.Mode() {
+		_ = file.Close()
+		return nil, nil, clienterror.New("source changed before archive write", clienterror.ArchiveSourceChanged)
+	}
+	return file, actual, nil
+}
+
 func copyArchiveSource(ctx context.Context, disk *rootedio.FS, output io.Writer, source string, expected fs.FileInfo, report func(int64)) error {
-	file, err := disk.Open(source)
+	file, actual, err := openArchiveSource(disk, source, expected)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	actual, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if !actual.Mode().IsRegular() || !os.SameFile(expected, actual) {
-		return clienterror.New("source changed before archive write", clienterror.ArchiveSourceChanged)
-	}
 	if destination, ok := output.(*os.File); ok && unix.IoctlFileClone(int(destination.Fd()), int(file.Fd())) == nil {
 		report(actual.Size())
 	} else {
@@ -533,11 +609,15 @@ func copyArchiveSource(ctx context.Context, disk *rootedio.FS, output io.Writer,
 			return err
 		}
 	}
+	return archiveSourceUnchanged(file, actual)
+}
+
+func archiveSourceUnchanged(file *os.File, actual fs.FileInfo) error {
 	current, err := file.Stat()
 	if err != nil {
 		return err
 	}
-	if current.Size() != actual.Size() || !current.ModTime().Equal(actual.ModTime()) {
+	if current.Size() != actual.Size() || !current.ModTime().Equal(actual.ModTime()) || current.Mode() != actual.Mode() {
 		return clienterror.New("source changed during archive write", clienterror.ArchiveSourceChanged)
 	}
 	return nil

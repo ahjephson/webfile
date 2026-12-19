@@ -138,6 +138,7 @@ export interface WorkbookChart {
   value_format?: 'percent'
   currency?: string
   currency_suffix?: boolean
+  fraction_digits?: { minimum: number; maximum: number }
 }
 
 export interface DocumentPreviewData {

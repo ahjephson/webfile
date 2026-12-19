@@ -72,12 +72,19 @@ def stage_draft(directory, manifest, repository):
 
     assets = {asset['name']: asset for asset in release['assets']}
     missing = []
+    starters = []
     for name, sha256 in manifest['files'].items():
         asset = assets.get(name)
         if asset is None:
             missing.append(str(directory / name))
+        elif asset['state'] == 'starter' and asset.get('size') == 0 and not asset.get('digest'):
+            starters.append(asset['id'])
+            missing.append(str(directory / name))
         elif asset['state'] != 'uploaded' or asset.get('digest') != f'sha256:{sha256}':
             raise ValueError(f'existing draft asset {name} does not match the tested package')
+    for asset_id in starters:
+        subprocess.run(['gh', 'api', '--method', 'DELETE',
+                        f'repos/{repository}/releases/assets/{asset_id}'], check=True)
     if missing:
         subprocess.run(['gh', 'release', 'upload', version, *missing, '--repo', repository], check=True)
     print(f'WebFile {version} is staged as a draft. {release["html_url"]}')
