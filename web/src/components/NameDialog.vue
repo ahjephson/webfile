@@ -43,7 +43,7 @@ function submit() {
     <form class="space-y-4" @submit.prevent="submit">
       <div class="space-y-2">
         <label class="block text-sm font-medium">{{ label }}</label>
-        <InputText v-model="value" data-select-on-open fluid autocomplete="off" :disabled="busy" />
+        <InputText v-model="value" :aria-label="label" data-select-on-open fluid autocomplete="off" :disabled="busy" />
       </div>
       <div class="flex justify-end gap-2">
         <Button data-dialog-cancel label="Cancel" severity="secondary" text :disabled="busy" @click="emit('update:visible', false)" />
