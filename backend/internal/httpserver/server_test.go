@@ -269,8 +269,9 @@ func TestInlineAudioDownloadSupportsRangeRequests(t *testing.T) {
 	}
 }
 
-func TestDeleteOperationPermanentlyRemovesEntry(t *testing.T) {
+func TestDeleteOperationPassesOverlappingQueuedTask(t *testing.T) {
 	target, root := testDownloadServer(t)
+	t.Cleanup(target.files.Close)
 	target.ops = operations.New(10)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -296,19 +297,51 @@ func TestDeleteOperationPermanentlyRemovesEntry(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "another.txt"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{"busy", "manual"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block := func(ctx context.Context, _ operations.Reporter) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	options := operations.TaskOptions{Cancellable: true}
+	copy := target.startTask("copy", []string{"/Files/busy"}, "/Files/copy-output", options, block)
+	archive := target.startTask("archive", []string{"/Files/manual"}, "", options, block)
+	if _, err := target.ops.StartNow(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+	queued := target.startTask("copy", []string{"/Files/delete-me/nested/child.txt"}, "/Files/other-output", options, block)
+	if queued.State != operations.StateQueued || queued.QueuePosition != 1 {
+		t.Fatalf("copy was not first in the queue: %+v", queued)
+	}
 
 	updates, stopUpdates := target.ops.Subscribe()
 	defer stopUpdates()
-	request := httptest.NewRequest(http.MethodPost, "/api/fs/operations", bytes.NewBufferString(`{"kind":"delete","sources":["/Files/delete-me","/Files/another.txt"]}`))
-	response := httptest.NewRecorder()
-	target.startOperation(response, request)
-	if response.Code != http.StatusAccepted {
-		t.Fatalf("got status %d: %s", response.Code, response.Body.String())
+	startDelete := func(sources ...string) operations.Operation {
+		t.Helper()
+		body, err := json.Marshal(operationRequest{Kind: "delete", Sources: sources})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/fs/operations", bytes.NewReader(body))
+		response := httptest.NewRecorder()
+		target.startOperation(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("got status %d: %s", response.Code, response.Body.String())
+		}
+		var operation operations.Operation
+		if err := json.Unmarshal(response.Body.Bytes(), &operation); err != nil {
+			t.Fatal(err)
+		}
+		return operation
 	}
+	deleteTask := startDelete("/Files/delete-me", "/Files/another.txt")
 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		operation := target.ops.List()[0]
+		operation, _ := target.ops.Get(deleteTask.ID)
 		if operation.State == operations.StateCompleted {
 			if operation.Kind != "delete" || operation.ProgressDone != 5 || operation.ProgressTotal != 5 || operation.ItemsDone != 5 || operation.Message != "Deleted 5 items" {
 				t.Fatalf("unexpected operation: %#v", operation)
@@ -341,6 +374,17 @@ func TestDeleteOperationPermanentlyRemovesEntry(t *testing.T) {
 	}
 	if !scanning || !counted {
 		t.Fatalf("missing indeterminate scan / determinate delete transition: scanning=%v counted=%v", scanning, counted)
+	}
+	for _, source := range []string{"/Files/busy", "/Files/manual"} {
+		if operation := startDelete(source); operation.State != operations.StateQueued {
+			t.Errorf("delete of %s should wait for the running operation: %+v", source, operation)
+		}
+	}
+	if operation, _ := target.ops.Get(copy.ID); operation.State != operations.StateRunning {
+		t.Fatalf("running copy was interrupted: %+v", operation)
+	}
+	if operation, _ := target.ops.Get(queued.ID); operation.State != operations.StateQueued || operation.QueuePosition != 1 {
+		t.Fatalf("queued copy lost its place: %+v", operation)
 	}
 }
 

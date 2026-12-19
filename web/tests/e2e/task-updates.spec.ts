@@ -63,8 +63,9 @@ for (const rejectedRequest of ['init-response', 'chunk']) {
 
 test('real task failures expose a useful reason without server paths, including after reload', async ({ page }) => {
   const fixture = await featureFixture(page, 'task-error-privacy')
-  const name = `missing-${fixture.path.split('/').pop()}.txt`
-  const started = await fixture.start('copy', [`${fixture.path}/${name}`], fixture.path)
+  const name = `source-${fixture.path.split('/').pop()}.txt`
+  await fixture.write(`${fixture.path}/${name}`, 'source')
+  const started = await fixture.start('copy', [`${fixture.path}/${name}`], `${fixture.path}/missing-destination`)
   let failed: { state: string; error?: string } | undefined
   await expect.poll(async () => {
     const response = await page.request.get('/api/fs/operations')
@@ -127,6 +128,24 @@ for (const kind of ['upload', 'copy', 'move', 'delete', 'extract', 'archive']) {
     await expect(operation.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
   })
 }
+
+test('copy and move progress preserve filename casing', async ({ page }) => {
+  await taskFolder(page)
+  const operations = [
+    { ...task('copy-case', 'running'), kind: 'copy', phase: 'copying', sources: ['/docs/lowercase eBook.pdf'], message: 'Copying lowercase eBook.pdf' },
+    { ...task('move-case', 'running'), kind: 'move', phase: 'copying', sources: ['/docs/mixedCase notes.txt'], message: 'Moved mixedCase notes.txt' },
+  ]
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations } }))
+  await page.goto('/#path=%2Fdocs')
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+
+  const drawer = page.getByRole('complementary')
+  for (const operation of operations) {
+    const message = drawer.getByText(operation.message, { exact: true })
+    await expect(message).toBeVisible()
+    await expect(message).toHaveCSS('text-transform', 'none')
+  }
+})
 
 test('large-folder deletion shows an indeterminate bar and removed count without inventing a total', async ({ page }) => {
   const realtime = await taskFolder(page)

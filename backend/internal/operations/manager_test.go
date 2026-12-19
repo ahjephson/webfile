@@ -414,10 +414,11 @@ func TestOnlyOneRegularTaskStartsAutomatically(t *testing.T) {
 		return ctx.Err()
 	}
 	copy := manager.StartTask("copy", nil, "", TaskOptions{Paths: []string{"/copy"}, Cancellable: true}, block)
+	earlier := manager.StartTask("copy", nil, "", TaskOptions{Paths: []string{"/archive/file"}}, block)
 	extract := manager.StartTask("extract", nil, "", TaskOptions{Paths: []string{"/extract"}}, block)
-	archive := manager.StartTask("archive", nil, "", TaskOptions{Paths: []string{"/archive"}}, block)
-	if copy.State != StateRunning || extract.State != StateQueued || extract.QueuePosition != 1 || archive.State != StateQueued || archive.QueuePosition != 2 {
-		t.Fatalf("expected one running task and two queued tasks: %s, %s, %s", copy.State, extract.State, archive.State)
+	archive := manager.StartTask("archive", nil, "", TaskOptions{Paths: []string{"/archive"}, Cancellable: true}, block)
+	if copy.State != StateRunning || earlier.State != StateQueued || earlier.QueuePosition != 1 || extract.State != StateQueued || extract.QueuePosition != 2 || archive.State != StateQueued || archive.QueuePosition != 3 {
+		t.Fatalf("expected one running task and three queued tasks: %s, %s, %s, %s", copy.State, earlier.State, extract.State, archive.State)
 	}
 	if op, err := manager.StartNow(archive.ID); err != nil || op.State != StateRunning {
 		t.Fatalf("could not explicitly start the queued archive: %+v %v", op, err)
@@ -430,6 +431,9 @@ func TestOnlyOneRegularTaskStartsAutomatically(t *testing.T) {
 	}
 	waitForState(t, manager, extract.ID, StateRunning)
 	waitForState(t, manager, archive.ID, StateRunning)
+	if op, _ := manager.Get(earlier.ID); op.State != StateQueued || op.QueuePosition != 1 {
+		t.Fatalf("earlier task should wait for the running archive and keep its queue position: %+v", op)
+	}
 }
 
 func TestQueuedTasksCanBeReordered(t *testing.T) {

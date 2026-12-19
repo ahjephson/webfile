@@ -1,6 +1,44 @@
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
+test('missing source can be skipped and remains visible in task details', async ({ page }) => {
+  const f = await featureFixture(page, 'skip-missing')
+  await f.mkdir(`${f.path}/to`)
+  await f.write(`${f.path}/present.txt`, 'keep copying')
+  const missing = [`${f.path}/missing.txt`, `${f.path}/also-missing.txt`]
+  await f.start('copy', [missing[0], `${f.path}/present.txt`, missing[1]], `${f.path}/to`)
+
+  const dialog = page.getByRole('dialog', { name: 'Source item missing' })
+  await expect(dialog).toContainText(missing[0])
+  await dialog.getByLabel('Skip all remaining missing items in this task').check()
+  await dialog.getByRole('button', { name: 'Skip and continue' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => f.exists(`${f.path}/to/present.txt`)).toBe(true)
+  expect(await f.read(`${f.path}/to/present.txt`)).toBe('keep copying')
+
+  await page.reload()
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const article = page.getByRole('article').filter({ hasText: missing[0] })
+  await expect(article.locator('[data-task-status]')).toHaveText('completed')
+  await article.getByText('Details', { exact: true }).click()
+  const skipped = article.locator('dl > div').filter({ has: page.getByText('Skipped items', { exact: true }) })
+  await expect(skipped.getByRole('listitem')).toHaveText(missing)
+})
+
+test('skip-missing preference lets a move complete without a dialog', async ({ page }) => {
+  const f = await featureFixture(page, 'auto-skip-missing')
+  await f.mkdir(`${f.path}/to`)
+  await f.write(`${f.path}/present.txt`, 'move me')
+  const missing = `${f.path}/missing.txt`
+  const operation = await f.start('move', [missing, `${f.path}/present.txt`], `${f.path}/to`, true)
+
+  await expect.poll(async () => (await (await page.request.get('/api/fs/operations')).json()).operations
+    .find((task: { id: string }) => task.id === operation.id)).toMatchObject({ state: 'completed', skipped_sources: [missing] })
+  await expect(page.getByRole('dialog', { name: 'Source item missing' })).toHaveCount(0)
+  expect(await f.read(`${f.path}/to/present.txt`)).toBe('move me')
+  expect(await f.exists(`${f.path}/present.txt`)).toBe(false)
+})
+
 test('a delayed history response does not hide a newly waiting conflict', async ({ page }) => {
   const f = await featureFixture(page, 'history')
   await f.mkdir(`${f.path}/to`)

@@ -29,8 +29,8 @@ export async function featureFixture(page: Page, prefix: string) {
     return (await response.json()).content as string
   }
   const exists = async (target: string) => (await page.request.get(`/api/fs/file?path=${encodeURIComponent(target)}`)).ok()
-  const start = async (kind: string, sources: string[], destination: string) => {
-    const response = await page.request.post('/api/fs/operations', { headers, data: { kind, sources, destination } })
+  const start = async (kind: string, sources: string[], destination: string, skipMissingSources?: boolean) => {
+    const response = await page.request.post('/api/fs/operations', { headers, data: { kind, sources, destination, skip_missing_sources: skipMissingSources } })
     expect(response.status()).toBe(202)
     return response.json()
   }

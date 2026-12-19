@@ -310,10 +310,10 @@ function formatDate(value?: string) {
             <div class="flex items-start gap-3">
               <div class="min-w-0 flex-1">
                 <div class="truncate text-sm font-medium">{{ label(operation) }}</div>
-                <div v-if="operation.state !== 'queued' || !operation.paused" class="mt-1 truncate text-xs capitalize text-zinc-500">{{ operation.message || phaseLabel(operation) }}</div>
+                <div v-if="operation.state !== 'queued' || !operation.paused" class="mt-1 truncate text-xs text-zinc-500">{{ operation.message || phaseLabel(operation) }}</div>
               </div>
               <span class="webfile-status-processing rounded px-2 py-0.5 text-xs capitalize">{{ stateLabel(operation) }}</span>
-              <Button v-if="operation.input && operation.state === 'awaiting_input'" label="Review conflict" size="small" severity="warn" @click="emit('resolve', operation)" />
+              <Button v-if="operation.input && operation.state === 'awaiting_input'" :label="operation.input.category === 'missing_source' ? 'Review missing item' : 'Review conflict'" size="small" severity="warn" @click="emit('resolve', operation)" />
             </div>
             <div class="mt-3">
               <div v-if="operation.state === 'queued'" class="flex items-center justify-between gap-3 text-xs text-zinc-500">

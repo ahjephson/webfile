@@ -351,6 +351,45 @@ for (const mode of ['Copy', 'Cut'] as const) {
   })
 }
 
+test('keyboard paste follows the active pane after using a breadcrumb', async ({ page }) => {
+  const { left, right, started } = await workspace(page)
+  await left.getByText('first.txt', { exact: true }).click()
+  await page.keyboard.press('Control+c')
+  await right.getByText('child', { exact: true }).dblclick()
+  await expect(right.getByRole('button', { name: 'child', exact: true })).toBeVisible()
+  const breadcrumb = right.getByRole('button', { name: 'b', exact: true })
+  await breadcrumb.focus()
+  await page.keyboard.press('Enter')
+  await expect(breadcrumb).toHaveAttribute('aria-current', 'page')
+  await page.keyboard.press('Control+v')
+  await expect.poll(() => started).toMatchObject([{ kind: 'copy', sources: ['/Files/a/first.txt'], destination: '/Files/b' }])
+})
+
+test('keyboard paste works after browser back and leaves the folder filter editable', async ({ page }) => {
+  const { left, started } = await workspace(page, false)
+  await left.getByText('a', { exact: true }).dblclick()
+  await left.getByText('first.txt', { exact: true }).click()
+  await page.keyboard.press('Control+c')
+  await left.getByRole('button', { name: 'Files', exact: true }).click()
+  await left.getByText('b', { exact: true }).dblclick()
+  await left.getByText('child', { exact: true }).dblclick()
+  const child = left.getByRole('button', { name: 'child', exact: true })
+  await child.focus()
+  await page.goBack()
+  await expect(child).toHaveCount(0)
+  await expect(left.getByRole('button', { name: 'b', exact: true })).toHaveAttribute('aria-current', 'page')
+  await page.keyboard.press('Control+v')
+  await expect.poll(() => started).toMatchObject([{ kind: 'copy', sources: ['/Files/a/first.txt'], destination: '/Files/b' }])
+
+  await page.keyboard.press('Control+f')
+  const filter = left.getByRole('textbox', { name: 'Filter this folder' })
+  await expect(filter).toBeFocused()
+  await page.keyboard.press('Control+v')
+  await filter.press('Escape')
+  await page.keyboard.press('Control+v')
+  await expect.poll(() => started.length).toBe(2)
+})
+
 test('copy/move actions and the clipboard use the other pane and one task list', async ({ page }) => {
   const { left, right, started } = await workspace(page)
   await left.getByText('first.txt', { exact: true }).click()

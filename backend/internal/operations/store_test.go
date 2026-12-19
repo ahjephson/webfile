@@ -3,6 +3,7 @@ package operations
 import (
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -66,6 +67,7 @@ INSERT INTO tasks (
 		t.Fatalf("progress=%d/%d %q", operation.ProgressDone, operation.ProgressTotal, operation.ProgressUnit)
 	}
 	operation.QueuePosition = 3
+	operation.SkippedSources = []string{"/missing", "/nested/also missing"}
 	operation.UpdatedAt = time.Now().UTC()
 	if err := store.Upsert(operation, false); err != nil {
 		t.Fatalf("upsert migrated task: %v", err)
@@ -76,5 +78,8 @@ INSERT INTO tasks (
 	}
 	if operations[0].QueuePosition != 3 {
 		t.Fatalf("queue_position=%d", operations[0].QueuePosition)
+	}
+	if !slices.Equal(operations[0].SkippedSources, operation.SkippedSources) {
+		t.Fatalf("skipped_sources=%v", operations[0].SkippedSources)
 	}
 }

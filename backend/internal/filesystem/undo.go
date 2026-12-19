@@ -109,7 +109,7 @@ func (t *Transfer) recordUndoMove(item transferItem, configured Root, absolute s
 	}
 }
 func (t *Transfer) UndoPlan() (*UndoPlan, string) {
-	if t.kind == "move" && t.skipped > 0 {
+	if t.kind == "move" && len(t.skippedSources) > 0 {
 		t.disableUndo("Undo is unavailable for moves with skipped items.")
 	}
 	if t.undoReason != "" {

@@ -1353,8 +1353,9 @@ function deleteEntries(items: FileEntry[] = selectedEntries.value) {
 
 async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive', sources: string[], destination?: string) {
   try {
-    const copyChunkMiB = kind === 'copy' || kind === 'move' ? userPreferences.value.copy_chunk_mib : undefined
-    await startFileOperation(kind, sources, destination, copyChunkMiB)
+    const { copy_chunk_mib, skip_missing_sources } = userPreferences.value
+    const transferOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources } : undefined
+    await startFileOperation(kind, sources, destination, transferOptions)
     signalTaskAdded()
     return true
   } catch (err) {
@@ -1823,9 +1824,20 @@ function handleDetailsShortcut(event: KeyboardEvent): boolean {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent) {
-  if (!isActive.value || !props.paneVisible) return
+  if (event.defaultPrevented || !isActive.value || !props.paneVisible) return
   if (handleDetailsShortcut(event)) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+  if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
+  const key = event.key.toLowerCase()
+  if (key === 'v' && canPaste.value) {
+    // Navigation can leave focus on a breadcrumb or on the document when a row disappears.
+    const target = event.target
+    if (!(target instanceof HTMLElement) || target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="menu"], [role="dialog"], [role="alertdialog"]')) return
+    if (target !== document.body && target !== document.documentElement && !target.closest('[data-pane], #webfile-workspace-toolbar')) return
+    if (document.querySelector('[aria-modal="true"]')) return
+    event.preventDefault()
+    void pasteClipboard()
+  }
+  if (key === 'f') {
     if (event.shiftKey) {
       if (currentPath.value === '/' || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
       event.preventDefault()
@@ -1860,11 +1872,6 @@ function onKeyDown(event: KeyboardEvent) {
     if ((key === 'c' || key === 'x') && selectedEntries.value.length) {
       event.preventDefault()
       setFileClipboard(key === 'c' ? 'copy' : 'move')
-      return
-    }
-    if (key === 'v' && canPaste.value) {
-      event.preventDefault()
-      void pasteClipboard()
       return
     }
   }

@@ -30,7 +30,7 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 	var batch []smallCopy
 	targets := make(map[string]bool)
 	for _, item := range t.queue {
-		if len(batch) == smallCopyWorkers || item.finish {
+		if len(batch) == smallCopyWorkers || item.finish || item.missing || t.skippedMissing[item.source] {
 			break
 		}
 		_, source, err := t.service.resolver.ResolveEntry(item.source)
@@ -113,12 +113,15 @@ func (t *Transfer) copySmallBatch(ctx context.Context, emit func(string, string)
 			t.items++
 			continue
 		}
-		remaining = append(remaining, batch[index].item)
+		item := batch[index].item
 		if errors.Is(err, ErrConflict) {
 			t.forceReview = true
+		} else if t.skippedMissing != nil && errors.Is(err, errUnpublishedSourceMissing) {
+			item.missing = true
 		} else if failure == nil {
 			failure = err
 		}
+		remaining = append(remaining, item)
 	}
 	t.queue = append(remaining, t.queue[len(batch):]...)
 	return true, failure

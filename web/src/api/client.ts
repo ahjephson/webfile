@@ -419,11 +419,11 @@ export const api = {
     }
   },
 
-  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive', sources: string[], destination?: string, copyChunkMiB?: number) {
+  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive', sources: string[], destination?: string, transferOptions?: Pick<Preferences, 'copy_chunk_mib' | 'skip_missing_sources'>) {
     return request<FileOperation>('/api/fs/operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, sources, destination, copy_chunk_mib: copyChunkMiB }),
+      body: JSON.stringify({ kind, sources, destination, ...transferOptions }),
     })
   },
 

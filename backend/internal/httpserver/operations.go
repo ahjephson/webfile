@@ -26,6 +26,7 @@ type operationRequest struct {
 	Sources       []string `json:"sources"`
 	Destination   string   `json:"destination,omitempty"`
 	CopyChunkMiB  int      `json:"copy_chunk_mib,omitempty"`
+	SkipMissing   bool     `json:"skip_missing_sources,omitempty"`
 	ExtractLayout string   `json:"extract_layout,omitempty"`
 	ExistingFiles string   `json:"existing_files,omitempty"`
 	DeleteArchive bool     `json:"delete_archive,omitempty"`
@@ -80,6 +81,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		transfer := s.files.NewTransfer(req.Kind, req.Sources, req.Destination)
+		transfer.ResolveMissingSources(req.SkipMissing)
 		journalPrepared := false
 		run := func(ctx context.Context, reporter operations.Reporter, renameOnly bool) error {
 			if !journalPrepared {
@@ -99,8 +101,12 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				runTransfer = transfer.RunRenameOnly
 			}
 			err := runTransfer(ctx, func(p filesystem.TransferProgress) {
+				if skipped := transfer.SkippedSources(); len(skipped) > 0 {
+					reporter.SetSkippedSources(skipped)
+				}
 				reporter.UpdatePhase(p.Phase, p.BytesDone, p.BytesTotal, p.ItemsDone, p.ItemsTotal, p.Message)
 			})
+			reporter.SetSkippedSources(transfer.SkippedSources())
 			if errors.Is(err, filesystem.ErrMoveNeedsQueue) {
 				return operations.ErrUseRegularQueue
 			}
@@ -147,10 +153,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "sources are required"})
 			return
 		}
-		op := s.startTask(req.Kind, req.Sources, "", operations.TaskOptions{
-			Cancellable:   true,
-			CleanupPolicy: "Deleted items cannot be recovered. Cancellation keeps items not yet deleted.",
-		}, func(ctx context.Context, reporter operations.Reporter) error {
+		run := func(ctx context.Context, reporter operations.Reporter) error {
 			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: "Scanning"})
 			counts := make([]int64, len(req.Sources))
 			var total, deleted int64
@@ -191,7 +194,12 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			}
 			reporter.UpdatePhase("deleting", 0, 0, deleted, deleted, fmt.Sprintf("Deleted %d items", deleted))
 			return nil
-		})
+		}
+		op := s.startTask(req.Kind, req.Sources, "", operations.TaskOptions{
+			Cancellable:   true,
+			CleanupPolicy: "Deleted items cannot be recovered. Cancellation keeps items not yet deleted.",
+			RunEarly:      run,
+		}, run)
 		writeJSON(w, http.StatusAccepted, op)
 
 	case "extract":

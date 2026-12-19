@@ -14,7 +14,7 @@ import (
 	"webfile/internal/operations"
 )
 
-func TestSameFilesystemMovePassesUnrelatedQueuedTasks(t *testing.T) {
+func TestSameFilesystemMovePassesOverlappingQueuedTask(t *testing.T) {
 	s, root := testDownloadServer(t)
 	t.Cleanup(s.files.Close)
 	s.ops = operations.New(50)
@@ -39,7 +39,7 @@ func TestSameFilesystemMovePassesUnrelatedQueuedTasks(t *testing.T) {
 	if _, err := s.ops.StartNow(archive.ID); err != nil {
 		t.Fatal(err)
 	}
-	queued := s.startTask("copy", []string{"/Files/busy"}, "/Files/other-output", options, block)
+	queued := s.startTask("copy", []string{"/Files/item"}, "/Files/other-output", options, block)
 	if queued.State != operations.StateQueued || queued.QueuePosition != 1 {
 		t.Fatalf("copy was not first in the queue: %+v", queued)
 	}

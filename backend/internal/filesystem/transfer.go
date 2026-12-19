@@ -184,18 +184,38 @@ func (s *Service) CopyMove(ctx context.Context, kind string, sources []string, d
 }
 
 func measureTree(ctx context.Context, source string) (int64, int64, error) {
+	return measureTreeWithSkip(ctx, source, nil)
+}
+
+func measureTreeWithSkip(ctx context.Context, source string, skipEntry func(string, error) (bool, error)) (int64, int64, error) {
 	disk := rootedio.New(filepath.Dir(source))
 	defer disk.Close()
 	var bytes, items int64
 	err := disk.WalkDir(source, func(current string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
 		if err := taskcontrol.Wait(ctx); err != nil {
 			return err
 		}
+		if skipEntry != nil {
+			skip, err := skipEntry(current, walkErr)
+			if skip && walkErr == nil && entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
+			if skip || err != nil {
+				return err
+			}
+		}
+		if walkErr != nil {
+			return walkErr
+		}
 		info, err := entry.Info()
 		if err != nil {
+			if skipEntry != nil {
+				if skip, err := skipEntry(current, err); skip && entry.IsDir() {
+					return fs.SkipDir
+				} else {
+					return err
+				}
+			}
 			return err
 		}
 		items++

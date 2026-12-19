@@ -806,6 +806,8 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
   await dialog.getByRole('switch', { name: 'Markdown preview by default' }).click()
   await dialog.getByRole('combobox', { name: 'Copy chunk size' }).click()
   await page.getByRole('option', { name: '16 MiB', exact: true }).click()
+  await expect(dialog.getByRole('switch', { name: 'Skip missing items' })).not.toBeChecked()
+  await dialog.getByRole('switch', { name: 'Skip missing items' }).click()
   await dialog.getByRole('combobox', { name: 'Existing files when extracting' }).click()
   await page.getByRole('option', { name: 'Overwrite existing files', exact: true }).click()
   await dialog.getByRole('button', { name: 'Save settings' }).click()
@@ -826,6 +828,7 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
     editor_toolbar: 'rich',
     editor_markdown_preview: true,
     copy_chunk_mib: 16,
+    skip_missing_sources: true,
   })
 
   await page.locator('[data-file-entry]').dblclick()
@@ -837,6 +840,7 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
   await page.reload()
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'Settings' }).getByRole('switch', { name: 'Delete archive after extraction' })).not.toBeChecked()
+  await expect(page.getByRole('dialog', { name: 'Settings' }).getByRole('switch', { name: 'Skip missing items' })).toBeChecked()
 })
 
 test('delete is permanent and no recycle bin is exposed', async ({ page }) => {

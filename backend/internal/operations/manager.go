@@ -52,6 +52,7 @@ type Operation struct {
 	AttemptID      string          `json:"attempt_id,omitempty"`
 	Kind           string          `json:"kind"`
 	Sources        []string        `json:"sources,omitempty"`
+	SkippedSources []string        `json:"skipped_sources,omitempty"`
 	Destination    string          `json:"destination,omitempty"`
 	State          State           `json:"state"`
 	Phase          string          `json:"phase,omitempty"`
@@ -106,6 +107,17 @@ type Reporter struct {
 }
 
 var ErrAwaitingInput = errors.New("task awaiting input")
+
+func (r Reporter) SetSkippedSources(sources []string) {
+	r.manager.mu.Lock()
+	defer r.manager.mu.Unlock()
+	if rec := r.manager.records[r.id]; rec != nil && len(sources) > len(rec.op.SkippedSources) {
+		rec.op.SkippedSources = append([]string(nil), sources...)
+		rec.op.advanceUpdatedAt(time.Now())
+		r.manager.persistLocked(rec, false)
+		r.manager.broadcastLocked(rec.op)
+	}
+}
 
 func (r Reporter) SetInput(input any) error {
 	data, err := json.Marshal(input)
@@ -375,7 +387,7 @@ func (m *Manager) scheduleLocked() {
 			if rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
 				continue
 			}
-			if rec.runEarly != nil && m.canRunEarlyLocked(rec, index) {
+			if rec.runEarly != nil && m.canRunEarlyLocked(rec) {
 				queueIndex, run, early = index, rec.runEarly, true
 				break
 			}
@@ -431,14 +443,6 @@ func (m *Manager) StartNow(id string) (Operation, error) {
 	if !m.hasFreeRegularSlotLocked() {
 		return Operation{}, errTaskSlotsBusy
 	}
-	for _, queuedID := range m.queue {
-		if queuedID == id {
-			break
-		}
-		if other := m.records[queuedID]; other != nil && taskPathsOverlap(rec.paths, other.paths) {
-			return Operation{}, errors.New("this task uses paths needed by an earlier queued task")
-		}
-	}
 	if m.hasActivePathConflictLocked(rec, false) {
 		return Operation{}, errors.New("this task uses paths needed by an active task")
 	}
@@ -446,16 +450,8 @@ func (m *Manager) StartNow(id string) (Operation, error) {
 	return cloneOperation(rec.op), nil
 }
 
-func (m *Manager) canRunEarlyLocked(rec *record, index int) bool {
-	if m.earlyID != "" || len(rec.paths) == 0 {
-		return false
-	}
-	for _, earlier := range m.queue[:index] {
-		if other := m.records[earlier]; other != nil && taskPathsOverlap(rec.paths, other.paths) {
-			return false
-		}
-	}
-	return !m.hasActivePathConflictLocked(rec, false)
+func (m *Manager) canRunEarlyLocked(rec *record) bool {
+	return m.earlyID == "" && len(rec.paths) > 0 && !m.hasActivePathConflictLocked(rec, false)
 }
 
 func (m *Manager) hasActivePathConflictLocked(rec *record, reservedOnly bool) bool {
@@ -1370,6 +1366,7 @@ func cloneOperation(op Operation) Operation {
 	out.UndoData = append(json.RawMessage(nil), op.UndoData...)
 	out.Input = append(json.RawMessage(nil), op.Input...)
 	out.Sources = append([]string(nil), op.Sources...)
+	out.SkippedSources = append([]string(nil), op.SkippedSources...)
 	if op.BytesPerSecond != nil {
 		rate := *op.BytesPerSecond
 		out.BytesPerSecond = &rate

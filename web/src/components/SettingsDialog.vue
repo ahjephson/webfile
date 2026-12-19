@@ -181,11 +181,14 @@ function save() {
 
       <section aria-labelledby="transfer-settings-heading">
         <h2 id="transfer-settings-heading" class="mb-1 text-sm font-semibold text-zinc-100">Transfers</h2>
-        <p class="mb-3 text-xs text-zinc-500">Advanced copy behaviour for this user.</p>
         <div class="webfile-section-list rounded-lg border border-zinc-800">
           <label class="settings-row">
             <span><strong>Copy chunk size</strong><small>Smaller chunks update progress and cancellation more frequently.</small></span>
             <Select v-model="draft.copy_chunk_mib" :options="chunkOptions" option-label="label" option-value="value" aria-label="Copy chunk size" />
+          </label>
+          <label class="settings-row">
+            <span><strong>Skip missing items</strong><small>Continue copying or moving when a source has disappeared. Turn this off to ask each time.</small></span>
+            <ToggleSwitch v-model="draft.skip_missing_sources" aria-label="Skip missing items" />
           </label>
         </div>
       </section>

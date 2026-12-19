@@ -6,9 +6,62 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 )
+
+func TestTransferContinuesAfterMissingSources(t *testing.T) {
+	for _, kind := range []string{"copy", "move"} {
+		t.Run(kind, func(t *testing.T) {
+			service, root := testService(t)
+			if err := os.Mkdir(filepath.Join(root, "to"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"first", "vanishes", "last"} {
+				if err := os.WriteFile(filepath.Join(root, name), make([]byte, smallCopyLimit+1), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			transfer := service.NewTransfer(kind, []string{"/Files/first", "/Files/absent", "/Files/vanishes", "/Files/last"}, "/Files/to")
+			transfer.ResolveMissingSources(false)
+			ctx := context.Background()
+			var conflict *TransferConflict
+			if err := transfer.Run(ctx, nil); !errors.As(err, &conflict) || conflict.Category != missingSource || conflict.Source.Path != "/Files/absent" {
+				t.Fatalf("expected a missing-source decision during scanning: %v", err)
+			}
+			if err := transfer.Decide(ConflictDecision{Revision: conflict.Revision, Choice: "skip", ApplyRemaining: true}); err != nil {
+				t.Fatal(err)
+			}
+			var removed bool
+			var result string
+			if err := transfer.Run(ctx, func(progress TransferProgress) {
+				if progress.Phase == transferPhaseCompleted {
+					result = progress.Message
+				}
+				if progress.ItemsDone == 1 && !removed {
+					removed = true
+					if err := os.Remove(filepath.Join(root, "vanishes")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if result != "2 processed · 2 skipped" {
+				t.Fatalf("unexpected result: %q", result)
+			}
+			if skipped := transfer.SkippedSources(); !slices.Equal(skipped, []string{"/Files/absent", "/Files/vanishes"}) {
+				t.Fatalf("wrong skipped paths: %v", skipped)
+			}
+			for _, name := range []string{"first", "last"} {
+				if _, err := os.Stat(filepath.Join(root, "to", name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
 
 func TestRenameOnlyMoveReturnsToQueueAfterLateConflict(t *testing.T) {
 	service, root := testService(t)

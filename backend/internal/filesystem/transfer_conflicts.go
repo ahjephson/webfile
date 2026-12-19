@@ -27,7 +27,7 @@ type TransferConflict struct {
 	Changed     bool     `json:"changed"`
 }
 
-func (c *TransferConflict) Error() string { return "destination conflict requires a decision" }
+func (c *TransferConflict) Error() string { return "transfer conflict requires a decision" }
 
 type ConflictDecision struct {
 	Revision       string `json:"revision"`
@@ -42,6 +42,7 @@ type transferItem struct {
 	measured       bool
 	finish         bool
 	restore        bool
+	missing        bool
 	info           os.FileInfo
 }
 type Transfer struct {
@@ -56,18 +57,79 @@ type Transfer struct {
 	sources                              []string
 	destination                          string
 	initialized                          bool
+	nextSource                           int
+	preparedSources                      map[string]bool
 	needsMeasurement                     bool
 	queue                                []transferItem
 	pending                              *TransferConflict
 	decision                             *ConflictDecision
 	defaults                             map[string]string
 	bytes, items, totalBytes, totalItems int64
-	skipped                              int
+	skippedSources                       []string
+	skippedMissing                       map[string]bool
 	forceReview                          bool
 }
 
 func (s *Service) NewTransfer(kind string, sources []string, destination string) *Transfer {
 	return &Transfer{service: s, kind: kind, sources: append([]string(nil), sources...), destination: CleanVirtual(destination), defaults: map[string]string{}, undoParents: map[string]undoStamp{}}
+}
+
+const missingSource = "missing_source"
+
+// ResolveMissingSources enables missing-source decisions for interactive transfers.
+func (t *Transfer) ResolveMissingSources(skipByDefault bool) {
+	t.skippedMissing = make(map[string]bool)
+	if skipByDefault {
+		t.defaults[missingSource] = "skip"
+	}
+}
+
+func (t *Transfer) SkippedSources() []string {
+	return t.skippedSources
+}
+
+func (t *Transfer) skipMissingSource(source string, err error) (bool, error) {
+	if t.skippedMissing == nil || !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if t.defaults[missingSource] == "skip" {
+		t.recordSkippedMissing(source)
+		return true, nil
+	}
+	digest := sha256.Sum256([]byte(missingSource + "\x00" + source))
+	t.pending = &TransferConflict{
+		Revision: hex.EncodeToString(digest[:]), Category: missingSource, Choices: []string{"skip"},
+		Source: Entry{Path: source, Name: path.Base(source), Mode: "unavailable"},
+	}
+	return false, t.pending
+}
+
+func (t *Transfer) recordSkippedMissing(source string) {
+	if !t.skippedMissing[source] {
+		t.skippedMissing[source] = true
+		t.skippedSources = append(t.skippedSources, source)
+	}
+	t.pending, t.decision, t.forceReview = nil, nil, false
+}
+
+func (t *Transfer) measureSource(ctx context.Context, source, absolute string) (int64, int64, error) {
+	if t.skippedMissing == nil {
+		return measureTree(ctx, absolute)
+	}
+	return measureTreeWithSkip(ctx, absolute, func(current string, err error) (bool, error) {
+		if err == nil && len(t.skippedMissing) == 0 {
+			return false, nil
+		}
+		relative, relativeErr := filepath.Rel(absolute, current)
+		if relativeErr != nil {
+			return false, relativeErr
+		}
+		virtual := VirtualJoin(source, filepath.ToSlash(relative))
+		if t.skippedMissing[virtual] {
+			return true, nil
+		}
+		return t.skipMissingSource(virtual, err)
+	})
 }
 
 // ErrMoveNeedsQueue indicates that a rename-only run needs the normal transfer path.
@@ -156,56 +218,83 @@ func (t *Transfer) initialize(ctx context.Context, renameOnly bool) error {
 	if !destinationInfo.IsDir() {
 		return ErrNotDirectory
 	}
-	seen := map[string]bool{}
-	for _, source := range t.sources {
+	if t.preparedSources == nil {
+		t.preparedSources = make(map[string]bool, len(t.sources))
+	}
+	for ; t.nextSource < len(t.sources); t.nextSource++ {
+		source := CleanVirtual(t.sources[t.nextSource])
 		if err := taskcontrol.Wait(ctx); err != nil {
 			return err
+		}
+		if t.skippedMissing[source] {
+			continue
 		}
 		if IsConfiguredRootPath(source) {
 			return fmt.Errorf("configured roots cannot be copied or moved")
 		}
 		root, absolute, err := t.service.resolver.ResolveEntry(source)
 		if err != nil {
-			return err
-		}
-		if t.kind == "move" {
-			if err := root.validateMoveSource(ctx, absolute); err != nil {
+			if skip, err := t.skipMissingSource(source, err); skip {
+				continue
+			} else {
 				return err
 			}
 		}
-		if seen[absolute] {
+		if t.kind == "move" {
+			if err := root.validateMoveSource(ctx, absolute); err != nil {
+				if skip, err := t.checkMissingTransferSource(source, absolute, err); skip {
+					continue
+				} else {
+					return err
+				}
+			}
+		}
+		if t.preparedSources[absolute] {
 			return fmt.Errorf("duplicate source item")
 		}
-		seen[absolute] = true
 		parentInfo, err := t.service.resolver.disk.Stat(filepath.Dir(absolute))
 		if err != nil {
-			return err
+			if skip, err := t.skipMissingSource(source, err); skip {
+				continue
+			} else {
+				return err
+			}
 		}
-		t.undoParents[CleanVirtual(source)] = stampUndo(parentInfo)
+		t.undoParents[source] = stampUndo(parentInfo)
 		target := filepath.Join(destination, filepath.Base(absolute))
 		if isSameOrDescendant(absolute, target) {
 			return fmt.Errorf("destination cannot be the source or beneath it")
 		}
 		sourceInfo, err := t.service.resolver.disk.Lstat(absolute)
 		if err != nil {
-			return err
+			if skip, err := t.skipMissingSource(source, err); skip {
+				continue
+			} else {
+				return err
+			}
 		}
 		if targetInfo, e := t.service.resolver.disk.Lstat(target); e == nil && os.SameFile(sourceInfo, targetInfo) {
 			return fmt.Errorf("source and destination are the same item")
 		}
-		item := transferItem{top: true, source: CleanVirtual(source), target: path.Join(t.destination, path.Base(CleanVirtual(source))), items: 1}
+		item := transferItem{top: true, source: source, target: VirtualJoin(t.destination, path.Base(source)), items: 1}
 		if !renameOnly {
-			item.bytes, item.items, err = measureTree(ctx, absolute)
+			item.bytes, item.items, err = t.measureSource(ctx, source, absolute)
 			if err != nil {
 				return err
 			}
+			if t.skippedMissing[source] {
+				continue
+			}
 			item.measured = true
+		} else {
+			t.needsMeasurement = true
 		}
+		t.preparedSources[absolute] = true
 		t.totalBytes += item.bytes
 		t.totalItems += item.items
 		t.queue = append(t.queue, item)
 	}
-	t.needsMeasurement = renameOnly
+	t.preparedSources = nil
 	t.initialized = true
 	return nil
 }
@@ -214,11 +303,23 @@ func (t *Transfer) measureRemaining(ctx context.Context) error {
 	t.totalBytes, t.totalItems = t.bytes, t.items
 	for i := range t.queue {
 		item := &t.queue[i]
+		if t.skippedMissing[item.source] {
+			continue
+		}
+		if item.measured {
+			t.totalBytes += item.bytes
+			t.totalItems += item.items
+			continue
+		}
 		_, absolute, err := t.service.resolver.ResolveEntry(item.source)
 		if err != nil {
-			return err
+			if skip, err := t.skipMissingSource(item.source, err); skip {
+				continue
+			} else {
+				return err
+			}
 		}
-		bytes, items, err := measureTree(ctx, absolute)
+		bytes, items, err := t.measureSource(ctx, item.source, absolute)
 		if err != nil {
 			return err
 		}
@@ -242,6 +343,12 @@ func (t *Transfer) RunRenameOnly(ctx context.Context, report func(TransferProgre
 }
 
 func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renameOnly bool) error {
+	if t.pending != nil && t.pending.Category == missingSource && t.decision != nil {
+		if t.decision.ApplyRemaining {
+			t.defaults[missingSource] = "skip"
+		}
+		t.recordSkippedMissing(t.pending.Source.Path)
+	}
 	defer t.service.InvalidateFolderSizes(append(append([]string(nil), t.sources...), t.destination)...)
 	capturedThumbnails := t.service.captureThumbnailTransfer(ctx, t.kind, t.sources, t.destination)
 	defer t.service.finishThumbnailTransfer(capturedThumbnails)
@@ -277,6 +384,17 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 			}
 		}
 		item := t.queue[0]
+		if !item.finish && t.skippedMissing[item.source] {
+			t.queue = t.queue[1:]
+			continue
+		}
+		if item.missing {
+			if skip, err := t.skipMissingSource(item.source, fs.ErrNotExist); skip {
+				continue
+			} else {
+				return err
+			}
+		}
 		if item.finish {
 			if item.restore {
 				_, target, e := t.service.resolver.ResolveEntry(item.target)
@@ -302,7 +420,11 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 		}
 		sourceRoot, source, err := t.service.resolver.ResolveEntry(item.source)
 		if err != nil {
-			return err
+			if skip, err := t.skipMissingSource(item.source, err); skip {
+				continue
+			} else {
+				return err
+			}
 		}
 		targetRoot, target, err := t.service.resolver.ResolveForCreate(item.target)
 		if err != nil {
@@ -310,7 +432,11 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 		}
 		sourceInfo, err := t.service.resolver.disk.Lstat(source)
 		if err != nil {
-			return err
+			if skip, err := t.skipMissingSource(item.source, err); skip {
+				continue
+			} else {
+				return err
+			}
 		}
 		if t.undoExpected != nil {
 			if expected, ok := t.undoExpected[item.source]; ok && !sameUndoIdentity(stampUndo(sourceInfo), expected) {
@@ -378,7 +504,7 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 			}
 			t.pending = nil
 			if choice == "skip" {
-				t.skipped++
+				t.skippedSources = append(t.skippedSources, item.source)
 				t.queue = t.queue[1:]
 				emit(transferPhaseCopying, fmt.Sprintf("Skipped %s", path.Base(item.source)))
 				continue
@@ -421,19 +547,26 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 		if sourceInfo.IsDir() {
 			if t.kind == "move" {
 				if err := sourceRoot.validateMoveSource(ctx, source); err != nil {
-					return err
+					if skip, err := t.checkMissingTransferSource(item.source, source, err); skip {
+						continue
+					} else {
+						return err
+					}
 				}
 			}
 			// An absent destination can receive the whole directory without
 			// requiring write access to its descendants. Existing folders still
 			// follow the explicit merge path and review child conflicts.
-			if t.kind == "move" && choice != "merge" && canRenameTransferTree(sourceRoot, targetRoot) {
+			if t.kind == "move" && choice != "merge" && canRenameTransferTree(sourceRoot, targetRoot) && !t.hasSkippedDescendant(item.source) {
 				bytes, items := item.bytes, item.items
 				if !renameOnly && !item.measured {
 					var err error
-					bytes, items, err = measureTree(ctx, source)
+					bytes, items, err = t.measureSource(ctx, item.source, source)
 					if err != nil {
 						return err
+					}
+					if t.skippedMissing[item.source] || t.hasSkippedDescendant(item.source) {
+						continue
 					}
 				}
 				t.service.videoQueue.cancelPath(ctx, item.source)
@@ -458,11 +591,23 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 					continue
 				}
 				if !errors.Is(err, unix.EXDEV) && !errors.Is(err, errRenameNoReplaceUnsupported) {
-					return err
+					if skip, err := t.checkMissingTransferSource(item.source, source, err); skip {
+						continue
+					} else {
+						return err
+					}
 				}
 			}
 			if renameOnly {
 				return ErrMoveNeedsQueue
+			}
+			children, err := t.service.List(ctx, item.source)
+			if err != nil {
+				if skip, err := t.skipMissingSource(item.source, err); skip {
+					continue
+				} else {
+					return err
+				}
 			}
 			if choice != "merge" {
 				err := t.service.resolver.disk.Mkdir(target, sourceInfo.Mode().Perm()|0700)
@@ -477,10 +622,6 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 					}
 					return err
 				}
-			}
-			children, err := t.service.List(ctx, item.source)
-			if err != nil {
-				return err
 			}
 			jobs := make([]transferItem, 0, len(children)+1)
 			for _, child := range children {
@@ -514,7 +655,11 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 				emit(transferPhaseCopying, "Moved "+path.Base(item.source))
 				continue
 			} else if !errors.Is(err, unix.EXDEV) && !errors.Is(err, ErrConflict) && !errors.Is(err, errRenameNoReplaceUnsupported) {
-				return err
+				if skip, err := t.checkMissingTransferSource(item.source, source, err); skip {
+					continue
+				} else {
+					return err
+				}
 			}
 		}
 		if renameOnly {
@@ -526,14 +671,51 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 			continue
 		}
 		if err != nil {
+			if errors.Is(err, errUnpublishedSourceMissing) {
+				if skip, err := t.skipMissingSource(item.source, err); skip {
+					continue
+				} else {
+					return err
+				}
+			}
 			return err
 		}
 		t.recordUndoPublication(item, t.published, nil)
 		t.items++
 		t.queue = t.queue[1:]
 	}
-	emit(transferPhaseCompleted, fmt.Sprintf("Complete · %d items processed · %d conflicts skipped", t.items, t.skipped))
+	if len(t.skippedSources) > 0 {
+		t.totalBytes, t.totalItems = t.bytes, t.items
+	}
+	emit(transferPhaseCompleted, fmt.Sprintf("%d processed · %d skipped", t.items, len(t.skippedSources)))
 	return nil
+}
+
+func (t *Transfer) hasSkippedDescendant(source string) bool {
+	for skipped := range t.skippedMissing {
+		if strings.HasPrefix(skipped, source+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Transfer) checkMissingTransferSource(virtual, absolute string, err error) (bool, error) {
+	if t.skippedMissing != nil && errors.Is(err, fs.ErrNotExist) {
+		if _, sourceErr := t.service.resolver.disk.Lstat(absolute); errors.Is(sourceErr, fs.ErrNotExist) {
+			return t.skipMissingSource(virtual, sourceErr)
+		}
+	}
+	return false, err
+}
+
+var errUnpublishedSourceMissing = errors.New("source disappeared before publication")
+
+func unpublishedSourceError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.Join(errUnpublishedSourceMissing, err)
+	}
+	return err
 }
 
 func (t *Transfer) copyItem(ctx context.Context, source, target, targetVirtual string, sourceInfo, expected os.FileInfo, replace bool, emit func(string, string)) error {
@@ -559,7 +741,7 @@ func (t *Transfer) copyItem(ctx context.Context, source, target, targetVirtual s
 	if sourceInfo.Mode().IsRegular() {
 		file, e := disk.OpenFile(source, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 		if e != nil {
-			return e
+			return unpublishedSourceError(e)
 		}
 		defer file.Close()
 		opened, e := file.Stat()
@@ -573,7 +755,7 @@ func (t *Transfer) copyItem(ctx context.Context, source, target, targetVirtual s
 	} else {
 		link, e := disk.Readlink(source)
 		if e != nil {
-			return e
+			return unpublishedSourceError(e)
 		}
 		err = disk.Symlink(link, staged)
 	}
@@ -583,7 +765,8 @@ func (t *Transfer) copyItem(ctx context.Context, source, target, targetVirtual s
 	}
 	current, err := disk.Lstat(source)
 	if err != nil {
-		return err
+		t.bytes = startBytes
+		return unpublishedSourceError(err)
 	}
 	if fingerprint(current) != fingerprint(sourceInfo) {
 		return fmt.Errorf("source changed during transfer; review it again")

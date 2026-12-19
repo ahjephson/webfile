@@ -94,6 +94,7 @@ export interface Preferences {
   editor_toolbar?: 'compact' | 'rich'
   editor_markdown_preview?: boolean
   copy_chunk_mib?: 1 | 4 | 16 | 64
+  skip_missing_sources?: boolean
   extract_existing_files?: 'skip' | 'overwrite'
   extract_delete_archive?: boolean
 }
@@ -121,6 +122,7 @@ export interface FileOperation {
   id: string
   kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'upload' | string
   sources?: string[]
+  skipped_sources?: string[]
   destination?: string
   state: OperationState
   phase?: string
@@ -149,7 +151,7 @@ export interface TransferConflict {
   revision: string
   source: FileEntry
   destination: FileEntry
-  category: 'files' | 'folders' | 'type_mismatch'
+  category: 'files' | 'folders' | 'type_mismatch' | 'missing_source'
   choices: ConflictChoice[]
   changed: boolean
 }
