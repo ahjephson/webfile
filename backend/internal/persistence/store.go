@@ -36,6 +36,7 @@ type Preferences struct {
 	EditorMarkdownPreview bool                        `json:"editor_markdown_preview,omitempty"`
 	CopyChunkMiB          int                         `json:"copy_chunk_mib,omitempty"`
 	SkipMissingSources    bool                        `json:"skip_missing_sources,omitempty"`
+	CompressDefaultFormat string                      `json:"compress_default_format,omitempty"`
 	ExtractExistingFiles  string                      `json:"extract_existing_files,omitempty"`
 	ExtractDeleteArchive  *bool                       `json:"extract_delete_archive,omitempty"`
 }

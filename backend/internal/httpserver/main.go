@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"webfile/internal/archive"
 	"webfile/internal/identity"
 	"webfile/internal/launcher"
 	"webfile/internal/persistence"
@@ -427,6 +428,9 @@ func (s *MainServer) getPreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefs := s.opts.State.Preferences(id.Username)
+	if prefs.CompressDefaultFormat == "" {
+		prefs.CompressDefaultFormat = archive.DefaultCompressionFormat
+	}
 	if prefs.Thumbnails == nil {
 		defaults := s.opts.ThumbnailDefaults
 		prefs.Thumbnails = &defaults
@@ -475,6 +479,13 @@ func (s *MainServer) putPreferences(w http.ResponseWriter, r *http.Request) {
 	}
 	if prefs.CopyChunkMiB != 0 && prefs.CopyChunkMiB != 1 && prefs.CopyChunkMiB != 4 && prefs.CopyChunkMiB != 16 && prefs.CopyChunkMiB != 64 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "copy_chunk_mib must be 1, 4, 16 or 64"})
+		return
+	}
+	if prefs.CompressDefaultFormat == "" {
+		prefs.CompressDefaultFormat = archive.DefaultCompressionFormat
+	}
+	if !archive.IsCompressionFormat(prefs.CompressDefaultFormat) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "compress_default_format must be zip, 7z, tar or tar.gz"})
 		return
 	}
 	if prefs.ExtractExistingFiles != "" && prefs.ExtractExistingFiles != "skip" && prefs.ExtractExistingFiles != "overwrite" {

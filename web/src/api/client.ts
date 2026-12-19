@@ -4,6 +4,7 @@ import type {
   FileDetails,
   FileEntry,
   FileOperation,
+  OperationOptions,
   Preferences,
   UploadSession,
   VideoThumbnailJob,
@@ -419,11 +420,11 @@ export const api = {
     }
   },
 
-  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive', sources: string[], destination?: string, transferOptions?: Pick<Preferences, 'copy_chunk_mib' | 'skip_missing_sources'>) {
+  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress', sources: string[], destination?: string, options?: OperationOptions) {
     return request<FileOperation>('/api/fs/operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, sources, destination, ...transferOptions }),
+      body: JSON.stringify({ kind, sources, destination, ...options }),
     })
   },
 

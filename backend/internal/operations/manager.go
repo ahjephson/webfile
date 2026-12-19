@@ -136,6 +136,34 @@ func (r Reporter) ID() string {
 	return r.id
 }
 
+// BeginPublishing closes the cancellation window before saving completed output.
+func (r Reporter) BeginPublishing() error {
+	for {
+		if err := taskcontrol.Wait(r.ctx); err != nil {
+			return err
+		}
+		m := r.manager
+		m.mu.Lock()
+		rec := m.records[r.id]
+		if m.closed || rec == nil || rec.op.State != StateRunning || !rec.op.Cancellable {
+			m.mu.Unlock()
+			return context.Canceled
+		}
+		if rec.op.Paused {
+			m.mu.Unlock()
+			continue
+		}
+		rec.op.Cancellable = false
+		rec.op.Phase = "publishing"
+		rec.op.Message = "Saving archive"
+		rec.op.advanceUpdatedAt(time.Now())
+		m.persistLocked(rec, true)
+		m.broadcastLocked(rec.op)
+		m.mu.Unlock()
+		return nil
+	}
+}
+
 func (r Reporter) SetState(state State, phase, message string) {
 	if r.ctx != nil && taskcontrol.Wait(r.ctx) != nil {
 		return

@@ -11,7 +11,7 @@ import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useToast } from 'primevue/usetoast'
 import { api, type PreparedUpload } from '@/api/client'
 import { appPath } from '@/base'
-import type { ConflictDecision, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
+import type { CompressionOptions, ConflictDecision, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
 import { defaultPreferences, normalizePreferences, type UserPreferences } from '@/preferences'
 import { isEntryVisible } from '@/utils/entryVisibility'
@@ -23,6 +23,7 @@ import SettingsDialog from '@/components/SettingsDialog.vue'
 import Dialog from '@/components/AppDialog.vue'
 import SearchDialog from '@/components/SearchDialog.vue'
 import ConflictDialog from '@/components/ConflictDialog.vue'
+import CompressionDialog from '@/components/CompressionDialog.vue'
 import { useRealtime } from '@/composables/useRealtime'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useExplorerSelection } from '@/composables/useExplorerSelection'
@@ -455,6 +456,8 @@ const selectedEntries = computed(() => [...selectedPaths.value]
   .map(index => viewEntries.value[index]))
 const selectedOne = computed(() => selectedEntries.value.length === 1 ? selectedEntries.value[0] : null)
 const downloadSelection = shallowRef<FileEntry[]>([])
+const compression = shallowRef<{ sources: string[]; directory: string; name: string } | null>(null)
+const compressionBusy = ref(false)
 const canMutate = computed(() => currentPath.value !== '/' && !viewingSearch.value)
 const canPaste = computed(() => canMutate.value && Boolean(fileClipboard.value?.paths.length))
 const cutPaths = computed(() => fileClipboard.value?.mode === 'move' ? fileClipboard.value.paths : [])
@@ -516,6 +519,7 @@ const contextItems = computed(() => {
       { label: `Cut${items.length > 1 ? ` ${items.length} items` : ''}`, icon: 'pi pi-file-export', command: () => setFileClipboard('move', items) },
       { label: `Copy${items.length > 1 ? ` ${items.length} items` : ''} to…`, icon: 'pi pi-copy', command: () => openTransfer('copy', items) },
       { label: `Move${items.length > 1 ? ` ${items.length} items` : ''} to…`, icon: 'pi pi-arrow-right', command: () => openTransfer('move', items) },
+      { label: 'Compress…', icon: 'pi pi-box', disabled: items.some(item => !canOpenEntry(item)), command: () => openCompression(items) },
     )
     if (workspace.split.value) result.push(
       { label: 'Copy to other pane', icon: 'pi pi-copy', disabled: !otherPath.value || otherPath.value === '/', command: () => { void transferToOtherPane('copy', items) } },
@@ -1363,11 +1367,12 @@ function deleteEntries(items: FileEntry[] = selectedEntries.value) {
   })
 }
 
-async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive', sources: string[], destination?: string) {
+async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress', sources: string[], destination?: string, options?: CompressionOptions) {
   try {
     const { copy_chunk_mib, skip_missing_sources } = userPreferences.value
-    const transferOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources } : undefined
-    await startFileOperation(kind, sources, destination, transferOptions)
+    const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
+      : options ? { compression: options } : undefined
+    await startFileOperation(kind, sources, destination, operationOptions)
     signalTaskAdded()
     return true
   } catch (err) {
@@ -1474,6 +1479,23 @@ async function download(item: FileEntry) {
 
 function downloadAllSelected() {
   for (const file of downloadSelection.value) void download(file)
+}
+
+function openCompression(items: FileEntry[]) {
+  const name = items.length === 1 && !isArchiveName(items[0].name) ? items[0].name : 'Archive'
+  compression.value = { name, directory: currentPath.value, sources: items.map(item => item.path) }
+}
+
+async function compressSelection(filename: string, options: CompressionOptions) {
+  const selection = compression.value
+  if (!selection || compressionBusy.value) return
+  const destination = joinPath(selection.directory, filename)
+  compressionBusy.value = true
+  try {
+    if (await beginOperation('compress', selection.sources, destination, options)) compression.value = null
+  } finally {
+    compressionBusy.value = false
+  }
 }
 
 function downloadOperation(operation: FileOperation) {
@@ -1833,7 +1855,7 @@ function handleDetailsShortcut(event: KeyboardEvent): boolean {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.key !== 'Enter') return false
   const target = event.target
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target instanceof HTMLElement && target.isContentEditable) return false
-  if (editorVisible.value || previewVisible.value || newDocumentVisible.value || nameDialogVisible.value || extractVisible.value || extractPasswordVisible.value || destinationVisible.value) return false
+  if (editorVisible.value || previewVisible.value || newDocumentVisible.value || nameDialogVisible.value || compression.value || extractVisible.value || extractPasswordVisible.value || destinationVisible.value) return false
   event.preventDefault()
   toggleDetailsPanel()
   return true
@@ -2248,6 +2270,15 @@ function operationLabel(value: string) {
     </Dialog>
 
     <NewDocumentDialog v-model:visible="newDocumentVisible" @create="createDocument" />
+    <CompressionDialog
+      :visible="compression !== null"
+      :busy="compressionBusy"
+      :default-format="userPreferences.compress_default_format"
+      :initial-name="compression?.name"
+      :directory="compression?.directory"
+      @update:visible="!$event && (compression = null)"
+      @submit="compressSelection"
+    />
     <NameDialog
       v-model:visible="nameDialogVisible"
       :busy="nameBusy"

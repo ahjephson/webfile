@@ -206,7 +206,7 @@ func journalFileName(name string) bool {
 }
 func changesUserFiles(kind string) bool {
 	switch kind {
-	case "copy", "move", "delete", "extract", "upload", "undo_copy", "undo_move":
+	case "copy", "move", "delete", "extract", "compress", "upload", "undo_copy", "undo_move":
 		return true
 	}
 	return false

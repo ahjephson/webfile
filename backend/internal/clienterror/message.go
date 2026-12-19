@@ -29,6 +29,13 @@ const (
 	Cleanup      Message = "Cleanup could not be completed. Some files may remain; contact your administrator."
 	Unavailable  Message = "Tasks are currently unavailable. Please try again."
 	UndoChanged  Message = "Undo stopped because files or folders changed. Review the remaining items."
+
+	ArchiveWithinSource      Message = "Choose an archive destination outside the folders being compressed."
+	ArchiveDuplicateNames    Message = "Selected items share a name. Rename one or compress them separately."
+	ArchiveInvalidName       Message = "A source item has a name that cannot be stored safely in an archive."
+	ArchiveUnsupportedSource Message = "The selection contains a symbolic link or special file. Archive creation supports regular files and folders."
+	ArchiveSourceChanged     Message = "A source file changed during compression. Review it and try again."
+	ArchiveToolUnavailable   Message = "7-Zip is unavailable. Ask your administrator to check the archive tool configuration."
 )
 
 type diagnostic struct {
@@ -82,7 +89,8 @@ func Stored(text string) string {
 	switch Message(text) {
 	case "", Unknown, NotFound, Permission, Exists, NoSpace, Quota, ReadOnly,
 		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete,
-		Recovery, Cleanup, Unavailable, UndoChanged:
+		Recovery, Cleanup, Unavailable, UndoChanged, ArchiveWithinSource, ArchiveDuplicateNames,
+		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable:
 		return text
 	default:
 		return string(Unknown)

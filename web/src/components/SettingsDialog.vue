@@ -7,6 +7,7 @@ import Select from 'primevue/select'
 import ToggleSwitch from 'primevue/toggleswitch'
 import { api, type HealthStatus } from '@/api/client'
 import type { UserPreferences } from '@/preferences'
+import { archiveFormatOptions } from '@/utils/archives'
 
 const props = defineProps<{
   visible: boolean
@@ -194,9 +195,12 @@ function save() {
       </section>
 
       <section aria-labelledby="archive-settings-heading">
-        <h2 id="archive-settings-heading" class="mb-1 text-sm font-semibold text-zinc-100">Archives</h2>
-        <p class="mb-3 text-xs text-zinc-500">Defaults used when extracting archives.</p>
+        <h2 id="archive-settings-heading" class="mb-3 text-sm font-semibold text-zinc-100">Archives</h2>
         <div class="webfile-section-list rounded-lg border border-zinc-800">
+          <label class="settings-row">
+            <span><strong>Default archive format</strong><small>Preselected when creating an archive.</small></span>
+            <Select v-model="draft.compress_default_format" :options="archiveFormatOptions" option-label="label" option-value="value" aria-label="Default archive format" />
+          </label>
           <label class="settings-row">
             <span><strong>Existing files when extracting</strong><small>Skip existing files by default, or replace regular files with extracted versions.</small></span>
             <Select v-model="draft.extract_existing_files" :options="extractExistingOptions" option-label="label" option-value="value" aria-label="Existing files when extracting" />

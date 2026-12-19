@@ -95,9 +95,30 @@ export interface Preferences {
   editor_markdown_preview?: boolean
   copy_chunk_mib?: 1 | 4 | 16 | 64
   skip_missing_sources?: boolean
+  compress_default_format?: ArchiveFormat
   extract_existing_files?: 'skip' | 'overwrite'
   extract_delete_archive?: boolean
 }
+
+export type ArchiveFormat = 'zip' | '7z' | 'tar' | 'tar.gz'
+
+export interface CompressionOptions {
+  seven_zip?: SevenZipOptions
+  format: ArchiveFormat
+  level?: number
+  password?: string
+  encrypt_names?: boolean
+}
+
+export interface SevenZipOptions {
+  method?: 'LZMA2' | 'LZMA'
+  dictionary_mib?: number
+  word_size?: number
+  solid_block_mib?: number
+  threads?: number
+}
+
+export type OperationOptions = Pick<Preferences, 'copy_chunk_mib' | 'skip_missing_sources'> & { compression?: CompressionOptions }
 
 export interface UploadSession {
   id: string

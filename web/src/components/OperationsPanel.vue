@@ -203,6 +203,7 @@ function formatProgress(operation: FileOperation): string {
   }
   if (operation.progress_unit === 'items') {
     const progress = operation.progress_total > 0 ? `${operation.progress_done} / ${operation.progress_total} items` : `${operation.progress_done} items`
+    if (operation.kind === 'compress' && operation.state === 'running' && operation.bytes_done > 0) return `${progress} · ${formatBytes(operation.bytes_done)} read`
     const rate = operation.items_per_second
     if (operation.state === 'running' && !operation.paused && rate != null && Number.isFinite(rate) && rate >= 0) {
       const speed = rate > 0 && rate < 0.01 ? '<0.01' : rate.toLocaleString(undefined, { maximumFractionDigits: rate < 1 ? 2 : 1 })
@@ -333,7 +334,7 @@ function formatDate(value?: string) {
               <div v-else-if="percent(operation) !== null && (operation.state === 'running' || operation.kind === 'delete')" class="h-2 overflow-hidden rounded bg-zinc-800" role="progressbar" :aria-label="`${label(operation)} progress`" :aria-valuenow="percent(operation) ?? undefined" :aria-valuetext="formatProgress(operation)" aria-valuemin="0" aria-valuemax="100">
                 <div class="h-full bg-sky-600 transition-[width]" :style="{ width: `${percent(operation)}%` }" />
               </div>
-              <div v-else-if="!operation.paused && operation.kind === 'delete' && percent(operation) === null" class="h-2 overflow-hidden rounded bg-zinc-800" role="progressbar" :aria-label="`${label(operation)} progress`" :aria-valuetext="formatProgress(operation)">
+              <div v-else-if="!operation.paused && ['delete', 'compress'].includes(operation.kind) && percent(operation) === null" class="h-2 overflow-hidden rounded bg-zinc-800" role="progressbar" :aria-label="`${label(operation)} progress`" :aria-valuetext="formatProgress(operation)">
                 <div class="webfile-indeterminate h-full w-1/3 rounded bg-sky-600" />
               </div>
               <div v-else class="flex items-center gap-2 text-xs text-zinc-500" role="status" :aria-label="`${label(operation)} ${phaseLabel(operation)}`">
@@ -342,7 +343,7 @@ function formatDate(value?: string) {
               </div>
               <div v-if="operation.state !== 'queued'" class="mt-2 flex items-center justify-between gap-3 text-xs text-zinc-500">
                 <Button v-if="operation.kind === 'extract' && operation.state === 'awaiting_input' && operation.phase === 'awaiting_password'" label="Enter password" icon="pi pi-key" size="small" severity="secondary" outlined @click="emit('password', operation)" />
-                <span v-else-if="operation.progress_total > 0 || (operation.kind === 'delete' && operation.progress_unit === 'items')">{{ formatProgress(operation) }}</span>
+                <span v-else-if="operation.progress_total > 0 || (['delete', 'compress'].includes(operation.kind) && operation.progress_unit === 'items')">{{ formatProgress(operation) }}</span>
                 <span v-else />
                 <Button v-if="operation.cancellable && ['preparing', 'running', 'awaiting_input'].includes(operation.state)" :label="operation.paused ? 'Resume' : 'Pause'" :icon="operation.paused ? 'pi pi-play' : 'pi pi-pause'" :aria-label="`${operation.paused ? 'Resume' : 'Pause'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
                 <Button v-if="operation.cancellable" label="Cancel" size="small" severity="secondary" text @click="emit('cancel', operation)" />

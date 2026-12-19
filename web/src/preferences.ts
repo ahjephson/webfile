@@ -1,5 +1,6 @@
 import type { Preferences, ThumbnailSettings } from '@/types/files'
 import type { ComputedRef, InjectionKey } from 'vue'
+import { archiveFormatOptions, defaultArchiveFormat } from '@/utils/archives'
 
 export const thumbnailSettingsKey: InjectionKey<ComputedRef<ThumbnailSettings>> = Symbol('thumbnailSettings')
 export const defaultThumbnailSettings: ThumbnailSettings = {
@@ -28,6 +29,7 @@ export const defaultPreferences: UserPreferences = {
   editor_markdown_preview: false,
   copy_chunk_mib: 4,
   skip_missing_sources: false,
+  compress_default_format: defaultArchiveFormat,
   extract_existing_files: 'skip',
   extract_delete_archive: true,
 }
@@ -59,6 +61,7 @@ export function normalizePreferences(value: Preferences = {}): UserPreferences {
     editor_markdown_preview: value.editor_markdown_preview === true,
     copy_chunk_mib: value.copy_chunk_mib === 1 || value.copy_chunk_mib === 16 || value.copy_chunk_mib === 64 ? value.copy_chunk_mib : 4,
     skip_missing_sources: value.skip_missing_sources === true,
+    compress_default_format: archiveFormatOptions.find(option => option.value === value.compress_default_format)?.value ?? defaultArchiveFormat,
     extract_existing_files: value.extract_existing_files === 'overwrite' ? 'overwrite' : 'skip',
     extract_delete_archive: value.extract_delete_archive !== false,
   }

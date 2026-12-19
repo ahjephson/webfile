@@ -809,6 +809,10 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
   await page.getByRole('option', { name: '16 MiB', exact: true }).click()
   await expect(dialog.getByRole('switch', { name: 'Skip missing items' })).not.toBeChecked()
   await dialog.getByRole('switch', { name: 'Skip missing items' }).click()
+  const defaultArchiveFormat = dialog.getByRole('combobox', { name: 'Default archive format' })
+  await expect(defaultArchiveFormat).toHaveText('7z')
+  await defaultArchiveFormat.click()
+  await page.getByRole('option', { name: 'TAR.GZ', exact: true }).click()
   await dialog.getByRole('combobox', { name: 'Existing files when extracting' }).click()
   await page.getByRole('option', { name: 'Overwrite existing files', exact: true }).click()
   await dialog.getByRole('button', { name: 'Save settings' }).click()
@@ -821,6 +825,7 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
     grid_size: 'large',
     show_hidden: true,
     hide_inaccessible: true,
+    compress_default_format: 'tar.gz',
     extract_existing_files: 'overwrite',
     extract_delete_archive: false,
     editor_word_wrap: true,
@@ -838,10 +843,17 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
   await expect(editor).toHaveAttribute('data-markdown-preview', 'true')
   await expect(page.getByRole('navigation', { name: 'Rich editor toolbar' })).toBeVisible()
   await expect(editor.getByText('18px · Wrap · Minimap', { exact: false })).toBeVisible()
+  await page.getByRole('button', { name: 'Close editor', exact: true }).click()
+  await expect(editor).toBeHidden()
   await page.reload()
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
   await expect(page.getByRole('dialog', { name: 'Settings' }).getByRole('switch', { name: 'Delete archive after extraction' })).not.toBeChecked()
   await expect(page.getByRole('dialog', { name: 'Settings' }).getByRole('switch', { name: 'Skip missing items' })).toBeChecked()
+  await expect(defaultArchiveFormat).toHaveText('TAR.GZ')
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await dispatchContextMenu(page.locator('[data-file-entry]').filter({ hasText: 'notes.md' }))
+  await page.getByRole('menuitem', { name: 'Compress…', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: 'Archive format', exact: true })).toHaveText('TAR.GZ')
 })
 
 test('delete is permanent and no recycle bin is exposed', async ({ page }) => {
@@ -2957,6 +2969,99 @@ for (const menu of ['Actions', 'context menu'] as const) {
     expect(await Promise.all(downloads.map(download => download.failure()))).toEqual([null, null])
   })
 }
+
+test('Compress saves a named ZIP of selected files and folders beside its sources', async ({ page }) => {
+  const fixture = await featureFixture(page, 'compress')
+  await fixture.mkdir(`${fixture.path}/Photos`)
+  await fixture.write(`${fixture.path}/Photos/caption.txt`, 'nested file')
+  await fixture.write(`${fixture.path}/Notes.txt`, 'top-level file')
+
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await showSelectionControls(page)
+  await expect(selectionButtons(page)).toHaveCount(2)
+  for (const button of await selectionButtons(page).all()) await button.click()
+  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Compress…', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Create archive', exact: true })
+  const format = dialog.getByRole('combobox', { name: 'Archive format' })
+  await format.click()
+  await page.getByRole('option', { name: 'TAR', exact: true }).click()
+  await expect(dialog.getByRole('combobox', { name: 'Compression level' })).toHaveCount(0)
+  await expect(dialog.getByText('Advanced options', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByText('Password', { exact: false })).toHaveCount(0)
+  await format.click()
+  await page.getByRole('option', { name: 'ZIP', exact: true }).click()
+  await dialog.getByRole('textbox', { name: 'Archive name' }).fill('My selection')
+  await dialog.getByRole('button', { name: 'Create archive', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  const archive = page.locator('[data-file-entry]').filter({ hasText: 'My selection.zip' })
+  await expect(archive).toBeVisible()
+  expect(await fixture.read(`${fixture.path}/Notes.txt`)).toBe('top-level file')
+  expect(await fixture.read(`${fixture.path}/Photos/caption.txt`)).toBe('nested file')
+  await archive.dblclick()
+  const members = page.getByLabel('Archive contents', { exact: true })
+  await expect(members.getByText('Notes.txt', { exact: true })).toBeVisible()
+  await members.getByRole('button', { name: 'Photos', exact: true }).click()
+  await expect(members.getByText('caption.txt', { exact: true })).toBeVisible()
+})
+
+test('7z compression can password protect the archive and hide filenames', async ({ page }) => {
+  const fixture = await featureFixture(page, 'protected-compress')
+  await fixture.write(`${fixture.path}/Notes.txt`, 'contents')
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await dispatchContextMenu(page.locator('[data-file-entry]').filter({ hasText: 'Notes.txt' }))
+  await page.getByRole('menuitem', { name: 'Compress…', exact: true }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Create archive', exact: true })
+  await dialog.getByRole('combobox', { name: 'Archive format' }).click()
+  await page.getByRole('option', { name: '7z', exact: true }).click()
+  await dialog.getByRole('combobox', { name: 'Compression level' }).click()
+  await page.getByRole('option', { name: 'Fast', exact: true }).click()
+  const advanced = dialog.getByText('Advanced options', { exact: true })
+  const method = dialog.getByRole('combobox', { name: 'Compression method', exact: true })
+  await expect(method).toBeHidden()
+  await advanced.click()
+  await expect(method).toHaveText('Default')
+  for (const [label, option] of [
+    ['Compression method', 'LZMA'], ['Dictionary size', '4 MiB'], ['Word size', '64'],
+    ['Solid block size', 'Non-solid'], ['CPU threads', '2'],
+  ]) {
+    await dialog.getByRole('combobox', { name: label, exact: true }).click()
+    await page.getByRole('option', { name: option, exact: true }).click()
+  }
+  await advanced.click()
+  await expect(method).toBeHidden()
+  const password = 'disposable archive password'
+  const create = dialog.getByRole('button', { name: 'Create archive', exact: true })
+  const confirmPassword = dialog.getByLabel('Confirm password', { exact: true })
+  await dialog.getByLabel('Password (optional)').fill(password)
+  await expect(create).toBeDisabled()
+  await confirmPassword.fill('different password')
+  await expect(dialog.getByRole('alert')).toHaveText('Passwords do not match.')
+  await expect(create).toBeDisabled()
+  await confirmPassword.fill(password)
+  await expect(create).toBeEnabled()
+  await dialog.getByLabel('Encrypt filenames', { exact: true }).check()
+  await dialog.getByRole('textbox', { name: 'Archive name' }).fill('Protected')
+  const [request] = await Promise.all([
+    page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/fs/operations'),
+    create.click(),
+  ])
+  expect(request.postDataJSON().compression.seven_zip).toEqual({
+    method: 'LZMA', dictionary_mib: 4, word_size: 64, solid_block_mib: 0, threads: 2,
+  })
+
+  await page.locator('[data-file-entry]').filter({ hasText: 'Protected.7z' }).dblclick()
+  const prompt = page.getByRole('dialog', { name: 'Password required — Protected.7z' })
+  const archiveContents = page.getByLabel('Archive contents', { exact: true })
+  await expect(prompt).toBeVisible()
+  await expect(archiveContents.getByText('Notes.txt', { exact: true })).toHaveCount(0)
+  await prompt.locator('input[type=password]').fill(password)
+  await prompt.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(archiveContents.getByText('Notes.txt', { exact: true })).toBeVisible()
+  expect(await (await page.request.get('/api/fs/operations')).text()).not.toContain(password)
+})
 
 test('folder download starts an archive task without opening the task drawer', async ({ page }) => {
   let operationRequest: Record<string, unknown> | undefined

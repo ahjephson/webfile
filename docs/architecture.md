@@ -30,7 +30,7 @@ Application state is separate from user files. Hashed sessions and preferences p
 
 Thumbnail generation runs through per-user workers. A size-bounded, broker-owned cache stores generated images and video sprites; cache hits still require source access checks under the user's identity. Its directory-reference index is populated by thumbnail requests and supports cleanup and reuse. It does not catalogue source roots or replace filesystem authorization.
 
-7-Zip handles archive inspection, creation and extraction. FFmpeg and ffprobe provide video thumbnails. These tools run under the user's identity; archive operations use validated arguments and staging paths without invoking a shell.
+7-Zip handles archive inspection, extraction, temporary ZIPs for folder downloads, and creation of 7z and encrypted ZIP archives. The worker streams unencrypted ZIP, TAR, and TAR.GZ files through Go's archive writers. Archive creation passes passwords to 7-Zip through standard input and publishes completed files from private staging. FFmpeg and ffprobe provide video thumbnails. External tools run under the user's identity with validated arguments and staging paths.
 
 ## Repository layout
 

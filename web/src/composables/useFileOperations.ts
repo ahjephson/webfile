@@ -1,6 +1,6 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
 import { api } from '@/api/client'
-import type { FileOperation, Preferences } from '@/types/files'
+import type { FileOperation, OperationOptions } from '@/types/files'
 
 const activeStates = ['queued', 'preparing', 'awaiting_input', 'running', 'cancelling', 'cleaning_up']
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
@@ -125,8 +125,8 @@ function createFileOperations(onTerminal: TerminalHandler) {
     onTerminal(operation, previous)
   }
 
-  async function start(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive', sources: string[], destination?: string, transferOptions?: Pick<Preferences, 'copy_chunk_mib' | 'skip_missing_sources'>) {
-    const operation = await api.startOperation(kind, sources, destination, transferOptions)
+  async function start(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress', sources: string[], destination?: string, options?: OperationOptions) {
+    const operation = await api.startOperation(kind, sources, destination, options)
     update(operation)
     return operation
   }

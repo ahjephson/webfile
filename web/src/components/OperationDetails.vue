@@ -9,7 +9,7 @@ const props = defineProps<{
 
 const sources = computed(() => {
   const { kind, sources } = props.operation
-  if ((kind === 'copy' || kind === 'move') && sources && sources.length > 1) return sources
+  if (['copy', 'move', 'compress'].includes(kind) && sources && sources.length > 1) return sources
   return []
 })
 </script>

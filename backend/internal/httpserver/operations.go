@@ -22,14 +22,15 @@ import (
 )
 
 type operationRequest struct {
-	Kind          string   `json:"kind"`
-	Sources       []string `json:"sources"`
-	Destination   string   `json:"destination,omitempty"`
-	CopyChunkMiB  int      `json:"copy_chunk_mib,omitempty"`
-	SkipMissing   bool     `json:"skip_missing_sources,omitempty"`
-	ExtractLayout string   `json:"extract_layout,omitempty"`
-	ExistingFiles string   `json:"existing_files,omitempty"`
-	DeleteArchive bool     `json:"delete_archive,omitempty"`
+	Kind          string                     `json:"kind"`
+	Sources       []string                   `json:"sources"`
+	Destination   string                     `json:"destination,omitempty"`
+	CopyChunkMiB  int                        `json:"copy_chunk_mib,omitempty"`
+	SkipMissing   bool                       `json:"skip_missing_sources,omitempty"`
+	ExtractLayout string                     `json:"extract_layout,omitempty"`
+	ExistingFiles string                     `json:"existing_files,omitempty"`
+	DeleteArchive bool                       `json:"delete_archive,omitempty"`
+	Compression   archive.CompressionOptions `json:"compression,omitempty"`
 }
 
 func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +256,47 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusAccepted, map[string]any{"operations": started})
 		}
 
+	case "compress":
+		if len(req.Sources) == 0 || len(req.Sources) > 1000 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "compression requires 1–1000 source items"})
+			return
+		}
+		destination := req.Destination
+		if destination != filesystem.CleanVirtual(destination) || filesystem.IsConfiguredRootPath(destination) ||
+			strings.HasPrefix(path.Base(destination), ".webfile-extract-") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "an archive destination in a configured folder is required"})
+			return
+		}
+		options := req.Compression
+		req.Compression.Password = ""
+		if err := options.Validate(destination); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		op := s.startTask("compress", req.Sources, destination, operations.TaskOptions{
+			Cancellable:   true,
+			CleanupPolicy: "Cancelling removes the incomplete archive. Source items are kept.",
+			OnFinish:      func() { options.Password = "" },
+		}, func(ctx context.Context, reporter operations.Reporter) error {
+			result, err := s.extractor.Compress(ctx, req.Sources, destination, options, func(progress archive.Progress) {
+				reporter.Report(operations.ProgressUpdate{
+					Phase: progress.Phase, Message: progress.Message, ProgressUnit: operations.ProgressUnitItems,
+					ProgressDone: progress.ItemsDone, ItemsDone: progress.ItemsDone, BytesDone: progress.BytesDone,
+				})
+			}, reporter.BeginPublishing)
+			if err != nil {
+				return err
+			}
+			s.files.InvalidateFolderSizes(destination)
+			reporter.Report(operations.ProgressUpdate{
+				Phase: "publishing", Message: "Created " + path.Base(destination), ProgressUnit: operations.ProgressUnitItems,
+				ProgressDone: result.Files, ProgressTotal: result.Files, ItemsDone: result.Files, ItemsTotal: result.Files,
+				BytesDone: result.Bytes, BytesTotal: result.Bytes,
+			})
+			return nil
+		})
+		writeJSON(w, http.StatusAccepted, op)
+
 	case "archive":
 		if len(req.Sources) != 1 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "one folder source is required"})
@@ -302,7 +344,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, op)
 
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind must be copy, move, delete, extract or archive"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind must be copy, move, delete, extract, compress or archive"})
 	}
 }
 

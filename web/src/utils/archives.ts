@@ -1,3 +1,11 @@
+import type { ArchiveFormat } from '@/types/files'
+
+export const defaultArchiveFormat: ArchiveFormat = '7z'
+export const archiveFormatOptions: { label: string; value: ArchiveFormat }[] = [
+  { label: 'ZIP', value: 'zip' }, { label: '7z', value: '7z' },
+  { label: 'TAR', value: 'tar' }, { label: 'TAR.GZ', value: 'tar.gz' },
+]
+
 // Keep supported suffixes and compound-extension ordering aligned with the API.
 export const archiveExtensions = ['.tar.bz2', '.tar.gz', '.tar.xz', '.zip', '.7z', '.rar', '.tar', '.tgz']
 
