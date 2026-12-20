@@ -115,8 +115,10 @@ test('session expiry prompts for sign-in and preserves unsaved editor text', asy
   await page.keyboard.press('Escape')
   await expect(signIn).toBeVisible()
   const pausedSockets = socketCount
-  await signIn.locator('input[type="password"]').fill('test password')
-  await signIn.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(signIn.getByLabel('Username', { exact: true })).toHaveValue('audit')
+  const password = signIn.getByLabel('Password', { exact: true })
+  await password.fill('test password')
+  await password.press('Enter')
   await expect(signIn).toBeHidden()
   await expect.poll(() => socketCount).toBe(pausedSockets + 1)
   await expect(page.locator('.view-lines')).toContainText('UNSAVED_SESSION')

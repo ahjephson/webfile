@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
-import Dialog from 'primevue/dialog'
+import Dialog from '@/components/AppDialog.vue'
 import ConfirmDialog from '@/components/AppConfirmDialog.vue'
+import Message from 'primevue/message'
 import ProgressSpinner from 'primevue/progressspinner'
 import Toast from 'primevue/toast'
 import { useToast } from 'primevue/usetoast'
@@ -222,17 +223,20 @@ function requestElevation() {
       @drop-elevation="dropElevation"
       @connection-lost="checkSessionAfterDisconnect"
     />
-    <Dialog :visible="sessionExpired" header="Session expired" modal :closable="false" :close-on-escape="false" :base-z-index="2000" :style="{ width: 'min(24rem, 92vw)' }">
-      <template v-if="session?.mode === 'pam'">
-        <p class="mb-4 text-sm">Sign in again to continue working.</p>
-        <LoginView compact :username="session.user?.username" :busy="loginBusy" :error="loginError" @login="login" />
-      </template>
+    <Dialog :visible="sessionExpired" :busy="loginBusy" header="Session expired" modal :closable="false" :base-z-index="2000" :style="{ width: 'min(28rem, 94vw)' }">
+      <div class="mb-4 flex items-center gap-3">
+        <span class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-zinc-800" aria-hidden="true">
+          <i class="webfile-accent-warning pi pi-folder-open text-xl" />
+        </span>
+        <p v-if="session?.mode === 'pam'" class="text-sm">Sign in again to continue working.</p>
+        <p v-else class="text-sm">Open your sign-in page in a new tab. Then return here and select <strong>Try again</strong>.</p>
+      </div>
+      <LoginView v-if="session?.mode === 'pam'" compact :username="session.user?.username" :busy="loginBusy" :error="loginError" @login="login" />
       <template v-else>
-        <p class="mb-4 text-sm">Sign in in a new tab, then return here and try again.</p>
-        <p v-if="sessionError" role="alert" class="mb-4 text-sm webfile-text-error">{{ sessionError }}</p>
-        <div class="flex flex-wrap gap-2">
-          <Button as="a" :href="appPath()" target="_blank" rel="noopener" label="Open sign-in" />
-          <Button label="Try again" severity="secondary" @click="refreshSession" />
+        <Message v-if="sessionError" severity="error" class="mb-4">{{ sessionError }}</Message>
+        <div class="flex flex-wrap justify-end gap-2">
+          <Button label="Try again" icon="pi pi-refresh" severity="secondary" text @click="refreshSession" />
+          <Button data-dialog-primary as="a" :href="appPath()" target="_blank" rel="noopener" label="Open sign-in" icon="pi pi-external-link" />
         </div>
       </template>
     </Dialog>

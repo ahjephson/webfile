@@ -4,7 +4,9 @@ import PrimeDialog from 'primevue/dialog'
 import type { DialogProps } from 'primevue/dialog'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<Pick<DialogProps, 'visible' | 'header' | 'modal'> & { busy?: boolean; confirmation?: boolean }>()
+const props = withDefaults(defineProps<Pick<DialogProps, 'visible' | 'header' | 'modal' | 'closable'> & { busy?: boolean; confirmation?: boolean }>(), {
+  closable: true,
+})
 const emit = defineEmits<{ 'update:visible': [value: boolean] }>()
 const attrs = useAttrs()
 const dialog = ref<{ container?: HTMLElement }>()
@@ -35,7 +37,8 @@ function focusContent() {
   const cancel = available('[data-dialog-cancel]')
   const field = available('.p-dialog-content [aria-invalid="true"], .p-dialog-content :invalid') ??
     available('.p-dialog-content input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), .p-dialog-content textarea, .p-dialog-content [role="combobox"], .p-dialog-content [contenteditable="true"]')
-  const target = (props.confirmation ? available('[data-dialog-primary]') : field) ?? field ?? cancel ?? available('.p-dialog-footer button')
+  const primary = available('[data-dialog-primary]')
+  const target = (props.confirmation ? primary : field) ?? field ?? cancel ?? primary ?? available('.p-dialog-footer button')
   target?.focus()
   if (target instanceof HTMLInputElement && target.dataset.selectOnOpen !== undefined) target.select()
 }
@@ -48,7 +51,7 @@ function escape(event: KeyboardEvent) {
     if (target.closest('[role="combobox"][aria-expanded="true"]')) return
     event.preventDefault()
     event.stopPropagation()
-    if (!props.busy && !event.repeat && !event.isComposing) emit('update:visible', false)
+    if (props.closable && !props.busy && !event.repeat && !event.isComposing) emit('update:visible', false)
     return
   }
 }
@@ -82,10 +85,10 @@ function keydown(event: KeyboardEvent) {
 
 <template>
   <PrimeDialog ref="dialog" v-bind="attrs" :visible="visible" :header="header" :modal="modal"
-    :closable="!busy" :close-on-escape="false" :dismissable-mask="false" block-scroll
+    :closable="closable && !busy" :close-on-escape="false" :dismissable-mask="false" block-scroll
     :pt="{ transition: { onAfterEnter: focusContent }, root: { onKeydownCapture: escape, onKeydown: keydown, 'aria-busy': !!busy } }"
     @show="rememberOpener" @after-hide="restoreFocus"
-    @update:visible="!busy && emit('update:visible', $event)">
+    @update:visible="closable && !busy && emit('update:visible', $event)">
     <template v-for="(_, name) in $slots" #[name]="slotProps"><slot :name="name" v-bind="slotProps ?? {}" /></template>
   </PrimeDialog>
 </template>

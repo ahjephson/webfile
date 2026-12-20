@@ -20,7 +20,7 @@ const username = ref(props.username ?? '')
 const password = ref('')
 
 function submit() {
-  if (!username.value.trim() || !password.value) return
+  if (props.busy || !username.value.trim() || !password.value) return
   emit('login', username.value.trim(), password.value)
 }
 </script>
@@ -45,16 +45,19 @@ function submit() {
         </div>
         <div class="space-y-2">
           <label for="password" class="block text-sm font-medium">Password</label>
-          <Password id="password" v-model="password" fluid :feedback="false" toggle-mask autocomplete="current-password" />
+          <Password input-id="password" v-model="password" fluid :feedback="false" toggle-mask :input-props="{ autocomplete: 'current-password' }" />
         </div>
-        <Button
-          type="submit"
-          label="Sign in"
-          icon="pi pi-sign-in"
-          fluid
-          :loading="busy"
-          :disabled="!username.trim() || !password"
-        />
+        <div :class="compact ? 'flex justify-end' : undefined">
+          <Button
+            data-dialog-primary
+            type="submit"
+            label="Sign in"
+            icon="pi pi-sign-in"
+            :fluid="!compact"
+            :loading="busy"
+            :disabled="busy || !username.trim() || !password"
+          />
+        </div>
       </form>
     </div>
   </section>
