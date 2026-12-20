@@ -67,7 +67,8 @@ for (const layout of ['resize', 'split view', 'details pane'] as const) {
   test(`grid restores the visible item after ${layout} changes its width`, async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 800 })
     await largeFolder(page, 'grid')
-    const pane = page.getByRole('region', { name: 'Left pane', exact: true })
+    const pane = page.locator('[data-pane="left"]')
+    await expect(pane).toHaveAttribute('aria-label', 'File pane')
     const viewport = pane.locator('[data-file-viewport]')
     await viewport.evaluate(element => { element.scrollTop = 3307 })
     await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBe(3307)
@@ -133,7 +134,7 @@ test('Ctrl+Shift+F opens Search while Ctrl+F remains the folder filter', async (
   await page.keyboard.press('Control+Shift+F')
   const search = page.getByRole('dialog', { name: 'Search beneath this folder', exact: true })
   await expect(search).toBeVisible()
-  await search.locator('.p-dialog-footer').getByRole('button', { name: 'Close', exact: true }).click()
+  await search.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(search).toBeHidden()
   await page.getByRole('button', { name: 'Split view', exact: true }).click()
   const right = page.getByRole('region', { name: 'Right pane', exact: true })
