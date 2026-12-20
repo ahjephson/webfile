@@ -1,6 +1,32 @@
 import { expect, test, type Page, type Locator } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
+test('resizing Details preserves focus and leaves Settings above the workspace', async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 800 })
+  await page.goto('/')
+  const opener = page.getByRole('button', { name: 'Open details', exact: true })
+  const docked = page.getByRole('complementary', { name: 'Details', exact: true })
+  const overlay = page.getByRole('dialog', { name: 'Details', exact: true })
+  await opener.click()
+  await expect(docked).toBeVisible()
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  const theme = settings.getByRole('combobox', { name: 'Theme', exact: true })
+  await expect(theme).toBeFocused()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(docked).toBeHidden()
+  await expect(overlay).toBeHidden()
+  await expect(theme).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeHidden()
+
+  await opener.click()
+  await expect(overlay.getByRole('button', { name: 'Close', exact: true })).toBeFocused()
+  await page.setViewportSize({ width: 1180, height: 800 })
+  await expect(overlay).toBeHidden()
+  await expect(docked.getByRole('button', { name: 'Close details', exact: true })).toBeFocused()
+})
+
 type StartedOperation = { kind: string; sources: string[]; destination?: string }
 const entry = (path: string, directory = false) => ({
   name: path.split('/').pop()!, path, is_dir: directory, size: 100,

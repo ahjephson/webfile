@@ -15,6 +15,7 @@ import type { CompressionOptions, ConflictDecision, FileEntry, FileOperation, Se
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
 import { defaultPreferences, normalizePreferences, type UserPreferences } from '@/preferences'
 import { isEntryVisible } from '@/utils/entryVisibility'
+import { hasOpenModal } from '@/utils/modalFocus'
 import { fileVisualForPath } from '@/utils/fileVisual'
 import { sortEntries, type SortField, type SortDirection } from '@/utils/sorting'
 import { isArchiveName, firstArchiveVolume } from '@/utils/archives'
@@ -57,6 +58,7 @@ const props = defineProps<{
   sessionExpired?: boolean
   paneId: PaneId
   panePosition: PaneId
+  paneLabel: string
   paneVisible: boolean
 }>()
 
@@ -189,6 +191,11 @@ const gridView = ref<InstanceType<typeof VirtualFileGrid> | null>(null)
 const directoryScrollPositions = new Map<string, ListingScrollPosition>()
 let pendingScrollRestorePath = ''
 const fileViewHost = ref<HTMLElement | null>(null)
+const fileViewLayout = ref<HTMLElement | null>(null)
+// Leave at least 368px for the file view when Details is docked.
+const minimumDockedDetailsWidth = 640
+const detailsOverlay = ref(false)
+let fileViewResizeObserver: ResizeObserver | null = null
 const breadcrumbScroll = ref<HTMLElement | null>(null)
 const breadcrumbContent = ref<HTMLElement | null>(null)
 
@@ -563,7 +570,23 @@ function parentPathFor(path: string): string {
 
 const parentPath = computed(() => parentPathFor(currentPath.value))
 
+function updateDetailsLayout(width: number) {
+  if (!width) return
+  const overlay = width < minimumDockedDetailsWidth
+  if (overlay && !detailsOverlay.value && isActive.value && detailsVisible.value && hasOpenModal()) {
+    // Resizing the workspace should never put Details above an open dialog.
+    detailsVisible.value = false
+  }
+  detailsOverlay.value = overlay
+}
+
 onMounted(async () => {
+  const layout = fileViewLayout.value
+  if (layout) {
+    updateDetailsLayout(layout.clientWidth)
+    fileViewResizeObserver = new ResizeObserver(([entry]) => updateDetailsLayout(entry?.contentRect.width ?? 0))
+    fileViewResizeObserver.observe(layout)
+  }
   workspace.panes.set(props.paneId, { path: currentPath, canHide: canHidePane, focus: () => fileViewHost.value?.focus(), snapshot: directorySnapshot })
   sizeFreshnessTimer = window.setInterval(() => {
     if (props.paneVisible && !viewingSearch.value && entries.value.some(entry => entry.is_dir && entry.size_calculated_at && Date.now() - Date.parse(entry.size_calculated_at) >= 5 * 60_000)) void refreshInvalidatedDirectory()
@@ -682,6 +705,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('popstate', applyHashPath)
   window.removeEventListener('hashchange', applyHashPath)
   breadcrumbResizeObserver?.disconnect()
+  fileViewResizeObserver?.disconnect()
 })
 
 async function loadRootLayout() {
@@ -1859,14 +1883,20 @@ function toggleFilter() {
   else openFilter()
 }
 
-function toggleDetailsPanel() {
+function toggleDetailsPanel(event?: MouseEvent) {
   if (detailsVisible.value) {
     detailsVisible.value = false
     return
   }
+  if (detailsOverlay.value && event?.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
   const focused = filteredEntries.value.find(entry => entry.path === focusedPath.value) ?? null
   detailsPath.value = focused?.path ?? currentPath.value
   detailsVisible.value = true
+}
+
+function toggleTasks(event: MouseEvent) {
+  if (!operationsVisible.value && event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  operationsVisible.value = !operationsVisible.value
 }
 
 function handleDetailsShortcut(event: KeyboardEvent): boolean {
@@ -1880,7 +1910,7 @@ function handleDetailsShortcut(event: KeyboardEvent): boolean {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !isActive.value || !props.paneVisible || props.sessionExpired) return
+  if (event.defaultPrevented || !isActive.value || !props.paneVisible || props.sessionExpired || hasOpenModal()) return
   if (handleDetailsShortcut(event)) return
   if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
   const key = event.key.toLowerCase()
@@ -1889,7 +1919,6 @@ function onGlobalKeyDown(event: KeyboardEvent) {
     const target = event.target
     if (!(target instanceof HTMLElement) || target.isContentEditable || target.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="menu"], [role="dialog"], [role="alertdialog"]')) return
     if (target !== document.body && target !== document.documentElement && !target.closest('[data-pane], #webfile-workspace-toolbar')) return
-    if (document.querySelector('[aria-modal="true"]')) return
     event.preventDefault()
     void pasteClipboard()
   }
@@ -1917,7 +1946,7 @@ function showThemeMenu(event: Event) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (!isActive.value) return
+  if (!isActive.value || hasOpenModal()) return
   if (handleDetailsShortcut(event)) {
     event.stopPropagation()
     return
@@ -2032,7 +2061,7 @@ function operationLabel(value: string) {
 </script>
 
 <template>
-  <section class="webfile-explorer relative flex h-full min-h-0 flex-col bg-zinc-950" :data-pane="paneId" :data-pane-position="panePosition" :data-active="isActive" :data-current-folder-selected="currentFolderSelected && workspace.split.value ? 'true' : undefined" :aria-label="`${panePosition === 'left' ? 'Left' : 'Right'} pane`" @pointerdown.capture="activatePane" @focusin="activatePane" @dragend="endEntryDrag">
+  <section class="webfile-explorer relative flex h-full min-h-0 flex-col bg-zinc-950" :data-pane="paneId" :data-pane-position="panePosition" :data-active="isActive" :data-current-folder-selected="currentFolderSelected && workspace.split.value ? 'true' : undefined" :aria-label="paneLabel" @pointerdown.capture="activatePane" @focusin="activatePane" @dragend="endEntryDrag">
     <Teleport to="#webfile-workspace-toolbar" defer>
     <header v-if="isActive" class="border-b border-zinc-800 bg-zinc-900/90 px-3 py-2 backdrop-blur">
       <div class="flex flex-wrap items-center gap-1">
@@ -2069,7 +2098,7 @@ function operationLabel(value: string) {
             :badge="taskBadgeCount ? String(taskBadgeCount) : undefined"
             :aria-label="operationsVisible ? 'Close tasks' : 'Open tasks'"
             :aria-pressed="operationsVisible"
-            @click="operationsVisible = !operationsVisible"
+            @click="toggleTasks"
           />
           <Button v-tooltip.bottom="'Settings'" icon="pi pi-cog" size="small" severity="secondary" text aria-label="Settings" @click="settingsVisible = true" />
         </div>
@@ -2194,7 +2223,7 @@ function operationLabel(value: string) {
       <p class="mt-2 text-xs text-zinc-400" role="status"><i v-if="searchBusy" class="pi pi-spinner pi-spin mr-2" />{{ searchMessage }} · {{ searchResults.length }} results · {{ searchScanned }} entries checked<span v-if="searchSkipped"> · {{ searchSkipped }} inaccessible or unavailable entries skipped</span></p>
       <p v-if="searchError" class="webfile-text-error mt-2 text-sm" role="alert">{{ searchError }}</p>
     </section>
-    <div class="flex min-h-0 flex-1">
+    <div ref="fileViewLayout" class="flex min-h-0 flex-1">
       <div
         ref="fileViewHost"
         class="relative min-h-0 min-w-0 flex-1 outline-none"
@@ -2267,7 +2296,8 @@ function operationLabel(value: string) {
           />
         </div>
       </div>
-      <DetailsDialog :visible="detailsVisible && paneVisible" @update:visible="detailsVisible = $event" :path="detailsPath" @error="showError($event, 'Could not load details')" @size-ready="applyCachedFolderSize" />
+      <DetailsDialog :visible="detailsVisible && paneVisible && (!detailsOverlay || isActive)" :overlay="detailsOverlay"
+        :path="detailsPath" @update:visible="detailsVisible = $event" @error="showError($event, 'Could not load details')" @size-ready="applyCachedFolderSize" />
     </div>
 
     <ContextMenu ref="contextMenu" :model="contextItems" :base-z-index="1100" :pt="{ transition: { css: false } }" @hide="onContextMenuHide" />

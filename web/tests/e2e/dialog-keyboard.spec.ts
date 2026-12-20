@@ -1,6 +1,35 @@
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
+test('modal shortcuts leave the editor and folder alone and Tasks restores focus', async ({ page }) => {
+  const fixture = await featureFixture(page, 'modal-shortcuts')
+  await fixture.write(`${fixture.path}/notes.txt`, 'Sample text')
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await page.locator('[data-file-entry]').filter({ hasText: 'notes.txt' }).dblclick()
+  const editor = page.getByRole('button', { name: 'Close editor', exact: true })
+  await expect(editor).toBeVisible()
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  const theme = settings.getByRole('combobox', { name: 'Theme', exact: true })
+  await expect(theme).toBeFocused()
+  await page.keyboard.press('Control+f')
+  await expect(page.getByRole('textbox', { name: 'Filter this folder', exact: true })).toBeHidden()
+  await expect(theme).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeHidden()
+  await expect(editor).toBeVisible()
+
+  const tasks = page.getByRole('button', { name: 'Open tasks', exact: true })
+  await tasks.click()
+  const closeTasks = page.getByRole('complementary').getByRole('button', { name: 'Close', exact: true })
+  await expect(closeTasks).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(closeTasks).toBeHidden()
+  await expect(tasks).toBeFocused()
+  await expect(editor).toBeVisible()
+})
+
 test('closing a dialog restores its opener after focus is redirected during the leave transition', async ({ page }) => {
   await page.goto('/')
   const opener = page.getByRole('button', { name: 'New folder', exact: true })

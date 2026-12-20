@@ -9,6 +9,7 @@ import { api, ApiError } from '@/api/client'
 import MarkdownPreview from '@/components/MarkdownPreview.vue'
 import MonacoEditor from '@/components/MonacoEditor.vue'
 import type { UserPreferences } from '@/preferences'
+import { hasOpenModal } from '@/utils/modalFocus'
 
 const props = defineProps<{
   visible: boolean
@@ -78,7 +79,7 @@ function syncFullscreenState() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (props.active === false) return
+  if (event.defaultPrevented || props.active === false || hasOpenModal()) return
   const saveShortcut = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's'
   if (saveShortcut) {
     event.preventDefault()

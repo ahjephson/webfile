@@ -7,12 +7,14 @@ import type { MenuItem } from 'primevue/menuitem'
 import OperationDetails from './OperationDetails.vue'
 import type { FileOperation, VideoThumbnailJob } from '@/types/files'
 import { canDiscardUpload } from '@/composables/useFileOperations'
+import { useOverlayFocus } from '@/utils/modalFocus'
 
 const props = defineProps<{
   visible: boolean
   operations: FileOperation[]
   thumbnailJobs: VideoThumbnailJob[]
 }>()
+const { rememberOpener, restoreFocus } = useOverlayFocus(() => props.visible)
 
 const emit = defineEmits<{
   undo: [operation: FileOperation]
@@ -235,7 +237,8 @@ function formatDate(value?: string) {
 </script>
 
 <template>
-  <Drawer :visible="visible" position="right" header="Tasks" :style="{ width: 'min(32rem, 94vw)' }" @update:visible="emit('update:visible', $event)">
+  <Drawer :visible="visible" position="right" header="Tasks" :style="{ width: 'min(32rem, 94vw)' }"
+    @show="rememberOpener" @after-hide="restoreFocus" @update:visible="emit('update:visible', $event)">
     <Menu
       :id="queueMenuId" ref="queueMenu" popup :model="queueActions" :base-z-index="1100" aria-label="More task actions"
       :pt="{ list: { onKeydown: (event: KeyboardEvent) => { if (event.key === 'Escape') event.stopPropagation() } }, transition: { css: false } }"

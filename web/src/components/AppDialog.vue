@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { nextTick, ref, useAttrs } from 'vue'
+import { ref, useAttrs } from 'vue'
 import PrimeDialog from 'primevue/dialog'
 import type { DialogProps } from 'primevue/dialog'
+import { useOverlayFocus } from '@/utils/modalFocus'
 
 defineOptions({ inheritAttrs: false })
 const props = withDefaults(defineProps<Pick<DialogProps, 'visible' | 'header' | 'modal' | 'closable'> & { busy?: boolean; confirmation?: boolean }>(), {
@@ -10,24 +11,7 @@ const props = withDefaults(defineProps<Pick<DialogProps, 'visible' | 'header' | 
 const emit = defineEmits<{ 'update:visible': [value: boolean] }>()
 const attrs = useAttrs()
 const dialog = ref<{ container?: HTMLElement }>()
-let opener: HTMLElement | null = null
-
-function rememberOpener() {
-  const active = document.activeElement
-  opener = active instanceof HTMLElement && active !== document.body ? active : null
-}
-
-async function restoreFocus() {
-  const target = opener
-  await nextTick()
-  if (props.visible || target !== opener) return
-  opener = null
-  if (!target?.isConnected || target.matches(':disabled, [aria-disabled="true"]')) return
-  const active = document.activeElement
-  if (!active || active === document.body || active === document.documentElement || !active.isConnected) {
-    target.focus({ preventScroll: true })
-  }
-}
+const { rememberOpener, restoreFocus } = useOverlayFocus(() => !!props.visible)
 
 function focusContent() {
   const root = dialog.value?.container

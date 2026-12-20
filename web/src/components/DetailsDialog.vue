@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import ProgressSpinner from 'primevue/progressspinner'
+import AppDialog from '@/components/AppDialog.vue'
 import { api } from '@/api/client'
 import type { FileDetails } from '@/types/files'
 import FolderSize from './FolderSize.vue'
 
-const props = defineProps<{ visible: boolean; path: string }>()
+const props = defineProps<{ visible: boolean; path: string; overlay: boolean }>()
 const emit = defineEmits<{
   'update:visible': [value: boolean]
   error: [message: string]
@@ -15,6 +16,7 @@ const emit = defineEmits<{
 
 const details = ref<FileDetails | null>(null)
 const loading = ref(false)
+const dockedHeader = ref<HTMLElement | null>(null)
 let sizePoll: number | null = null
 let loadRequest = 0
 let detailsController: AbortController | null = null
@@ -43,6 +45,12 @@ watch([() => props.visible, () => props.path], ([visible], _previous, onCleanup)
 }, { immediate: true })
 
 onBeforeUnmount(() => { loadRequest++; stopSizePoll() })
+
+watch(() => props.overlay, async overlay => {
+  if (overlay || !props.visible || !document.activeElement?.closest('.webfile-details')) return
+  await nextTick()
+  dockedHeader.value?.querySelector('button')?.focus({ preventScroll: true })
+})
 
 async function load(refresh: boolean) {
   const request = ++loadRequest
@@ -92,14 +100,18 @@ function formatBytes(value: number) {
 </script>
 
 <template>
-  <aside v-if="visible" class="flex h-full w-[min(28rem,42vw)] min-w-80 shrink-0 flex-col border-l border-zinc-800 bg-zinc-900 text-zinc-100 shadow-2xl">
-    <header class="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
+  <component :is="overlay ? AppDialog : 'aside'" v-if="overlay || visible"
+    v-bind="overlay ? { visible, modal: true, header: 'Details', style: { width: 'min(28rem, 94vw)' }, contentStyle: { padding: 0 } } : { 'aria-label': 'Details' }"
+    class="webfile-details"
+    :class="!overlay && 'flex h-full w-[clamp(17rem,38%,28rem)] shrink-0 flex-col border-l border-zinc-800 bg-zinc-900 text-zinc-100'"
+    @update:visible="emit('update:visible', $event)">
+    <header v-if="!overlay" ref="dockedHeader" class="flex h-12 shrink-0 items-center justify-between border-b border-zinc-800 px-4">
       <h2 class="font-semibold">Details</h2>
       <Button v-tooltip.bottom="'Close details'" icon="pi pi-times" severity="secondary" text rounded aria-label="Close details" @click="emit('update:visible', false)" />
     </header>
-    <div v-if="loading" class="grid min-h-56 flex-1 place-items-center"><ProgressSpinner class="h-9 w-9" /></div>
+    <div v-if="loading" class="grid min-h-24 flex-1 place-items-center"><ProgressSpinner class="h-9 w-9" /></div>
     <div v-else-if="details" class="min-h-0 flex-1 space-y-6 overflow-auto p-4">
-      <div class="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
+      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2 text-sm">
         <span class="text-zinc-500">Name</span><span class="break-all">{{ details.name }}</span>
         <span class="text-zinc-500">Path</span><span class="break-all font-mono text-xs">{{ details.path }}</span>
         <span class="text-zinc-500">Type</span><span>{{ details.is_symlink ? 'Symbolic link' : details.is_dir ? 'Folder' : 'File' }}</span>
@@ -113,9 +125,9 @@ function formatBytes(value: number) {
 
       <section class="space-y-3">
         <h3 class="font-semibold">Ownership</h3>
-        <div class="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm">
-          <span class="text-zinc-500">Owner</span><span>{{ details.owner }} <span class="text-zinc-500">(UID {{ details.uid }})</span></span>
-          <span class="text-zinc-500">Group</span><span>{{ details.group }} <span class="text-zinc-500">(GID {{ details.gid }})</span></span>
+        <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2 text-sm">
+          <span class="text-zinc-500">Owner</span><span class="wrap-anywhere">{{ details.owner }} <span class="text-zinc-500">(UID {{ details.uid }})</span></span>
+          <span class="text-zinc-500">Group</span><span class="wrap-anywhere">{{ details.group }} <span class="text-zinc-500">(GID {{ details.gid }})</span></span>
         </div>
       </section>
 
@@ -124,7 +136,7 @@ function formatBytes(value: number) {
           <h3 class="font-semibold">Permissions</h3>
           <span class="font-mono text-sm text-zinc-400">{{ details.mode_octal }}</span>
         </div>
-        <div class="grid grid-cols-[1fr_repeat(3,5rem)] items-center gap-y-3 text-sm">
+        <div class="grid grid-cols-4 items-center gap-y-3 text-sm">
           <span />
           <span class="text-center text-zinc-500">Read</span>
           <span class="text-center text-zinc-500">Write</span>
@@ -138,5 +150,5 @@ function formatBytes(value: number) {
         </div>
       </section>
     </div>
-  </aside>
+  </component>
 </template>

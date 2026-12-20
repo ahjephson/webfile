@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, useId, watch } from 'vue'
 import Button from 'primevue/button'
 import Dialog from '@/components/AppDialog.vue'
 import InputText from 'primevue/inputtext'
@@ -9,6 +9,7 @@ import type { SearchRequest } from '@/types/files'
 
 const props = defineProps<{ visible: boolean; path: string; showHidden: boolean; initial?: SearchRequest | null }>()
 const emit = defineEmits<{ 'update:visible': [visible: boolean]; search: [request: SearchRequest] }>()
+const formId = useId()
 const query = ref(''), wildcard = ref(false), caseSensitive = ref(false), hidden = ref(false)
 const kind = ref<SearchRequest['kind']>('all')
 watch(() => props.visible, visible => {
@@ -30,7 +31,7 @@ function submit() {
 <template>
   <Dialog :visible="visible" modal header="Search beneath this folder" :style="{ width: 'min(48rem, 96vw)' }" @update:visible="emit('update:visible', $event)">
     <p class="mb-3 break-all text-sm text-zinc-500">{{ path }} · Filename search; directory links are not followed.</p>
-    <form class="space-y-3" @submit.prevent="submit">
+    <form :id="formId" class="space-y-3" @submit.prevent="submit">
       <div class="flex flex-wrap gap-2">
         <InputText v-model="query" fluid class="min-w-40 flex-1" aria-label="Search filenames" placeholder="Filename or wildcard pattern" />
         <Select v-model="kind" :options="[{ label: 'Files and folders', value: 'all' }, { label: 'Files only', value: 'files' }, { label: 'Folders only', value: 'folders' }]" option-label="label" option-value="value" aria-label="Search kind" />
@@ -40,8 +41,10 @@ function submit() {
         <label class="flex items-center gap-2"><Checkbox v-model="caseSensitive" binary input-id="search-case" /> Match case</label>
         <label class="flex items-center gap-2"><Checkbox v-model="hidden" binary input-id="search-hidden" /> Include dotfiles</label>
       </div>
-      <Button data-dialog-primary type="submit" label="Search" icon="pi pi-search" :disabled="!query.trim()" />
     </form>
-    <template #footer><Button data-dialog-cancel label="Close" severity="secondary" @click="emit('update:visible', false)" /></template>
+    <template #footer>
+      <Button data-dialog-cancel label="Cancel" severity="secondary" text @click="emit('update:visible', false)" />
+      <Button data-dialog-primary :form="formId" type="submit" label="Search" icon="pi pi-search" :disabled="!query.trim()" />
+    </template>
   </Dialog>
 </template>

@@ -92,6 +92,7 @@ onBeforeUnmount(() => { workspace.drag.value = null })
         <FileExplorer
           v-if="pane === 'left' || rightMounted" v-show="workspace.split.value || workspace.activePane.value === pane"
           v-bind="props" :pane-id="pane" :pane-position="index === 0 ? 'left' : 'right'" :pane-visible="workspace.split.value || workspace.activePane.value === pane"
+          :pane-label="!workspace.split.value ? 'File pane' : stacked ? (index === 0 ? 'Top pane' : 'Bottom pane') : (index === 0 ? 'Left pane' : 'Right pane')"
           class="min-w-0" :style="{ flex: workspace.split.value && index === 0 ? `0 0 calc(${ratio}% - 4px)` : '1 1 0%' }"
           @logout="emit('logout')" @request-elevation="emit('requestElevation')" @drop-elevation="emit('dropElevation')"
           @connection-lost="emit('connectionLost')"
