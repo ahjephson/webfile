@@ -73,7 +73,12 @@ test('gallery navigation releases originals outside its preload neighbourhood', 
   })
   await setup(page, Array.from({ length: 30 }, (_, index) => entry(`photo-${String(index).padStart(2, '0')}.png`)))
   await page.route('**/api/fs/content-type**', route => route.fulfill({ json: { content_type: 'image/png' } }))
-  await page.route('**/api/fs/thumbnail?**', route => route.fulfill({ contentType: 'image/svg+xml', body: image }))
+  let releaseThumbnail!: () => void
+  const thumbnailGate = new Promise<void>(resolve => { releaseThumbnail = resolve })
+  await page.route('**/api/fs/thumbnail?**', async route => {
+    if (route.request().url().includes('photo-20.png')) await thumbnailGate
+    await route.fulfill({ contentType: 'image/svg+xml', body: image })
+  })
   let release!: () => void, started = false
   const gate = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/fs/download**', async route => {
@@ -84,7 +89,15 @@ test('gallery navigation releases originals outside its preload neighbourhood', 
   await page.locator('[data-file-entry]').filter({ hasText: 'photo-00.png' }).dblclick()
   try {
     await expect.poll(() => started).toBe(true)
-    await page.getByRole('option', { name: 'Show photo-20.png', exact: true }).click()
+    const thumbnail = page.getByRole('option', { name: 'Show photo-20.png', exact: true })
+    await thumbnail.scrollIntoViewIfNeeded()
+    const spinner = await thumbnail.locator('.pi-spinner').boundingBox()
+    if (!spinner) throw new Error('The thumbnail must still be loading before the click')
+    await page.mouse.move(spinner.x + spinner.width / 2, spinner.y + spinner.height / 2)
+    await page.mouse.down()
+    releaseThumbnail()
+    await expect(thumbnail.locator('img')).toBeVisible()
+    await page.mouse.up()
     await expect(page.getByRole('img', { name: 'photo-20.png', exact: true })).toBeVisible()
     // Inspect released native image resources: WebKit need not emit a failed
     // network event for a request held by route interception.
@@ -96,7 +109,10 @@ test('gallery navigation releases originals outside its preload neighbourhood', 
       const images = (window as unknown as { originalImages: HTMLImageElement[] }).originalImages
       return images.some(image => image.src.includes('download') && image.src.includes('photo-01.png'))
     })).toBe(false)
-  } finally { release() }
+  } finally {
+    releaseThumbnail()
+    release()
+  }
 })
 
 test('destination folders are virtualised and distant folders remain selectable', async ({ page }) => {

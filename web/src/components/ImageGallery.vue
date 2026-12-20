@@ -860,9 +860,9 @@ function onKeyDown(event: KeyboardEvent) {
           :data-active-thumbnail="entry.path === activeThumbnailPath"
           @click="navigateTo(entry.path)"
         >
-          <img v-if="thumbnailStates[entry.path] === 'loaded'" :src="api.thumbnailUrl(entry.path)" alt="" class="h-full w-full object-cover" draggable="false" />
+          <img v-if="thumbnailStates[entry.path] === 'loaded'" :src="api.thumbnailUrl(entry.path)" alt="" class="pointer-events-none h-full w-full object-cover" draggable="false" />
           <i v-else-if="thumbnailStates[entry.path] === 'failed'" class="pi pi-refresh text-zinc-500" title="Retry thumbnail" @click.stop="retryThumbnail(entry.path)" />
-          <i v-else class="pi pi-spinner pi-spin text-zinc-600" aria-hidden="true" />
+          <i v-else class="pi pi-spinner pi-spin pointer-events-none text-zinc-600" aria-hidden="true" />
         </button>
       </div>
     </footer>
