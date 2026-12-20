@@ -38,6 +38,7 @@ type Process struct {
 type Manager struct {
 	mu             sync.Mutex
 	workers        map[uint32]*Process
+	starting       map[uint32]chan struct{}
 	elevatedTokens map[string]string
 	executable     string
 	configPath     string
@@ -51,6 +52,7 @@ type Manager struct {
 func NewManager(executable, configPath, workerDir, launcherSocket, cacheSocket string, cacheAuth *thumbnailcache.Authorizer) *Manager {
 	return &Manager{
 		workers:        map[uint32]*Process{},
+		starting:       make(map[uint32]chan struct{}),
 		elevatedTokens: make(map[string]string),
 		executable:     executable,
 		configPath:     configPath,
@@ -62,34 +64,71 @@ func NewManager(executable, configPath, workerDir, launcherSocket, cacheSocket s
 }
 
 func (m *Manager) Ensure(ctx context.Context, id identity.Identity) (*Process, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return nil, errors.New("worker manager is closed")
+		}
+		if pending := m.starting[id.UID]; pending != nil {
+			m.mu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		pending := make(chan struct{})
+		m.starting[id.UID] = pending
+		previous := m.workers[id.UID]
+		m.mu.Unlock()
+		defer func() {
+			m.mu.Lock()
+			delete(m.starting, id.UID)
+			close(pending)
+			m.mu.Unlock()
+		}()
+		return m.ensureWorker(ctx, id, previous)
+	}
+}
+
+func (m *Manager) ensureWorker(ctx context.Context, id identity.Identity, previous *Process) (*Process, error) {
+	if previous.alive() {
+		return previous, nil
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return nil, errors.New("worker manager is closed")
-	}
-	if p := m.workers[id.UID]; p != nil && p.alive() {
-		return p, nil
-	}
-	if previous := m.workers[id.UID]; previous != nil {
+	if previous != nil && m.workers[id.UID] == previous {
 		m.cacheAuth.Revoke(previous.cacheToken)
 		delete(m.workers, id.UID)
 	}
+	m.mu.Unlock()
 	cacheToken, err := m.issueCacheCapability(id, false)
 	if err != nil {
 		return nil, fmt.Errorf("issue thumbnail cache capability: %w", err)
 	}
 
-	var (
-		p *Process
-	)
+	var p *Process
 	if uint32(os.Geteuid()) != id.UID && os.Geteuid() != 0 {
-		p, err = m.startViaLauncherLocked(ctx, id, cacheToken)
+		p, err = m.startViaLauncher(ctx, id, cacheToken)
 	} else {
-		p, err = m.startLocalLocked(ctx, id, cacheToken)
+		p, err = m.startLocal(ctx, id, cacheToken)
 	}
 	if err != nil {
 		m.cacheAuth.Revoke(cacheToken)
 		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || (p.Cmd != nil && !p.alive()) {
+		m.cacheAuth.Revoke(cacheToken)
+		if m.closed && p.Cmd != nil && p.alive() {
+			_ = p.Cmd.Process.Signal(syscall.SIGTERM)
+		}
+		return nil, errors.New("worker is unavailable after startup")
 	}
 	p.cacheToken = cacheToken
 	m.workers[id.UID] = p
@@ -209,7 +248,7 @@ func (m *Manager) Close() error {
 	return first
 }
 
-func (m *Manager) startViaLauncherLocked(ctx context.Context, id identity.Identity, cacheToken string) (*Process, error) {
+func (m *Manager) startViaLauncher(ctx context.Context, id identity.Identity, cacheToken string) (*Process, error) {
 	if m.launcherSocket == "" {
 		return nil, errors.New("broker is unprivileged and no launcher socket is configured")
 	}
@@ -220,7 +259,7 @@ func (m *Manager) startViaLauncherLocked(ctx context.Context, id identity.Identi
 	return &Process{Identity: id, Socket: socket, Proxy: proxyForSocket(socket), remote: true}, nil
 }
 
-func (m *Manager) startLocalLocked(ctx context.Context, id identity.Identity, cacheToken string) (*Process, error) {
+func (m *Manager) startLocal(ctx context.Context, id identity.Identity, cacheToken string) (*Process, error) {
 	uid, gid, err := id.OwnershipIDs()
 	if err != nil {
 		return nil, err

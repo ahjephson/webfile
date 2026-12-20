@@ -22,7 +22,7 @@ func TestUploadRejectsInvalidIDsBeforeFilesystemAccess(t *testing.T) {
 		if err := manager.Cancel(id); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Cancel(%q): %v", id, err)
 		}
-		if _, _, err := manager.Append(context.Background(), id, 0, bytes.NewReader(nil), 0); !errors.Is(err, ErrInvalidPath) {
+		if _, _, err := manager.Append(context.Background(), id, 0, bytes.NewReader(nil), 0, "", ""); !errors.Is(err, ErrInvalidPath) {
 			t.Errorf("Append(%q): %v", id, err)
 		}
 		if err := manager.Discard(id); !errors.Is(err, ErrInvalidPath) {

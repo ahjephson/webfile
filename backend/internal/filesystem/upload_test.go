@@ -48,7 +48,7 @@ func TestCancelledUploadFinishesBodyCleanupBeforeReturning(t *testing.T) {
 	go func() {
 		defer workers.Done()
 		body := &gatedUploadCloser{&enteredUploadReader{reader, entered}, closing, release}
-		_, _, err := manager.Append(context.Background(), upload.ID, 0, body, 4)
+		_, _, err := manager.Append(context.Background(), upload.ID, 0, body, 4, "", "")
 		finished <- err
 	}()
 	t.Cleanup(func() {
@@ -130,7 +130,7 @@ func TestStalledUploadCanBeCancelledWithoutBlockingOtherUploads(t *testing.T) {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
-		_, _, err := manager.Append(context.Background(), upload.ID, 0, &enteredUploadReader{reader, entered}, 4)
+		_, _, err := manager.Append(context.Background(), upload.ID, 0, &enteredUploadReader{reader, entered}, 4, "", "")
 		finished <- err
 	}()
 	t.Cleanup(func() { _ = writer.Close(); _ = reader.Close(); workers.Wait() })
@@ -192,7 +192,7 @@ func TestUploadPreservesTrailingFilenameSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, complete, err := manager.Append(context.Background(), session.ID, 0, bytes.NewBufferString("data"), 4); err != nil || !complete {
+	if _, complete, err := manager.Append(context.Background(), session.ID, 0, bytes.NewBufferString("data"), 4, "", ""); err != nil || !complete {
 		t.Fatalf("complete=%v err=%v", complete, err)
 	}
 	if data, err := os.ReadFile(filepath.Join(root, "report ")); err != nil || string(data) != "data" {
@@ -216,7 +216,7 @@ func TestUploadManagerResumesAndCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, complete, err := manager.Append(ctx, session.ID, 0, bytes.NewReader([]byte("1234")), 4); err != nil || complete {
+	if _, complete, err := manager.Append(ctx, session.ID, 0, bytes.NewBufferString("1234"), 4, "", ""); err != nil || complete {
 		t.Fatalf("first chunk complete=%v err=%v", complete, err)
 	}
 	resumed, err := manager.Init(ctx, "/Files", "movie.bin", 10, 1234)
@@ -226,7 +226,18 @@ func TestUploadManagerResumesAndCompletes(t *testing.T) {
 	if resumed.Offset != 4 {
 		t.Fatalf("offset=%d want 4", resumed.Offset)
 	}
-	final, complete, err := manager.Append(ctx, resumed.ID, 4, bytes.NewReader([]byte("567890")), 6)
+	wrong, err := uploadPrefixDigest(bytes.NewBufferString("4321"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.Append(ctx, resumed.ID, 4, bytes.NewBufferString("567890"), 6, "retry", wrong); !errors.Is(err, ErrUploadPrefixMismatch) {
+		t.Fatalf("mismatched source: %v", err)
+	}
+	correct, err := uploadPrefixDigest(bytes.NewBufferString("1234"), 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, complete, err := manager.Append(ctx, resumed.ID, 4, bytes.NewBufferString("567890"), 6, "retry", correct)
 	if err != nil || !complete {
 		t.Fatalf("final complete=%v err=%v", complete, err)
 	}
@@ -250,7 +261,7 @@ func TestUploadOffsetMismatchReportsExpected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = manager.Append(context.Background(), session.ID, 1, bytes.NewReader([]byte("x")), 1)
+	_, _, err = manager.Append(context.Background(), session.ID, 1, bytes.NewReader([]byte("x")), 1, "", "")
 	var offsetErr *UploadOffsetError
 	if !errors.As(err, &offsetErr) || offsetErr.Expected != 0 {
 		t.Fatalf("err=%v expected offset error", err)

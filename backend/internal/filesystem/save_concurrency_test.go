@@ -118,6 +118,10 @@ func TestConcurrentSavesAcceptAnETagOnlyOnceAcrossServicesAndAliases(t *testing.
 				if err := os.Link(filepath.Join(root, "document.txt"), filepath.Join(root, "other", "alias.txt")); err != nil {
 					t.Fatal(err)
 				}
+				initial, err = services[0].ReadText(context.Background(), "/Files/document.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			start := make(chan struct{})
 			results := make(chan error, 32)

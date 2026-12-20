@@ -1,6 +1,7 @@
 package rootedio
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -13,6 +14,30 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestMutationsStopWhenConfiguredRootIsReplaced(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	disk := New(root)
+	defer disk.Close()
+	retired := root + "-retired"
+	if err := os.Rename(root, retired); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := disk.Mkdir(filepath.Join(root, "new"), 0o700); !errors.Is(err, unix.ESTALE) {
+		t.Fatalf("got %v, want ESTALE", err)
+	}
+	for _, dir := range []string{root, retired} {
+		if _, err := os.Stat(filepath.Join(dir, "new")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("unexpected mutation in %s: %v", dir, err)
+		}
+	}
+}
 
 func TestGIVEN_ReplacedParent_WHEN_Mutating_THEN_OutsideRootIsUnchanged(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()

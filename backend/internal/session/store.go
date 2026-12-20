@@ -1,12 +1,14 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"webfile/internal/identity"
@@ -17,13 +19,43 @@ const CookieName = "webfile_session"
 const SecureCookieName = "__Host-webfile_session"
 
 type Store struct {
-	state  *persistence.Store
-	ttl    time.Duration
-	secure bool
+	state    *persistence.Store
+	ttl      time.Duration
+	secure   bool
+	mu       sync.Mutex
+	watchers map[string]map[context.Context]context.CancelFunc
 }
 
 func New(ttl time.Duration, secure bool, state *persistence.Store) *Store {
-	return &Store{state: state, ttl: ttl, secure: secure}
+	return &Store{state: state, ttl: ttl, secure: secure, watchers: make(map[string]map[context.Context]context.CancelFunc)}
+}
+
+// Watch ties a long-lived request to the browser session that authorized it.
+func (s *Store) Watch(r *http.Request) (context.Context, func(), bool) {
+	key, ok := s.Key(r)
+	if !ok {
+		return nil, nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.state.GetSession(key)
+	if !ok || !time.Now().Before(rec.ExpiresAt) {
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), rec.ExpiresAt)
+	if s.watchers[key] == nil {
+		s.watchers[key] = make(map[context.Context]context.CancelFunc)
+	}
+	s.watchers[key][ctx] = cancel
+	return ctx, func() {
+		cancel()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.watchers[key], ctx)
+		if len(s.watchers[key]) == 0 {
+			delete(s.watchers, key)
+		}
+	}, true
 }
 
 func (s *Store) Create(w http.ResponseWriter, id identity.Identity) (string, error) {
@@ -97,10 +129,16 @@ func (s *Store) VerifyCSRF(r *http.Request) bool {
 }
 
 func (s *Store) Delete(w http.ResponseWriter, r *http.Request) error {
-	if cookie, err := r.Cookie(s.cookieName()); err == nil && cookie.Value != "" {
-		if err := s.state.DeleteSession(tokenHash(cookie.Value)); err != nil {
+	if key, ok := s.Key(r); ok {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if err := s.state.DeleteSession(key); err != nil {
 			return err
 		}
+		for _, cancel := range s.watchers[key] {
+			cancel()
+		}
+		delete(s.watchers, key)
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     s.cookieName(),

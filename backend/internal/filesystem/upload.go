@@ -16,8 +16,14 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"webfile/internal/clienterror"
 	"webfile/internal/rootedio"
 )
+
+const uploadPrefixBlockSize = 8 * 1024 * 1024
+
+var ErrUploadPrefixMismatch = clienterror.New("upload source prefix mismatch", clienterror.UploadPrefixMismatch)
 
 type UploadSession struct {
 	ID             string    `json:"id"`
@@ -32,7 +38,8 @@ type UploadSession struct {
 
 type uploadRecord struct {
 	UploadSession
-	TempName string `json:"temp_name"`
+	TempName        string `json:"temp_name"`
+	VerifiedAttempt string `json:"verified_attempt,omitempty"`
 }
 
 type UploadManager struct {
@@ -135,7 +142,7 @@ func (m *UploadManager) Init(ctx context.Context, virtualDir, filename string, s
 	return rec.UploadSession, nil
 }
 
-func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src io.Reader, length int64) (UploadSession, bool, error) {
+func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src io.Reader, length int64, attempt, prefix string) (UploadSession, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return UploadSession{}, false, err
 	}
@@ -178,15 +185,18 @@ func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src
 		rec.Offset = current
 		return rec.UploadSession, false, &UploadOffsetError{Expected: current}
 	}
-	if current+length > rec.Size {
+	if length > rec.Size-current {
 		return UploadSession{}, false, errors.New("chunk exceeds declared upload size")
 	}
-	f, err := os.OpenFile(tempPath, os.O_WRONLY, 0)
-	if err != nil {
-		return UploadSession{}, false, err
+	verifyPrefix := current > 0 && (attempt == "" || rec.VerifiedAttempt != attempt)
+	if verifyPrefix {
+		decoded, err := hex.DecodeString(prefix)
+		if err != nil || len(decoded) != sha256.Size {
+			return UploadSession{}, false, ErrUploadPrefixMismatch
+		}
 	}
-	if _, err := f.Seek(current, io.SeekStart); err != nil {
-		_ = f.Close()
+	f, err := m.disk.OpenFile(tempPath, os.O_RDWR, 0)
+	if err != nil {
 		return UploadSession{}, false, err
 	}
 	ctx, cancel = context.WithCancel(ctx)
@@ -200,11 +210,23 @@ func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src
 		}
 	})
 	// Keep one writer per upload, but do not hold the manager lock while
-	// reading a network body. Cancel can remove staging and cancel this read.
+	// checking the staged prefix or reading the network body.
 	m.mu.Unlock()
 	written, err := func() (int64, error) {
 		defer m.mu.Lock()
 		defer f.Close()
+		if verifyPrefix {
+			expected, err := uploadPrefixDigest(&uploadContextReader{ctx: ctx, reader: f}, current)
+			if err != nil {
+				return 0, err
+			}
+			if expected != prefix {
+				return 0, ErrUploadPrefixMismatch
+			}
+		}
+		if _, err := f.Seek(current, io.SeekStart); err != nil {
+			return 0, err
+		}
 		written, err := io.CopyN(f, &uploadContextReader{ctx: ctx, reader: src}, length)
 		if err != nil {
 			return written, err
@@ -222,6 +244,7 @@ func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src
 	}
 	rec.Offset = current + written
 	rec.UpdatedAt = time.Now().UTC()
+	rec.VerifiedAttempt = attempt
 	complete := rec.Offset == rec.Size
 	if complete {
 		_, destination, err := m.resolver.ResolveForCreate(rec.Path)
@@ -359,6 +382,23 @@ func (m *UploadManager) writeRecordLocked(rec uploadRecord) error {
 
 type UploadOffsetError struct {
 	Expected int64
+}
+
+// Hash each block before hashing the concatenated digests so the browser can
+// verify even a large staged prefix with bounded Web Crypto input buffers.
+func uploadPrefixDigest(reader io.Reader, length int64) (string, error) {
+	prefix := sha256.New()
+	block := sha256.New()
+	for remaining := length; remaining > 0; {
+		count := min(remaining, uploadPrefixBlockSize)
+		block.Reset()
+		if _, err := io.CopyN(block, reader, count); err != nil {
+			return "", err
+		}
+		_, _ = prefix.Write(block.Sum(nil))
+		remaining -= count
+	}
+	return hex.EncodeToString(prefix.Sum(nil)), nil
 }
 
 func (e *UploadOffsetError) Error() string {

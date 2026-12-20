@@ -56,7 +56,7 @@ type Manager struct {
 	readerDone chan struct{}
 	mu         sync.Mutex
 	dirs       map[string]*dirState
-	byWD       map[int]string
+	byWD       map[int]map[string]*dirState
 	closed     chan struct{}
 	once       sync.Once
 	polling    PollingMode
@@ -84,7 +84,7 @@ func New(options ...Options) (*Manager, error) {
 		file:       os.NewFile(uintptr(fd), "webfile-inotify"),
 		readerDone: make(chan struct{}),
 		dirs:       map[string]*dirState{},
-		byWD:       map[int]string{},
+		byWD:       make(map[int]map[string]*dirState),
 		closed:     make(chan struct{}),
 		polling:    opts.Polling,
 		interval:   opts.PollInterval,
@@ -138,12 +138,15 @@ func (m *Manager) Subscribe(dir string) (<-chan Event, func(), error) {
 		}
 		fingerprint, fingerprintErr := directoryFingerprint(dir)
 		if fingerprintErr != nil {
+			if watchErr == nil && len(m.byWD[wd]) == 0 {
+				_, _ = syscall.InotifyRmWatch(m.fd, uint32(wd))
+			}
 			return nil, nil, fmt.Errorf("snapshot %s: %w", dir, fingerprintErr)
 		}
 		state = &dirState{wd: wd, subs: map[chan Event]struct{}{}, fingerprint: fingerprint, poll: poll}
 		m.dirs[dir] = state
 		if watchErr == nil {
-			m.byWD[wd] = dir
+			m.addPathLocked(wd, dir, state)
 		} else {
 			state.wd = -1
 		}
@@ -167,8 +170,12 @@ func (m *Manager) Subscribe(dir string) (<-chan Event, func(), error) {
 			close(ch)
 			if state.refs <= 0 {
 				if state.wd >= 0 {
-					_, _ = syscall.InotifyRmWatch(m.fd, uint32(state.wd))
-					delete(m.byWD, state.wd)
+					paths := m.byWD[state.wd]
+					delete(paths, dir)
+					if len(paths) == 0 {
+						_, _ = syscall.InotifyRmWatch(m.fd, uint32(state.wd))
+						delete(m.byWD, state.wd)
+					}
 				}
 				if state.quietTimer != nil {
 					state.quietTimer.Stop()
@@ -304,24 +311,37 @@ func (m *Manager) loop() {
 
 func (m *Manager) invalidateWD(wd int, mask uint32) {
 	m.mu.Lock()
-	dir := m.byWD[wd]
-	state := m.dirs[dir]
-	lost := mask&(syscall.IN_MOVE_SELF|syscall.IN_DELETE_SELF|syscall.IN_IGNORED) != 0
-	if lost && state != nil && state.wd == wd {
+	paths := m.byWD[wd]
+	lost := mask&(syscall.IN_MOVE_SELF|syscall.IN_DELETE_SELF|syscall.IN_IGNORED|syscall.IN_UNMOUNT) != 0
+	if lost && len(paths) != 0 {
 		delete(m.byWD, wd)
-		state.wd = -1
-		if mask&syscall.IN_IGNORED == 0 {
+		for _, state := range paths {
+			state.wd = -1
+		}
+		if mask&(syscall.IN_IGNORED|syscall.IN_UNMOUNT) == 0 {
 			_, _ = syscall.InotifyRmWatch(m.fd, uint32(wd))
 		}
 	}
+	// Copy the subscriptions before releasing the lock. A subscriber can
+	// leave while we reattach watches after a directory moves.
+	states := make(map[string]*dirState, len(paths))
+	for dir, state := range paths {
+		states[dir] = state
+	}
 	m.mu.Unlock()
-	if dir == "" {
-		return
+	for dir, state := range states {
+		m.markDirty(dir, "invalidate")
+		if lost && m.restoreWatch(dir, state) {
+			m.Invalidate(dir, "invalidate")
+		}
 	}
-	m.markDirty(dir, "invalidate")
-	if lost && m.restoreWatch(dir, state) {
-		m.Invalidate(dir, "invalidate")
+}
+
+func (m *Manager) addPathLocked(wd int, dir string, state *dirState) {
+	if m.byWD[wd] == nil {
+		m.byWD[wd] = make(map[string]*dirState)
 	}
+	m.byWD[wd][dir] = state
 }
 
 func (m *Manager) restoreWatch(dir string, expected *dirState) bool {
@@ -341,7 +361,7 @@ func (m *Manager) restoreWatch(dir string, expected *dirState) bool {
 		return false
 	}
 	state.wd = wd
-	m.byWD[wd] = dir
+	m.addPathLocked(wd, dir, state)
 	return true
 }
 

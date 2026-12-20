@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -15,6 +16,61 @@ import (
 	"webfile/internal/identity"
 	"webfile/internal/thumbnailcache"
 )
+
+func TestStartingWorkerDoesNotBlockReadyWorker(t *testing.T) {
+	id, err := identity.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id.Home = t.TempDir()
+	wrapper := filepath.Join(id.Home, "slow-worker")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\ntouch starting\nexec sleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configuration := filepath.Join(id.Home, "config.json")
+	if err := os.WriteFile(configuration, []byte(`{"roots":[{"name":"Files","path":"{home}"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", fmt.Sprintf("@webfile-worker-ready-%d", os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	manager := NewManager(wrapper, configuration, t.TempDir(), "", "", thumbnailcache.NewAuthorizer())
+	defer manager.Close()
+	readyID := identity.Identity{UID: id.UID + 1}
+	ready := &Process{Socket: listener.Addr().String()}
+	manager.workers[readyID.UID] = ready
+	startup, stopStartup := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopStartup()
+	result := make(chan error, 1)
+	go func() {
+		_, err := manager.Ensure(startup, id)
+		result <- err
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(id.Home, "starting")); err == nil {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("startup finished before the ready-worker check: %v", err)
+		case <-startup.Done():
+			t.Fatal("slow worker did not start")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	request, stopRequest := context.WithTimeout(context.Background(), time.Second)
+	defer stopRequest()
+	got, err := manager.Ensure(request, readyID)
+	if err != nil || got != ready || request.Err() != nil {
+		t.Fatalf("ready worker was delayed: process=%v err=%v context=%v", got, err, request.Err())
+	}
+	stopStartup()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("startup returned %v after cancellation", err)
+	}
+}
 
 func TestWorkerExitHelper(t *testing.T) {
 	if os.Getenv("WEBFILE_WORKER_EXIT_HELPER") != "1" {

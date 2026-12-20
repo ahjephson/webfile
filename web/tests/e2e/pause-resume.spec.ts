@@ -1,6 +1,43 @@
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
+test('resuming a partial upload verifies the original file before appending', async ({ page }) => {
+  const fixture = await featureFixture(page, 'verified-upload')
+  const { csrf_token } = await (await page.request.get('/api/session')).json()
+  const headers = { 'X-WebFile-CSRF': csrf_token }
+  const file = { name: 'resume.txt', size: 8, last_modified: 123456789 }
+  const attempt_id = '12345678901234567890123456789012'
+  const init = await page.request.post('/api/fs/uploads/init', { headers, data: { dir: fixture.path, ...file, attempt_id } })
+  expect(init.ok()).toBe(true)
+  const { upload, operation } = await init.json()
+  const chunk = await page.request.put(`/api/fs/uploads/chunk?id=${upload.id}&offset=0&attempt_id=${attempt_id}`, {
+    headers: { ...headers, 'Content-Type': 'application/octet-stream' }, data: Buffer.from('ABCD'),
+  })
+  expect(chunk.ok()).toBe(true)
+  const interrupted = await page.request.post('/api/fs/uploads/failure', { headers, data: { id: operation.id, attempt_id } })
+  expect(interrupted.ok()).toBe(true)
+
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await expect(page).toHaveURL(new RegExp(`${encodeURIComponent(fixture.path.split('/').at(-1)!)}$`))
+  const select = async (content: string) => page.locator('input[type=file]').evaluate((input: HTMLInputElement, payload) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([payload.content], payload.name, { lastModified: payload.last_modified }))
+    input.files = transfer.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }, { ...file, content })
+  const responseForResume = () => page.waitForResponse(response => response.url().includes('/uploads/chunk?') && new URL(response.url()).searchParams.get('offset') === '4')
+  const rejected = responseForResume()
+  await select('DCBAEFGH')
+  expect((await rejected).status()).toBe(409)
+  await expect(page.getByText('The selected file does not match the partial upload.', { exact: false })).toBeVisible()
+  expect(await fixture.exists(`${fixture.path}/${file.name}`)).toBe(false)
+
+  const accepted = responseForResume()
+  await select('ABCDEFGH')
+  expect((await accepted).ok()).toBe(true)
+  expect(await fixture.read(`${fixture.path}/${file.name}`)).toBe('ABCDEFGH')
+})
+
 test('queued task actions stay in More actions while another task runs', async ({ page }) => {
   const move = {
     id: 'queued-move', kind: 'move', sources: ['/docs/report.txt'], destination: '/archive',

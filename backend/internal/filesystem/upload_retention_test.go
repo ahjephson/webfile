@@ -17,7 +17,7 @@ func TestUploadRetentionExpiresAbandonedStagingAndPreservesRecentResume(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := manager.Append(context.Background(), old.ID, 0, bytes.NewBufferString("ab"), 2); err != nil {
+	if _, _, err := manager.Append(context.Background(), old.ID, 0, bytes.NewBufferString("ab"), 2, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	record, err := manager.readRecordLocked(old.ID)
@@ -36,7 +36,7 @@ func TestUploadRetentionExpiresAbandonedStagingAndPreservesRecentResume(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := manager.Append(context.Background(), recent.ID, 0, bytes.NewBufferString("c"), 1); err != nil {
+	if _, _, err := manager.Append(context.Background(), recent.ID, 0, bytes.NewBufferString("c"), 1, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	orphan := filepath.Join(base, "0123456789abcdef0123456789abcdef-orphan.part")

@@ -112,6 +112,18 @@ interface UploadChunkResponse extends UploadInitResponse {
 }
 
 const uploadFailureMessage = 'The transfer was interrupted. Please try again to resume it.'
+const uploadChunkSize = 8 * 1024 * 1024
+
+async function uploadPrefixDigest(file: File, offset: number): Promise<string> {
+  if (!crypto.subtle) throw new Error('Resuming an upload requires HTTPS or localhost.')
+  const blockDigests = new Uint8Array(Math.ceil(offset / uploadChunkSize) * 32)
+  for (let start = 0, index = 0; start < offset; start += uploadChunkSize, index += 32) {
+    const block = await file.slice(start, Math.min(start + uploadChunkSize, offset)).arrayBuffer()
+    blockDigests.set(new Uint8Array(await crypto.subtle.digest('SHA-256', block)), index)
+  }
+  const digest = await crypto.subtle.digest('SHA-256', blockDigests)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 const failureStorageKey = appPath('pending-upload-failures-v1')
 const queuedStorageKey = appPath('prepared-uploads-v1')
 type PendingUploadFailure = { id: string; attempt_id: string }
@@ -384,7 +396,8 @@ export const api = {
       operation = initial.operation
       let currentOperation = initial.operation
       onProgress?.(operation)
-      const chunkSize = 8 * 1024 * 1024
+      const headers = new Headers({ 'Content-Type': 'application/octet-stream' })
+      if (upload.offset > 0) headers.set('X-WebFile-Upload-Prefix', await uploadPrefixDigest(file, upload.offset))
       // Even empty files and fully staged resumes need one publication request.
       for (;;) {
         if (currentOperation.paused) {
@@ -396,12 +409,12 @@ export const api = {
           onProgress?.(latest)
           continue
         }
-        const end = Math.min(upload.offset + chunkSize, upload.size)
+        const end = Math.min(upload.offset + uploadChunkSize, upload.size)
         const query = new URLSearchParams({ id: upload.id, offset: String(upload.offset), attempt_id: currentOperation.attempt_id ?? attempt })
         let result: UploadChunkResponse
         try {
           result = await request<UploadChunkResponse>(`/api/fs/uploads/chunk?${query}`, {
-            method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(upload.offset, end),
+            method: 'PUT', headers, body: file.slice(upload.offset, end),
           })
         } catch (error) {
           if (error instanceof ApiError && error.code === 'operation_paused') {
@@ -411,6 +424,7 @@ export const api = {
           }
           throw error
         }
+        headers.delete('X-WebFile-Upload-Prefix')
         upload = result.upload
         operation = result.operation
         currentOperation = result.operation

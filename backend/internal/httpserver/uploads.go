@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"webfile/internal/clienterror"
 	"webfile/internal/filesystem"
 	"webfile/internal/operations"
 )
@@ -101,13 +102,17 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 				err = errors.New("upload failed unexpectedly")
 			}
 		}()
-		return s.uploads.Append(r.Context(), id, offset, body, length)
+		return s.uploads.Append(r.Context(), id, offset, body, length, observed.AttemptID, r.Header.Get("X-WebFile-Upload-Prefix"))
 	}()
 	if err != nil {
 		if s.ops != nil && !s.uploads.Active(id) {
 			s.ops.FailExternal("upload-"+id, observed.UpdatedAt, err)
 		}
 		var offsetErr *filesystem.UploadOffsetError
+		if errors.Is(err, filesystem.ErrUploadPrefixMismatch) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": clienterror.Text(err), "code": "upload_prefix_mismatch"})
+			return
+		}
 		if errors.As(err, &offsetErr) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error":           offsetErr.Error(),

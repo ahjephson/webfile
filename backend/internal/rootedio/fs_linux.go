@@ -47,9 +47,7 @@ func (d *FS) Close() error {
 }
 
 func (d *FS) anchor(path string) (*os.File, error) {
-	if root := d.roots[path]; root != nil {
-		return root, nil
-	}
+	root := d.roots[path]
 	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
@@ -66,8 +64,38 @@ func (d *FS) anchor(path string) (*os.File, error) {
 		fd = next
 	}
 	file := os.NewFile(uintptr(fd), path)
+	if root != nil {
+		defer file.Close()
+		matches, err := sameRoot(fd, int(root.Fd()))
+		if err != nil {
+			return nil, err
+		}
+		if !matches {
+			return nil, &os.PathError{Op: "configured root changed", Path: path, Err: unix.ESTALE}
+		}
+		return root, nil
+	}
 	d.roots[path] = file
 	return file, nil
+}
+
+func sameRoot(current, pinned int) (bool, error) {
+	const fields = unix.STATX_INO | unix.STATX_MNT_ID
+	var currentStat, pinnedStat unix.Statx_t
+	if unix.Statx(current, "", unix.AT_EMPTY_PATH, fields, &currentStat) == nil && currentStat.Mask&fields == fields &&
+		unix.Statx(pinned, "", unix.AT_EMPTY_PATH, fields, &pinnedStat) == nil && pinnedStat.Mask&fields == fields {
+		return currentStat.Ino == pinnedStat.Ino && currentStat.Mnt_id == pinnedStat.Mnt_id &&
+			currentStat.Dev_major == pinnedStat.Dev_major && currentStat.Dev_minor == pinnedStat.Dev_minor, nil
+	}
+	// Older kernels and syscall filters may not expose the mount ID.
+	var currentFile, pinnedFile unix.Stat_t
+	if err := unix.Fstat(current, &currentFile); err != nil {
+		return false, err
+	}
+	if err := unix.Fstat(pinned, &pinnedFile); err != nil {
+		return false, err
+	}
+	return currentFile.Dev == pinnedFile.Dev && currentFile.Ino == pinnedFile.Ino, nil
 }
 
 func (d *FS) parent(path string) (*os.File, string, error) {

@@ -164,7 +164,8 @@ func (s *Service) Search(ctx context.Context, request SearchRequest, emit func(S
 					if err := walk(child, depth+1); err != nil {
 						return err
 					}
-					if update.Truncated {
+					if update.Scanned >= 100000 || matches >= 1000 {
+						update.Truncated = true
 						return nil
 					}
 				}

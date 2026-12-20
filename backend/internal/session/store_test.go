@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -9,6 +10,54 @@ import (
 	"webfile/internal/identity"
 	"webfile/internal/persistence"
 )
+
+func TestSessionWatchEndsOnLogoutOrExpiry(t *testing.T) {
+	for _, name := range []string{"logout", "expiry"} {
+		t.Run(name, func(t *testing.T) {
+			state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			store := New(time.Hour, false, state)
+			response := httptest.NewRecorder()
+			if _, err := store.Create(response, identity.Identity{Username: "user"}); err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest("GET", "/api/fs/ws", nil)
+			request.AddCookie(response.Result().Cookies()[0])
+			if name == "expiry" {
+				key, _ := store.Key(request)
+				if err := state.PutSession(key, persistence.SessionRecord{Username: "user", ExpiresAt: time.Now().Add(100 * time.Millisecond)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, release, ok := store.Watch(request)
+			if !ok {
+				t.Fatal("valid session could not be watched")
+			}
+			defer release()
+			want := context.DeadlineExceeded
+			if name == "logout" {
+				want = context.Canceled
+				if err := store.Delete(httptest.NewRecorder(), request); err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				if ctx.Err() != want {
+					t.Fatalf("got %v, want %v", ctx.Err(), want)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("session watch remained active")
+			}
+			if _, release, ok := store.Watch(request); ok {
+				release()
+				t.Fatal("ended session could still be watched")
+			}
+		})
+	}
+}
 
 func TestSessionSurvivesStateReopen(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")

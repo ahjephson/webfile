@@ -46,7 +46,7 @@ func TestCrossDiskUploadPublicationAllowsOtherUploadsAndCancellation(t *testing.
 	defer release.Do(func() { close(gate.release) })
 	appended := make(chan error, 1)
 	go func() {
-		_, _, err := manager.Append(gate, upload.ID, 0, bytes.NewReader([]byte("x")), 1)
+		_, _, err := manager.Append(gate, upload.ID, 0, bytes.NewReader([]byte("x")), 1, "", "")
 		appended <- err
 	}()
 	select {

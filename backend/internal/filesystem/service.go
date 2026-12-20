@@ -384,6 +384,13 @@ func (s *Service) WriteText(ctx context.Context, virtualPath string, content []b
 			if ifMatch != "" && ifMatch != etag(st) {
 				return FileContent{}, ErrConflict
 			}
+			current, err := s.resolver.disk.Stat(abs)
+			if errors.Is(err, fs.ErrNotExist) || (err == nil && !os.SameFile(st, current)) {
+				return FileContent{}, ErrConflict
+			}
+			if err != nil {
+				return FileContent{}, err
+			}
 			if err := writeLinkedFile(file, content); err != nil {
 				return FileContent{}, err
 			}
@@ -413,6 +420,18 @@ func (s *Service) WriteText(ctx context.Context, virtualPath string, content []b
 		}
 		if err := tmp.Close(); err != nil {
 			return FileContent{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return FileContent{}, err
+		}
+		if ifMatch != "" {
+			latest, err := s.resolver.disk.Stat(abs)
+			if errors.Is(err, fs.ErrNotExist) || (err == nil && etag(latest) != ifMatch) {
+				return FileContent{}, ErrConflict
+			}
+			if err != nil {
+				return FileContent{}, err
+			}
 		}
 		if err := s.resolver.disk.Rename(tmpName, abs); err != nil {
 			return FileContent{}, err
@@ -598,7 +617,11 @@ func toEntry(parentVirtual, name string, st os.FileInfo) Entry {
 }
 
 func etag(st os.FileInfo) string {
-	return `"` + strconv.FormatInt(st.Size(), 16) + `-` + strconv.FormatInt(st.ModTime().UnixNano(), 16) + `"`
+	version := strconv.FormatInt(st.Size(), 16) + `-` + strconv.FormatInt(st.ModTime().UnixNano(), 16)
+	if stat, ok := st.Sys().(*syscall.Stat_t); ok {
+		version += fmt.Sprintf("-%x-%x-%x-%x", stat.Dev, stat.Ino, stat.Ctim.Sec, stat.Ctim.Nsec)
+	}
+	return `"` + version + `"`
 }
 
 func FormatBytes(n int64) string {

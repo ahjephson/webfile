@@ -4,12 +4,42 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestWriteTextRejectsReplacementWithSameSizeAndModifiedTime(t *testing.T) {
+	service, root := testService(t)
+	name := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(name, []byte("before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := service.ReadText(context.Background(), "/Files/notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(root, "replacement.txt")
+	if err := os.WriteFile(replacement, []byte("edited"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(replacement, loaded.Modified, loaded.Modified); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.WriteText(context.Background(), "/Files/notes.txt", []byte("new"), loaded.ETag, false); !errors.Is(err, ErrConflict) {
+		t.Fatalf("got %v, want conflict", err)
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || string(data) != "edited" {
+		t.Fatalf("replacement content=%q err=%v", data, err)
+	}
+}
 
 func TestWriteTextPreservesHardLinkIdentity(t *testing.T) {
 	target, root := testService(t)

@@ -10,6 +10,47 @@ import (
 	"time"
 )
 
+func TestWatchAliasesShareEventsUntilLastSubscriptionCloses(t *testing.T) {
+	dir := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := New(Options{Polling: PollingDisabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	originalEvents, closeOriginal, err := manager.Subscribe(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeOriginal()
+	aliasEvents, closeAlias, err := manager.Subscribe(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAlias()
+	wait := func(events <-chan Event) {
+		t.Helper()
+		select {
+		case <-events:
+		case <-time.After(2 * time.Second):
+			t.Fatal("shared watch stopped sending events")
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dir, "first"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wait(originalEvents)
+	wait(aliasEvents)
+	closeAlias()
+	if err := os.Mkdir(filepath.Join(dir, "second"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wait(originalEvents)
+}
+
 func TestWatchingReplacementDirectoryContinuesInvalidating(t *testing.T) {
 	for _, polling := range []PollingMode{PollingAuto, PollingDisabled} {
 		for _, replacement := range []string{"rename", "delete"} {

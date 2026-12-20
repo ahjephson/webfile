@@ -227,6 +227,15 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
+	if s.opts.AuthMode != "none" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		ctx, release, ok := s.opts.Sessions.Watch(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+			return
+		}
+		defer release()
+		r = r.WithContext(ctx)
+	}
 	process := (*worker.Process)(nil)
 	state, elevated := s.elevationForRequest(r)
 	if elevated {

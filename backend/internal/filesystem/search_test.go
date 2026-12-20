@@ -6,8 +6,38 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestSearchDepthLimitStillSearchesLaterBranches(t *testing.T) {
+	service, root := testService(t)
+	deep := filepath.Join(root, "branches", "deep")
+	shallow := filepath.Join(root, "branches", "shallow")
+	if err := os.MkdirAll(deep+strings.Repeat("/nested", 65), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(shallow, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shallow, "target.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	var terminal SearchUpdate
+	if err := service.Search(context.Background(), SearchRequest{Path: "/Files", Query: "target"}, func(update SearchUpdate) error {
+		if update.Entry != nil && update.Entry.Path == "/Files/branches/shallow/target.txt" {
+			found = true
+		}
+		terminal = update
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !found || !terminal.Truncated || !terminal.Done {
+		t.Fatalf("found=%v terminal=%+v", found, terminal)
+	}
+}
 
 func TestSearchStreamsScopedMatchesWithoutFollowingLinksOrExclusions(t *testing.T) {
 	root := t.TempDir()
