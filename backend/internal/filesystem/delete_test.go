@@ -78,6 +78,45 @@ func TestRecursiveDeleteStopsWhenConfiguredRootIsReplaced(t *testing.T) {
 	}
 }
 
+func TestRecursiveDeleteLeavesReplacementSubdirectoryIntact(t *testing.T) {
+	for _, entries := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d original entries", entries), func(t *testing.T) {
+			service, root := testService(t)
+			tree, retired := filepath.Join(root, "tree"), filepath.Join(root, "retired")
+			if err := os.Mkdir(tree, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for i := range entries {
+				if err := os.WriteFile(filepath.Join(tree, fmt.Sprint(i)), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var removed int64
+			err := service.DeleteWithProgress(context.Background(), "/Files/tree", func(count int64) {
+				removed = count
+				if count != 1 {
+					return
+				}
+				if err := os.Rename(tree, retired); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(tree, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if !errors.Is(err, unix.ESTALE) || removed != 1 {
+				t.Fatalf("removed %d entries, err=%v; want 1 and a stale directory error", removed, err)
+			}
+			if remaining, err := os.ReadDir(retired); err != nil || len(remaining) != entries-1 {
+				t.Fatalf("retired directory changed: %v, %v", remaining, err)
+			}
+			if _, err := os.Stat(tree); err != nil {
+				t.Fatalf("replacement directory disappeared: %v", err)
+			}
+		})
+	}
+}
+
 func TestDeleteStreamsAllChildrenAndDoesNotFollowLinks(t *testing.T) {
 	service, root := testService(t)
 	for _, directory := range []string{"tree/a", "tree/b"} {
