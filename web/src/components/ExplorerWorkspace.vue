@@ -10,8 +10,9 @@ const props = defineProps<{
   elevationAvailable: boolean
   elevated: boolean
   elevationExpiresAt?: string
+  sessionExpired?: boolean
 }>()
-const emit = defineEmits<{ logout: []; requestElevation: []; dropElevation: [] }>()
+const emit = defineEmits<{ logout: []; requestElevation: []; dropElevation: []; connectionLost: [] }>()
 const workspace = createExplorerWorkspace()
 provide(explorerWorkspaceKey, workspace)
 provideFileOperations()
@@ -93,6 +94,7 @@ onBeforeUnmount(() => { workspace.drag.value = null })
           v-bind="props" :pane-id="pane" :pane-position="index === 0 ? 'left' : 'right'" :pane-visible="workspace.split.value || workspace.activePane.value === pane"
           class="min-w-0" :style="{ flex: workspace.split.value && index === 0 ? `0 0 calc(${ratio}% - 4px)` : '1 1 0%' }"
           @logout="emit('logout')" @request-elevation="emit('requestElevation')" @drop-elevation="emit('dropElevation')"
+          @connection-lost="emit('connectionLost')"
         />
         <div v-if="workspace.split.value && index === 0" class="webfile-pane-divider shrink-0 bg-zinc-800 hover:bg-sky-600 focus:bg-sky-600"
           role="separator" tabindex="0" aria-label="Resize panes" :aria-orientation="stacked ? 'horizontal' : 'vertical'"

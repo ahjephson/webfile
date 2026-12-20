@@ -28,7 +28,7 @@ import { useRealtime } from '@/composables/useRealtime'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useExplorerSelection } from '@/composables/useExplorerSelection'
 import { useExplorerNavigation } from '@/composables/useExplorerNavigation'
-import { useFileOperations } from '@/composables/useFileOperations'
+import { canDiscardUpload, useFileOperations } from '@/composables/useFileOperations'
 import { useFilenameSearch } from '@/composables/useFilenameSearch'
 import NewDocumentDialog from '@/components/NewDocumentDialog.vue'
 import NameDialog from '@/components/NameDialog.vue'
@@ -54,6 +54,7 @@ const props = defineProps<{
   elevationAvailable: boolean
   elevated: boolean
   elevationExpiresAt?: string
+  sessionExpired?: boolean
   paneId: PaneId
   panePosition: PaneId
   paneVisible: boolean
@@ -71,6 +72,7 @@ const emit = defineEmits<{
   logout: []
   requestElevation: []
   dropElevation: []
+  connectionLost: []
 }>()
 const toast = useToast()
 const confirm = useAppConfirm()
@@ -341,6 +343,7 @@ const {
   },
   onOperation: handleOperationUpdate,
   onThumbnailJob: updateThumbnailJob,
+  onDisconnected: () => emit('connectionLost'),
   onConnected: () => {
     void Promise.all([loadOperations(), loadThumbnailJobs()]).then(() => restorePasswordPrompt())
   },
@@ -576,7 +579,7 @@ onMounted(async () => {
   }
   await nextTick()
   navigationReady = true
-  if (props.paneVisible) startRealtime(currentPath.value)
+  if (props.paneVisible && !props.sessionExpired) startRealtime(currentPath.value)
   breadcrumbResizeObserver = new ResizeObserver(scrollBreadcrumbToEnd)
   if (breadcrumbScroll.value) breadcrumbResizeObserver.observe(breadcrumbScroll.value)
   // Font and icon metrics can change the trail width without resizing its viewport.
@@ -618,7 +621,7 @@ watch(currentPath, () => { void scrollBreadcrumbToEnd() }, { flush: 'post' })
 
 watch(() => props.paneVisible, visible => {
   if (!navigationReady) return
-  if (visible) { startRealtime(currentPath.value); void refresh(true, true) }
+  if (visible && !props.sessionExpired) { startRealtime(currentPath.value); void refresh(true, true) }
   else {
     listingShareable = false
     stopRealtime(); closeSearch()
@@ -632,12 +635,22 @@ watch(workspace.preferences, preferences => {
   if (preferences && preferencesLoaded) userPreferences.value = { ...preferences }
 })
 
+watch(() => props.sessionExpired, expired => {
+  if (expired) {
+    stopRealtime()
+    closeSearch()
+  } else if (props.paneVisible) {
+    startRealtime(currentPath.value)
+    void refresh(true, true)
+  }
+})
+
 watch(() => props.elevated, () => {
   if (!navigationReady) return
   hashFileRequest++
   closeSearch()
   stopRealtime()
-  if (props.paneVisible) startRealtime(currentPath.value)
+  if (props.paneVisible && !props.sessionExpired) startRealtime(currentPath.value)
   queuedVideoThumbnailVersions.clear()
   thumbnailJobs.value = []
   void refresh(true)
@@ -1455,18 +1468,19 @@ function clearOperationHistory() {
 }
 
 function removeOperationHistory(operation: FileOperation) {
+  const discardUpload = canDiscardUpload(operation)
   confirm.require({
-    header: 'Remove task from history',
-    message: 'Remove this task from history? This also removes its Undo action. Your files stay in place.',
+    header: discardUpload ? 'Discard partial upload' : 'Remove task from history',
+    message: discardUpload ? 'Discard the uploaded part and remove the task from history? You can then upload the file from the beginning.' : 'Remove this task from history? This also removes its Undo action. Your files stay in place.',
     icon: 'pi pi-exclamation-triangle',
     rejectLabel: 'Cancel',
-    acceptLabel: 'Remove',
+    acceptLabel: discardUpload ? 'Discard partial upload' : 'Remove',
     acceptProps: { severity: 'danger' },
     accept: async () => {
       try {
         await removeFinishedOperation(operation.id)
       } catch (err) {
-        showError(err, 'Could not remove task from history')
+        showError(err, discardUpload ? 'Could not discard partial upload' : 'Could not remove task from history')
         return false
       }
     },
@@ -1866,7 +1880,7 @@ function handleDetailsShortcut(event: KeyboardEvent): boolean {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !isActive.value || !props.paneVisible) return
+  if (event.defaultPrevented || !isActive.value || !props.paneVisible || props.sessionExpired) return
   if (handleDetailsShortcut(event)) return
   if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
   const key = event.key.toLowerCase()
@@ -2294,7 +2308,7 @@ function operationLabel(value: string) {
     />
     <ConflictDialog v-if="isPrimary" v-model:visible="conflictVisible" :operation="conflictOperation" :busy="conflictBusy" :error="conflictError" @submit="resolveConflict" @cancel="cancelConflictTask" />
     <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" @save="saveSettings" />
-    <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
+    <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible && !sessionExpired" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
     <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @update:visible="setPreviewVisible" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
     <ExtractDialog v-model:visible="extractVisible" :archive-name="extractTargets.length === 1 ? extractTargets[0].name : `${extractTargets.length} archives`" :archive-names="extractTargets.map(entry => entry.name)" :destination="extractDestination" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />
     <ArchivePasswordDialog v-if="isPrimary" v-model:visible="extractPasswordVisible" :archive-name="extractTarget?.name ?? ''" :busy="passwordBusy" :error="extractPasswordError" @submit="submitExtractionPassword" @dismiss="extractPasswordVisible = false" @cancel="cancelPasswordPrompt" @after-hide="onArchivePasswordAfterHide" />

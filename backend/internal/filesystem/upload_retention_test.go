@@ -102,3 +102,27 @@ func TestUploadRetentionPreservesActiveWriterAndDiscardRemovesCheckpoint(t *test
 		}
 	}
 }
+
+func TestRemovingOldUploadHistoryPreservesNewlyClaimedStaging(t *testing.T) {
+	resolver, _ := NewResolver([]Root{{Name: "Files", Path: t.TempDir()}})
+	manager := NewUploadManager(resolver, t.TempDir())
+	ctx := context.Background()
+	partial, err := manager.Init(ctx, "/Files", "resume.bin", 4, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial, _, err = manager.Append(ctx, partial.ID, 0, bytes.NewBufferString("ab"), 2, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := manager.Init(ctx, "/Files", "resume.bin", 4, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.DiscardBefore(claimed.ID, partial.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(manager.recordPath(claimed.ID)); err != nil {
+		t.Fatalf("new attempt lost its checkpoint: %v", err)
+	}
+}

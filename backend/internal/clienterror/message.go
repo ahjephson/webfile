@@ -12,24 +12,25 @@ import (
 type Message string
 
 const (
-	Unknown              Message = "The operation could not be completed. Please try again or contact your administrator."
-	NotFound             Message = "The file or folder no longer exists."
-	Permission           Message = "You do not have permission to access this file or folder."
-	Exists               Message = "The destination already exists or has changed. Refresh the folder and try again."
-	NoSpace              Message = "There is not enough free disk space to complete the operation."
-	Quota                Message = "Your storage quota has been reached."
-	ReadOnly             Message = "The destination is read-only."
-	InvalidPath          Message = "The file or folder path is not valid."
-	NotDirectory         Message = "The selected destination is not a folder."
-	TooLarge             Message = "The file is too large to open in the editor."
-	Cancelled            Message = "The operation was cancelled."
-	Timeout              Message = "The operation timed out. Please try again."
-	Incomplete           Message = "The transfer was interrupted. Please try again to resume it."
-	Recovery             Message = "Some files have been retained for recovery. Contact your administrator before retrying."
-	Cleanup              Message = "Cleanup could not be completed. Some files may remain; contact your administrator."
-	Unavailable          Message = "Tasks are currently unavailable. Please try again."
-	UndoChanged          Message = "Undo stopped because files or folders changed. Review the remaining items."
-	UploadPrefixMismatch Message = "The selected file does not match the partial upload. Select the original file or cancel the partial upload to start over."
+	Unknown                   Message = "The operation could not be completed. Please try again or contact your administrator."
+	NotFound                  Message = "The file or folder no longer exists."
+	Permission                Message = "You do not have permission to access this file or folder."
+	Exists                    Message = "The destination already exists or has changed. Refresh the folder and try again."
+	NoSpace                   Message = "There is not enough free disk space to complete the operation."
+	Quota                     Message = "Your storage quota has been reached."
+	ReadOnly                  Message = "The destination is read-only."
+	InvalidPath               Message = "The file or folder path is not valid."
+	NotDirectory              Message = "The selected destination is not a folder."
+	TooLarge                  Message = "The file is too large to open in the editor."
+	Cancelled                 Message = "The operation was cancelled."
+	Timeout                   Message = "The operation timed out. Please try again."
+	Incomplete                Message = "The transfer was interrupted. Please try again to resume it."
+	Recovery                  Message = "Some files have been retained for recovery. Contact your administrator before retrying."
+	Cleanup                   Message = "Cleanup could not be completed. Some files may remain; contact your administrator."
+	Unavailable               Message = "Tasks are currently unavailable. Please try again."
+	UndoChanged               Message = "Undo stopped because files or folders changed. Review the remaining items."
+	UploadPrefixMismatch      Message = "The selected file does not match the partial upload. Select the original file or discard the partial upload in task history to start over."
+	EditorExchangeUnavailable Message = "This filesystem cannot check for changes during replacement. Save a new file or choose Overwrite to replace the current file."
 
 	ArchiveWithinSource      Message = "Choose an archive destination outside the folders being compressed."
 	ArchiveDuplicateNames    Message = "Selected items share a name. Rename one or compress them separately."
@@ -90,7 +91,7 @@ func Stored(text string) string {
 	switch Message(text) {
 	case "", Unknown, NotFound, Permission, Exists, NoSpace, Quota, ReadOnly,
 		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete,
-		Recovery, Cleanup, Unavailable, UndoChanged, UploadPrefixMismatch, ArchiveWithinSource, ArchiveDuplicateNames,
+		Recovery, Cleanup, Unavailable, UndoChanged, UploadPrefixMismatch, EditorExchangeUnavailable, ArchiveWithinSource, ArchiveDuplicateNames,
 		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable:
 		return text
 	default:

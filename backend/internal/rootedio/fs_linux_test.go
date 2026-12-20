@@ -39,6 +39,32 @@ func TestMutationsStopWhenConfiguredRootIsReplaced(t *testing.T) {
 	}
 }
 
+func TestBlockedRootDoesNotHoldUpAnotherRoot(t *testing.T) {
+	blocked, available := t.TempDir(), t.TempDir()
+	disk := New(blocked, available)
+	defer disk.Close()
+	// Hold the lock used while the first root is being validated.
+	disk.roots[blocked].mu.Lock()
+	blockedResult := make(chan error, 1)
+	go func() { blockedResult <- disk.Mkdir(filepath.Join(blocked, "pending"), 0o700) }()
+	defer func() {
+		disk.roots[blocked].mu.Unlock()
+		if err := <-blockedResult; err != nil {
+			t.Error(err)
+		}
+	}()
+	availableResult := make(chan error, 1)
+	go func() { availableResult <- disk.Mkdir(filepath.Join(available, "created"), 0o700) }()
+	select {
+	case err := <-availableResult:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("available root waited for blocked root")
+	}
+}
+
 func TestGIVEN_ReplacedParent_WHEN_Mutating_THEN_OutsideRootIsUnchanged(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	parent := filepath.Join(root, "parent")

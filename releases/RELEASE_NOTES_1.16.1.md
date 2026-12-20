@@ -4,9 +4,9 @@
 
 - Restored thumbnail cache and socket access for packaged systemd installations.
 - Filesystem workers stop using a configured root if its directory is replaced. Restart the affected worker or `webfile-launcher.service` after replacing or remounting a root.
-- Live connections close when their WebFile session expires or signs out. Starting one account's worker no longer delays requests to another account's ready worker.
-- Resuming an upload checks that the selected file matches the staged bytes before appending. Refresh open WebFile tabs after upgrading. Existing partial uploads can resume with the original file.
-- Editor saves detect same-size file replacements and check the file version again after staging the save.
+- When a WebFile session expires, sign in again to resume work. The editor keeps unsaved text in the open tab. Starting one account's worker no longer delays requests to another account's ready worker.
+- Resuming an upload checks that the selected file matches the staged bytes before appending. Refresh open WebFile tabs after upgrading. Resume with the original file or use **Discard partial upload** in task history to start over.
+- Editor saves verify the file they replace. If the filesystem cannot perform a checked replacement, choose **Save as** or explicitly confirm **Overwrite**.
 - Live directory updates continue when two paths refer to the same directory, and filename search continues in other branches when it reaches the depth limit in one branch.
 
 ## Deployment

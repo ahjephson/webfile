@@ -31,6 +31,7 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const conflict = ref(false)
+const exchangeWarning = ref('')
 const saveAsPath = ref('')
 const currentPath = ref('')
 const newDocument = ref(false)
@@ -144,6 +145,7 @@ async function save(options?: { force?: boolean; path?: string; createOnly?: boo
   const submittedContent = content.value
   saving.value = true
   error.value = ''
+  exchangeWarning.value = ''
   try {
     const target = options?.path ?? currentPath.value
     const createOnly = options?.createOnly ?? newDocument.value
@@ -167,6 +169,9 @@ async function save(options?: { force?: boolean; path?: string; createOnly?: boo
     emit('saved', target)
   } catch (err) {
     if (err instanceof ApiError && err.status === 412) {
+      conflict.value = true
+    } else if (err instanceof ApiError && err.code === 'editor_exchange_unavailable') {
+      exchangeWarning.value = err.message
       conflict.value = true
     } else {
       error.value = messageOf(err)
@@ -324,10 +329,10 @@ function messageOf(err: unknown): string {
     </footer>
   </section>
 
-  <Dialog v-model:visible="conflict" :busy="saving" confirmation modal header="The target changed" :style="{ width: 'min(34rem, 92vw)' }">
+  <Dialog v-model:visible="conflict" :busy="saving" confirmation modal :header="exchangeWarning ? 'Confirm replacement' : 'The target changed'" :style="{ width: 'min(34rem, 92vw)' }">
     <div class="space-y-4">
       <p class="text-sm text-zinc-300">
-        The target now exists or changed since it was opened. Nothing has been overwritten.
+        {{ exchangeWarning || 'The target now exists or changed since it was opened. Nothing has been overwritten.' }}
       </p>
       <div class="space-y-2">
         <label class="block text-sm font-medium">Save as</label>

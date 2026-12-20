@@ -247,9 +247,9 @@ export const api = {
     return request<HealthStatus>('/api/health')
   },
 
-  async session() {
-    const status = await request<SessionStatus>('/api/session')
-    setCSRF(status.csrf_token)
+  async session(signal?: AbortSignal) {
+    const status = await request<SessionStatus>('/api/session', { signal })
+    if (!signal?.aborted) setCSRF(status.csrf_token)
     return status
   },
 

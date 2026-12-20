@@ -6,6 +6,7 @@ import Menu from 'primevue/menu'
 import type { MenuItem } from 'primevue/menuitem'
 import OperationDetails from './OperationDetails.vue'
 import type { FileOperation, VideoThumbnailJob } from '@/types/files'
+import { canDiscardUpload } from '@/composables/useFileOperations'
 
 const props = defineProps<{
   visible: boolean
@@ -389,7 +390,8 @@ function formatDate(value?: string) {
                 <div class="flex items-start justify-end gap-1" data-task-actions>
                   <Button v-if="canUndo(operation)" label="Undo" icon="pi pi-undo" size="small" severity="secondary" text :aria-label="`Undo ${label(operation)}`" @click="emit('undo', operation)" />
                   <Button v-if="operation.kind === 'archive' && operation.state === 'completed' && operation.phase === 'completed'" v-tooltip.left="'Download archive'" icon="pi pi-download" size="small" severity="success" text :aria-label="`Download ${label(operation)}`" @click="emit('download', operation)" />
-                  <Button v-tooltip.left="'Remove from history'" icon="pi pi-times" size="small" severity="secondary" text :aria-label="`Remove ${label(operation)} from history`" @click="emit('remove-history', operation)" />
+                  <Button v-if="canDiscardUpload(operation)" label="Discard partial upload" size="small" severity="secondary" text @click="emit('remove-history', operation)" />
+                  <Button v-else v-tooltip.left="'Remove from history'" icon="pi pi-times" size="small" severity="secondary" text :aria-label="`Remove ${label(operation)} from history`" @click="emit('remove-history', operation)" />
                 </div>
                 <span class="self-end rounded px-2 py-0.5 text-xs capitalize" data-task-status :class="{
                     'webfile-status-success': operation.state === 'completed',

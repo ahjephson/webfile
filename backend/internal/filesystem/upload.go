@@ -106,7 +106,9 @@ func (m *UploadManager) Init(ctx context.Context, virtualDir, filename string, s
 			}
 			rec.Offset = st.Size()
 			rec.UpdatedAt = time.Now().UTC()
-			_ = m.writeRecordLocked(rec)
+			if err := m.writeRecordLocked(rec); err != nil {
+				return UploadSession{}, err
+			}
 			return rec.UploadSession, nil
 		}
 	}

@@ -47,7 +47,7 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 			return removeArchiveArtifacts(archiveDir, operation.ID)
 		}
 		if operation.Kind == "upload" && uploads != nil {
-			return uploads.Discard(strings.TrimPrefix(operation.ID, "upload-"))
+			return uploads.DiscardBefore(strings.TrimPrefix(operation.ID, "upload-"), operation.UpdatedAt)
 		}
 		return nil
 	})
@@ -418,6 +418,8 @@ func writeError(w http.ResponseWriter, err error) {
 	slog.Error("request failed", slog.String("err", err.Error()))
 	message := clienterror.Text(err)
 	switch {
+	case message == string(clienterror.EditorExchangeUnavailable):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": message, "code": "editor_exchange_unavailable"})
 	case errors.Is(err, filesystem.ErrConflict):
 		writeJSON(w, http.StatusPreconditionFailed, map[string]string{"error": message, "code": "conflict"})
 	case errors.Is(err, filesystem.ErrTooLarge):

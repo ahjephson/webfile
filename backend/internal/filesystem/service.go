@@ -391,6 +391,9 @@ func (s *Service) WriteText(ctx context.Context, virtualPath string, content []b
 			if err != nil {
 				return FileContent{}, err
 			}
+			if ifMatch != "" && etag(current) != ifMatch {
+				return FileContent{}, ErrConflict
+			}
 			if err := writeLinkedFile(file, content); err != nil {
 				return FileContent{}, err
 			}
@@ -405,7 +408,11 @@ func (s *Service) WriteText(ctx context.Context, virtualPath string, content []b
 			return FileContent{}, err
 		}
 		tmpName := tmp.Name()
-		defer s.resolver.disk.Remove(tmpName)
+		defer func() {
+			if tmpName != "" {
+				_ = s.resolver.disk.Remove(tmpName)
+			}
+		}()
 		if err := copyReplacementMetadata(s.resolver.disk, abs, tmp, st); err != nil {
 			_ = tmp.Close()
 			return FileContent{}, err
@@ -425,15 +432,15 @@ func (s *Service) WriteText(ctx context.Context, virtualPath string, content []b
 			return FileContent{}, err
 		}
 		if ifMatch != "" {
-			latest, err := s.resolver.disk.Stat(abs)
-			if errors.Is(err, fs.ErrNotExist) || (err == nil && etag(latest) != ifMatch) {
-				return FileContent{}, ErrConflict
+			var retain bool
+			savedInfo, retain, err = publishEditorSave(s.resolver.disk, tmpName, abs, ifMatch, content, s.editorMaxBytes)
+			if retain {
+				tmpName = ""
 			}
-			if err != nil {
-				return FileContent{}, err
-			}
+		} else {
+			err = s.resolver.disk.Rename(tmpName, abs)
 		}
-		if err := s.resolver.disk.Rename(tmpName, abs); err != nil {
+		if err != nil {
 			return FileContent{}, err
 		}
 	}

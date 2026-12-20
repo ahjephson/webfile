@@ -19,38 +19,54 @@ import (
 )
 
 type FS struct {
-	mu    sync.Mutex
-	roots map[string]*os.File
+	roots map[string]*rootAnchor
+}
+
+type rootAnchor struct {
+	mu     sync.Mutex
+	file   *os.File
+	closed bool
 }
 
 func New(paths ...string) *FS {
-	disk := &FS{roots: make(map[string]*os.File)}
+	disk := &FS{roots: make(map[string]*rootAnchor)}
 	for _, path := range paths {
 		path = filepath.Clean(path)
-		disk.roots[path] = nil
-		_, _ = disk.anchor(path)
+		if disk.roots[path] != nil {
+			continue
+		}
+		root := &rootAnchor{}
+		disk.roots[path] = root
+		if fd, err := root.open(path); err == nil {
+			_ = unix.Close(fd)
+		}
 	}
 	return disk
 }
 
 func (d *FS) Close() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	var result error
-	for path, root := range d.roots {
-		if root != nil {
-			result = errors.Join(result, root.Close())
+	for _, root := range d.roots {
+		root.mu.Lock()
+		root.closed = true
+		if root.file != nil {
+			result = errors.Join(result, root.file.Close())
+			root.file = nil
 		}
-		delete(d.roots, path)
+		root.mu.Unlock()
 	}
 	return result
 }
 
-func (d *FS) anchor(path string) (*os.File, error) {
-	root := d.roots[path]
+func (root *rootAnchor) open(path string) (int, error) {
+	root.mu.Lock()
+	defer root.mu.Unlock()
+	if root.closed {
+		return -1, fs.ErrClosed
+	}
 	fd, err := unix.Open("/", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return -1, err
 	}
 	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
 		if part == "" {
@@ -59,24 +75,29 @@ func (d *FS) anchor(path string) (*os.File, error) {
 		next, openErr := unix.Openat(fd, part, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		unix.Close(fd)
 		if openErr != nil {
-			return nil, openErr
+			return -1, openErr
 		}
 		fd = next
 	}
-	file := os.NewFile(uintptr(fd), path)
-	if root != nil {
-		defer file.Close()
-		matches, err := sameRoot(fd, int(root.Fd()))
+	if root.file != nil {
+		matches, err := sameRoot(fd, int(root.file.Fd()))
 		if err != nil {
-			return nil, err
+			_ = unix.Close(fd)
+			return -1, err
 		}
 		if !matches {
-			return nil, &os.PathError{Op: "configured root changed", Path: path, Err: unix.ESTALE}
+			_ = unix.Close(fd)
+			return -1, &os.PathError{Op: "configured root changed", Path: path, Err: unix.ESTALE}
 		}
-		return root, nil
+		return fd, nil
 	}
-	d.roots[path] = file
-	return file, nil
+	pin, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	root.file = os.NewFile(uintptr(pin), path)
+	return fd, nil
 }
 
 func sameRoot(current, pinned int) (bool, error) {
@@ -102,7 +123,6 @@ func (d *FS) parent(path string) (*os.File, string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return nil, "", fs.ErrPermission
 	}
-	d.mu.Lock()
 	selected := ""
 	for root := range d.roots {
 		if path == root || strings.HasPrefix(path, strings.TrimSuffix(root, "/")+"/") {
@@ -112,15 +132,9 @@ func (d *FS) parent(path string) (*os.File, string, error) {
 		}
 	}
 	if selected == "" {
-		d.mu.Unlock()
 		return nil, "", fs.ErrPermission
 	}
-	root, err := d.anchor(selected)
-	var fd int
-	if err == nil {
-		fd, err = unix.Openat(int(root.Fd()), ".", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	}
-	d.mu.Unlock()
+	fd, err := d.roots[selected].open(selected)
 	if err != nil {
 		return nil, "", err
 	}

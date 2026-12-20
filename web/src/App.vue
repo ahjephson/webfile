@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
+import Dialog from 'primevue/dialog'
 import ConfirmDialog from '@/components/AppConfirmDialog.vue'
 import ProgressSpinner from 'primevue/progressspinner'
 import Toast from 'primevue/toast'
@@ -17,13 +18,37 @@ const checking = ref(true)
 const loginBusy = ref(false)
 const loginError = ref('')
 const sessionError = ref('')
+const sessionExpired = ref(false)
 const elevationVisible = ref(false)
 const elevationBusy = ref(false)
 const elevationError = ref('')
 let elevationTimer: number | null = null
+let sessionCheck: AbortController | null = null
+let signingOut = false
 
 onMounted(refreshSession)
-onBeforeUnmount(clearElevationTimer)
+onBeforeUnmount(() => {
+  clearElevationTimer()
+  cancelSessionCheck()
+})
+
+function cancelSessionCheck() {
+  sessionCheck?.abort()
+  sessionCheck = null
+}
+
+function applySession(status: SessionStatus) {
+  if (!status.authenticated && session.value?.authenticated) {
+    sessionExpired.value = true
+    elevationVisible.value = false
+    clearElevationTimer()
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined)
+    return
+  }
+  session.value = status
+  sessionExpired.value = false
+  scheduleElevationExpiry()
+}
 
 function clearElevationTimer() {
   if (elevationTimer !== null) window.clearTimeout(elevationTimer)
@@ -40,26 +65,43 @@ function scheduleElevationExpiry() {
 }
 
 async function refreshSession() {
+  if (sessionCheck) return
+  const check = new AbortController()
+  sessionCheck = check
   checking.value = session.value === null
   sessionError.value = ''
   loginError.value = ''
   try {
-    session.value = await api.session()
-    scheduleElevationExpiry()
+    const status = await api.session(check.signal)
+    if (!check.signal.aborted) applySession(status)
   } catch (err) {
+    if (check.signal.aborted) return
+    if (err instanceof ApiError && (err.status === 401 || err.status === 403) && session.value?.mode === 'proxy') {
+      applySession({ authenticated: false, mode: 'proxy' })
+      return
+    }
     sessionError.value = err instanceof ApiError
       ? `WebFile could not check your session: ${err.message}`
       : 'WebFile could not be reached. Check your connection and try again.'
   } finally {
-    checking.value = false
+    if (sessionCheck === check) {
+      sessionCheck = null
+      checking.value = false
+    }
   }
 }
 
+function checkSessionAfterDisconnect() {
+  if (session.value?.mode === 'none' || sessionExpired.value || loginBusy.value || elevationBusy.value || signingOut) return
+  void refreshSession()
+}
+
 async function login(username: string, password: string) {
+  cancelSessionCheck()
   loginBusy.value = true
   loginError.value = ''
   try {
-    session.value = await api.login(username, password)
+    applySession(await api.login(username, password))
   } catch (err) {
     loginError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -68,6 +110,8 @@ async function login(username: string, password: string) {
 }
 
 async function logout() {
+  signingOut = true
+  cancelSessionCheck()
   try {
     const logoutURL = session.value?.logout_url
     await api.logout()
@@ -76,8 +120,12 @@ async function logout() {
       return
     }
     session.value = await api.session()
+    sessionExpired.value = false
+    scheduleElevationExpiry()
   } catch (err) {
     toast.add({ severity: 'error', summary: 'Could not sign out', detail: err instanceof Error ? err.message : String(err), life: 6000 })
+  } finally {
+    signingOut = false
   }
 }
 
@@ -105,12 +153,12 @@ async function postExternalLogout(url: string) {
 function retryExternalAuthentication() { window.location.reload() }
 
 async function elevate(password: string) {
+  cancelSessionCheck()
   elevationBusy.value = true
   elevationError.value = ''
   try {
-    session.value = await api.elevate(password)
+    applySession(await api.elevate(password))
     elevationVisible.value = false
-    scheduleElevationExpiry()
   } catch (err) {
     elevationError.value = err instanceof Error ? err.message : String(err)
   } finally {
@@ -120,8 +168,7 @@ async function elevate(password: string) {
 
 async function dropElevation() {
   await api.dropElevation()
-  session.value = await api.session()
-  scheduleElevationExpiry()
+  await refreshSession()
 }
 
 function requestElevation() {
@@ -162,16 +209,30 @@ function requestElevation() {
     />
     <ExplorerWorkspace
       v-else
+      v-show="!sessionExpired"
       :key="`${session.mode}:${session.user?.uid}:${session.user?.username}`"
       :username="session.user?.username ?? ''"
       :show-logout="session.mode === 'pam' || Boolean(session.logout_url)"
       :elevation-available="session.elevation_available === true"
       :elevated="session.elevated === true"
       :elevation-expires-at="session.elevation_expires_at"
+      :session-expired="sessionExpired"
       @logout="logout"
       @request-elevation="requestElevation"
       @drop-elevation="dropElevation"
+      @connection-lost="checkSessionAfterDisconnect"
     />
+    <Dialog :visible="sessionExpired" header="Session expired" modal :closable="false" :close-on-escape="false" :base-z-index="2000" :style="{ width: 'min(24rem, 92vw)' }">
+      <template v-if="session?.mode === 'pam'">
+        <p class="mb-4 text-sm">Sign in again to continue working.</p>
+        <LoginView compact :username="session.user?.username" :busy="loginBusy" :error="loginError" @login="login" />
+      </template>
+      <template v-else>
+        <p class="mb-4 text-sm">Sign in through your authentication proxy, then try again.</p>
+        <p v-if="sessionError" role="alert" class="mb-4 text-sm webfile-text-error">{{ sessionError }}</p>
+        <Button label="Try again" @click="refreshSession" />
+      </template>
+    </Dialog>
     <ElevationDialog
       v-model:visible="elevationVisible"
       :username="session?.user?.username ?? ''"

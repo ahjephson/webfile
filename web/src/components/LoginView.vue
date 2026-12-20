@@ -8,13 +8,15 @@ import Message from 'primevue/message'
 const props = defineProps<{
   busy?: boolean
   error?: string
+  username?: string
+  compact?: boolean
 }>()
 
 const emit = defineEmits<{
   login: [username: string, password: string]
 }>()
 
-const username = ref('')
+const username = ref(props.username ?? '')
 const password = ref('')
 
 function submit() {
@@ -24,9 +26,9 @@ function submit() {
 </script>
 
 <template>
-  <section class="grid h-full place-items-center bg-zinc-950 p-5">
-    <div class="w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl">
-      <div class="mb-6">
+  <section :class="compact ? '' : 'grid h-full place-items-center bg-zinc-950 p-5'">
+    <div :class="compact ? '' : 'w-full max-w-sm rounded-2xl border border-zinc-800 bg-zinc-900 p-6 shadow-2xl'">
+      <div v-if="!compact" class="mb-6">
         <div class="mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-zinc-800">
           <i class="webfile-accent-warning pi pi-folder-open text-xl" />
         </div>

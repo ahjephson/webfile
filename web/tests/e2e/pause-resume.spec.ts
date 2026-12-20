@@ -1,11 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
-test('resuming a partial upload verifies the original file before appending', async ({ page }) => {
+const testUploadRecovery = (discard: boolean) => test(discard ? 'discarding a mismatched partial upload lets a new file start from zero' : 'resuming a partial upload verifies the original file before appending', async ({ page }) => {
   const fixture = await featureFixture(page, 'verified-upload')
   const { csrf_token } = await (await page.request.get('/api/session')).json()
   const headers = { 'X-WebFile-CSRF': csrf_token }
-  const file = { name: 'resume.txt', size: 8, last_modified: 123456789 }
+  const file = { name: `resume-${fixture.path.split('-').at(-1)}.txt`, size: 8, last_modified: 123456789 }
   const attempt_id = '12345678901234567890123456789012'
   const init = await page.request.post('/api/fs/uploads/init', { headers, data: { dir: fixture.path, ...file, attempt_id } })
   expect(init.ok()).toBe(true)
@@ -25,18 +25,30 @@ test('resuming a partial upload verifies the original file before appending', as
     input.files = transfer.files
     input.dispatchEvent(new Event('change', { bubbles: true }))
   }, { ...file, content })
-  const responseForResume = () => page.waitForResponse(response => response.url().includes('/uploads/chunk?') && new URL(response.url()).searchParams.get('offset') === '4')
-  const rejected = responseForResume()
+  const responseAtOffset = (offset: string) => page.waitForResponse(response => response.url().includes('/uploads/chunk?') && new URL(response.url()).searchParams.get('offset') === offset)
+  const rejected = responseAtOffset('4')
   await select('DCBAEFGH')
   expect((await rejected).status()).toBe(409)
   await expect(page.getByText('The selected file does not match the partial upload.', { exact: false })).toBeVisible()
   expect(await fixture.exists(`${fixture.path}/${file.name}`)).toBe(false)
 
-  const accepted = responseForResume()
-  await select('ABCDEFGH')
+  if (discard) {
+    await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+    const failed = page.getByRole('complementary').getByRole('article').filter({ hasText: `Upload ${file.name}` })
+    await failed.getByRole('button', { name: 'Discard partial upload', exact: true }).click()
+    const confirmation = page.getByRole('alertdialog', { name: 'Discard partial upload' })
+    await confirmation.getByRole('button', { name: 'Discard partial upload', exact: true }).click()
+    await expect(failed).toHaveCount(0)
+  }
+  const accepted = responseAtOffset(discard ? '0' : '4')
+  const content = discard ? 'DCBAEFGH' : 'ABCDEFGH'
+  await select(content)
   expect((await accepted).ok()).toBe(true)
-  expect(await fixture.read(`${fixture.path}/${file.name}`)).toBe('ABCDEFGH')
+  expect(await fixture.read(`${fixture.path}/${file.name}`)).toBe(content)
 })
+
+testUploadRecovery(false)
+testUploadRecovery(true)
 
 test('queued task actions stay in More actions while another task runs', async ({ page }) => {
   const move = {

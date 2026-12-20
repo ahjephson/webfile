@@ -87,6 +87,42 @@ test('elevation expiry preserves dirty editor text and reconnects with ordinary 
   await expect(page).toHaveURL(/#path=%2Fdocs&file=notes\.txt$/)
 })
 
+test('session expiry prompts for sign-in and preserves unsaved editor text', async ({ page }) => {
+  await mockFolder(page)
+  const authenticated = { authenticated: true, mode: 'pam', user: { username: 'audit', uid: 1000 }, csrf_token: 'audit' }
+  let expired = false
+  let socketCount = 0
+  let closeSocket: (() => void) | undefined
+  await page.route('**/api/session', route => route.fulfill({ json: expired ? { authenticated: false, mode: 'pam' } : authenticated }))
+  await page.route('**/api/login', route => {
+    expired = false
+    return route.fulfill({ json: authenticated })
+  })
+  await page.routeWebSocket('**/api/fs/ws', socket => {
+    socketCount++
+    closeSocket = () => { void socket.close({ code: 1008 }) }
+  })
+  await page.goto('/#path=%2Fdocs&file=notes.txt')
+  await page.getByRole('textbox', { name: 'Editor content' }).focus()
+  await page.keyboard.type('UNSAVED_SESSION')
+  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible()
+  await expect.poll(() => socketCount).toBe(1)
+  expired = true
+  closeSocket!()
+  const signIn = page.getByRole('dialog', { name: 'Session expired' })
+  await expect(signIn).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Text editor' })).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(signIn).toBeVisible()
+  const pausedSockets = socketCount
+  await signIn.locator('input[type="password"]').fill('test password')
+  await signIn.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(signIn).toBeHidden()
+  await expect.poll(() => socketCount).toBe(pausedSockets + 1)
+  await expect(page.locator('.view-lines')).toContainText('UNSAVED_SESSION')
+  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible()
+})
+
 test('a late file-open response cannot replace a newer dirty document', async ({ page }) => {
   await mockFolder(page, [file('first.txt'), file('second.txt')])
   let release!: () => void

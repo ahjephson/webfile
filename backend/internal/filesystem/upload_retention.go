@@ -96,11 +96,24 @@ func (m *UploadManager) discardLocked(id string, record uploadRecord) error {
 	if cancel := m.active[id]; cancel != nil {
 		cancel()
 	}
-	return errors.Join(removeUploadFile(filepath.Join(m.baseDir, record.TempName)), removeUploadFile(m.recordPath(id)))
+	if err := removeUploadFile(filepath.Join(m.baseDir, record.TempName)); err != nil {
+		return err
+	}
+	return removeUploadFile(m.recordPath(id))
 }
 
 // Discard is also used when failed/interrupted task history is explicitly removed.
 func (m *UploadManager) Discard(id string) error {
+	return m.discard(id, time.Time{})
+}
+
+// DiscardBefore protects a checkpoint already claimed by a newer upload init
+// while the previous attempt is still visible in task history.
+func (m *UploadManager) DiscardBefore(id string, updatedAt time.Time) error {
+	return m.discard(id, updatedAt)
+}
+
+func (m *UploadManager) discard(id string, updatedAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	record, err := m.readRecordLocked(id)
@@ -109,6 +122,9 @@ func (m *UploadManager) Discard(id string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if !updatedAt.IsZero() && (record.UpdatedAt.After(updatedAt) || m.active[id] != nil) {
+		return nil
 	}
 	return m.discardLocked(id, record)
 }

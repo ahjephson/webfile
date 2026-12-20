@@ -5,6 +5,10 @@ import type { FileOperation, OperationOptions } from '@/types/files'
 const activeStates = ['queued', 'preparing', 'awaiting_input', 'running', 'cancelling', 'cleaning_up']
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
 
+export function canDiscardUpload(operation: FileOperation): boolean {
+  return operation.kind === 'upload' && operation.bytes_done > 0 && ['failed', 'interrupted'].includes(operation.state)
+}
+
 function retainOperations(operations: FileOperation[]): FileOperation[] {
   const undo = operations.find(operation => operation.undo_available)
   let history = 0

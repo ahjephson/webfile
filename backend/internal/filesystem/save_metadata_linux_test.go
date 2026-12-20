@@ -12,6 +12,42 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestEditorExchangeRestoresEditMadeAfterFinalVersionCheck(t *testing.T) {
+	service, root := testService(t)
+	disk := service.resolver.disk
+	target, staged := filepath.Join(root, "target.txt"), filepath.Join(root, ".editor-stage")
+	original, external, replacement := []byte("before"), []byte("edited"), []byte("webfile")
+	if err := os.WriteFile(target, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, replacement, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expected, content, err := readEditorPublicationFile(disk, target, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := disk.Stat(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, external, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(target, expected.ModTime(), expected.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := disk.RenameFlags(staged, target, unix.RENAME_EXCHANGE); err != nil {
+		t.Fatal(err)
+	}
+	if keep, err := verifyEditorExchange(disk, staged, target, expected, published, content, replacement, 1024); keep || !errors.Is(err, ErrConflict) {
+		t.Fatalf("keep=%t err=%v, want conflict and restored target", keep, err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != string(external) {
+		t.Fatalf("external edit lost: %q %v", data, err)
+	}
+}
+
 func TestWriteTextRejectsReplacementWithSameSizeAndModifiedTime(t *testing.T) {
 	service, root := testService(t)
 	name := filepath.Join(root, "notes.txt")

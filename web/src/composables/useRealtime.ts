@@ -16,6 +16,7 @@ export function useRealtime(options: {
   onOperation: (operation: FileOperation) => void
   onThumbnailJob?: (job: VideoThumbnailJob) => void
   onConnected?: () => void
+  onDisconnected?: () => void
 }) {
   let socket: WebSocket | null = null
   let targetPath = '/'
@@ -89,7 +90,10 @@ export function useRealtime(options: {
       if (socket !== connection) return
       connected.value = false
       socket = null
-      if (active) scheduleReconnect()
+      if (active) {
+        options.onDisconnected?.()
+        scheduleReconnect()
+      }
     }
   }
 
