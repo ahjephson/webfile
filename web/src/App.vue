@@ -228,9 +228,12 @@ function requestElevation() {
         <LoginView compact :username="session.user?.username" :busy="loginBusy" :error="loginError" @login="login" />
       </template>
       <template v-else>
-        <p class="mb-4 text-sm">Sign in through your authentication proxy, then try again.</p>
+        <p class="mb-4 text-sm">Sign in in a new tab, then return here and try again.</p>
         <p v-if="sessionError" role="alert" class="mb-4 text-sm webfile-text-error">{{ sessionError }}</p>
-        <Button label="Try again" @click="refreshSession" />
+        <div class="flex flex-wrap gap-2">
+          <Button as="a" :href="appPath()" target="_blank" rel="noopener" label="Open sign-in" />
+          <Button label="Try again" severity="secondary" @click="refreshSession" />
+        </div>
       </template>
     </Dialog>
     <ElevationDialog

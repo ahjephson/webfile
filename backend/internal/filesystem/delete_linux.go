@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
 	"webfile/internal/taskcontrol"
 	"webfile/internal/thumbnailcache"
 
@@ -119,7 +120,8 @@ func (s *Service) DeleteWithProgress(ctx context.Context, virtualPath string, re
 	}
 	// Resolve the parent beneath the open root after cancellation/progress work,
 	// then keep every descendant operation relative to an open directory fd.
-	parent, err := s.resolver.disk.OpenFile(filepath.Dir(absolute), os.O_RDONLY|unix.O_DIRECTORY, 0)
+	parentPath := filepath.Dir(absolute)
+	parent, err := s.resolver.disk.OpenFile(parentPath, os.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return err
 	}
@@ -132,7 +134,13 @@ func (s *Service) DeleteWithProgress(ctx context.Context, virtualPath string, re
 		}
 	}
 	tickets := s.captureThumbnailChanges(ctx, []string{virtualPath})
-	if err := deleteEntryAt(ctx, parent, filepath.Base(relative), removed); err != nil {
+	beforeUnlink := func() error {
+		if err := taskcontrol.Wait(ctx); err != nil {
+			return err
+		}
+		return s.resolver.disk.ValidateRoot(parentPath)
+	}
+	if err := deleteEntryAt(ctx, parent, filepath.Base(relative), beforeUnlink, removed); err != nil {
 		return err
 	}
 	if len(tickets) == 1 {
@@ -141,8 +149,8 @@ func (s *Service) DeleteWithProgress(ctx context.Context, virtualPath string, re
 	return nil
 }
 
-func deleteEntryAt(ctx context.Context, parent *os.File, name string, removed func()) error {
-	if err := taskcontrol.Wait(ctx); err != nil {
+func deleteEntryAt(ctx context.Context, parent *os.File, name string, beforeUnlink func() error, removed func()) error {
+	if err := beforeUnlink(); err != nil {
 		return err
 	}
 	// Unlink regular files and symlinks directly; no file-content or stat read
@@ -164,7 +172,7 @@ func deleteEntryAt(ctx context.Context, parent *os.File, name string, removed fu
 	}
 	if errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
 		// A directory may have become a file or symlink since unlinkat.
-		if err := taskcontrol.Wait(ctx); err != nil {
+		if err := beforeUnlink(); err != nil {
 			return err
 		}
 		err = unix.Unlinkat(int(parent.Fd()), name, 0)
@@ -187,7 +195,7 @@ func deleteEntryAt(ctx context.Context, parent *os.File, name string, removed fu
 		}
 		names, readErr := directory.Readdirnames(128)
 		for _, child := range names {
-			if err := deleteEntryAt(ctx, directory, child, removed); err != nil {
+			if err := deleteEntryAt(ctx, directory, child, beforeUnlink, removed); err != nil {
 				return err
 			}
 		}
@@ -198,7 +206,7 @@ func deleteEntryAt(ctx context.Context, parent *os.File, name string, removed fu
 			return readErr
 		}
 	}
-	if err := taskcontrol.Wait(ctx); err != nil {
+	if err := beforeUnlink(); err != nil {
 		return err
 	}
 	if err := unix.Unlinkat(int(parent.Fd()), name, unix.AT_REMOVEDIR); err != nil {

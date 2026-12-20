@@ -38,6 +38,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     headers.set('X-WebFile-CSRF', csrfToken)
   }
   const response = await fetch(appPath(url), { ...init, headers })
+  if (response.type === 'opaqueredirect') {
+    throw new ApiError('Sign in through your authentication proxy.', 401, 'authentication_redirect')
+  }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`
     let code: string | undefined
@@ -248,7 +251,10 @@ export const api = {
   },
 
   async session(signal?: AbortSignal) {
-    const status = await request<SessionStatus>('/api/session', { signal })
+    const status = await request<SessionStatus>('/api/session', { signal, redirect: 'manual' }).catch((err: unknown): SessionStatus => {
+      if (err instanceof ApiError && err.code === 'authentication_redirect') return { authenticated: false, mode: 'proxy' }
+      throw err
+    })
     if (!signal?.aborted) setCSRF(status.csrf_token)
     return status
   },

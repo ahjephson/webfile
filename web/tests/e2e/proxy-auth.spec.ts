@@ -1,4 +1,88 @@
 import { expect, test } from '@playwright/test'
+import { createServer, request } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
+test('a proxy sign-in redirect opens reauthentication without losing editor text', async ({ page, baseURL }) => {
+  const upstream = new URL(baseURL!)
+  let expired = false
+  let redirects = 0
+  let signInVisits = 0
+  let connections = 0
+  let closeSocket: (() => void) | undefined
+  const server = createServer((incoming, response) => {
+    const url = new URL(incoming.url ?? '/', upstream)
+    if (expired && (url.pathname === '/api/session' || url.pathname === '/')) {
+      redirects++
+      response.writeHead(302, { Location: '/sign-in' }).end()
+      return
+    }
+    if (url.pathname === '/sign-in') {
+      signInVisits++
+      response.setHeader('Content-Type', 'text/html; charset=utf-8')
+      if (incoming.method === 'POST') {
+        expired = false
+        response.end('<!doctype html><title>Signed in</title><h1>Signed in</h1>')
+      } else {
+        response.end('<!doctype html><title>Gateway sign-in</title><form method="post"><button>Continue sign-in</button></form>')
+      }
+      return
+    }
+    if (url.pathname === '/api/session') {
+      response.setHeader('Content-Type', 'application/json')
+      response.end(JSON.stringify({ authenticated: true, mode: 'proxy', user: { username: 'proxy-user', uid: 1000 }, csrf_token: 'test-csrf' }))
+      return
+    }
+    const forwarded = request(url, { method: incoming.method, headers: { ...incoming.headers, host: upstream.host } }, result => {
+      response.writeHead(result.statusCode ?? 502, result.headers)
+      result.pipe(response)
+    })
+    forwarded.on('error', () => { response.writeHead(502).end() })
+    incoming.pipe(forwarded)
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  try {
+    const { port } = server.address() as AddressInfo
+    await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/docs', entries: [] } }))
+    await page.route('**/api/fs/content-type**', route => route.fulfill({ json: { content_type: 'text/plain' } }))
+    await page.route('**/api/fs/file**', route => route.fulfill({ json: { content: 'original', etag: 'original' } }))
+    await page.routeWebSocket('**/api/fs/ws', socket => {
+      connections++
+      closeSocket = () => { void socket.close({ code: 1008 }) }
+    })
+    await page.goto(`http://127.0.0.1:${port}/#path=%2Fdocs&file=notes.txt`)
+    await page.getByRole('textbox', { name: 'Editor content' }).focus()
+    await page.keyboard.type('UNSAVED_PROXY')
+    await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible()
+    await expect.poll(() => connections).toBe(1)
+    expired = true
+    closeSocket!()
+
+    const dialog = page.getByRole('dialog', { name: 'Session expired' })
+    await expect(dialog).toBeVisible()
+    expect(redirects).toBeGreaterThanOrEqual(1)
+    expect(signInVisits).toBe(0)
+    const popup = page.context().waitForEvent('page')
+    await dialog.getByRole('link', { name: 'Open sign-in' }).click()
+    const login = await popup
+    await login.getByRole('button', { name: 'Continue sign-in' }).click()
+    await expect(login.getByRole('heading', { name: 'Signed in' })).toBeVisible()
+    await login.close()
+
+    await dialog.getByRole('button', { name: 'Try again' }).click()
+    await expect(dialog).toBeHidden()
+    await expect.poll(() => connections).toBe(2)
+    await expect(page.locator('.view-lines')).toContainText('UNSAVED_PROXY')
+    await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible()
+  } finally {
+    await new Promise<void>(resolve => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    })
+  }
+})
 
 test('failed session deletion is visible and sign out can be retried', async ({ page }) => {
   let attempts = 0, signedOut = false

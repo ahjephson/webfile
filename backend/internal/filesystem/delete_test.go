@@ -9,7 +9,74 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"webfile/internal/taskcontrol"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestRecursiveDeleteStopsWhenConfiguredRootIsReplaced(t *testing.T) {
+	for _, name := range []string{"running", "paused"} {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			root, retired := filepath.Join(parent, "active"), filepath.Join(parent, "retired")
+			if err := os.MkdirAll(filepath.Join(root, "tree"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 4 {
+				if err := os.WriteFile(filepath.Join(root, "tree", fmt.Sprint(i)), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := NewService(resolver, 1024)
+			defer service.Close()
+			replace := func() {
+				if err := os.Rename(root, retired); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Join(root, "tree"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(root, "tree", "replacement"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			control := taskcontrol.New()
+			ctx := taskcontrol.With(context.Background(), control)
+			ctx = taskcontrol.OnPark(ctx, func() {
+				replace()
+				if err := control.SetPaused(false); err != nil {
+					t.Fatal(err)
+				}
+			})
+			var removed int64
+			err = service.DeleteWithProgress(ctx, "/Files/tree", func(count int64) {
+				removed = count
+				if count != 1 {
+					return
+				}
+				if name == "running" {
+					replace()
+				} else if err := control.SetPaused(true); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if !errors.Is(err, unix.ESTALE) || removed != 1 {
+				t.Fatalf("removed %d entries, err=%v; want 1 and a stale root error", removed, err)
+			}
+			if entries, err := os.ReadDir(filepath.Join(retired, "tree")); err != nil || len(entries) != 3 {
+				t.Fatalf("retired tree changed after replacement: %v, %v", entries, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "tree", "replacement")); err != nil {
+				t.Fatalf("replacement tree changed: %v", err)
+			}
+		})
+	}
+}
 
 func TestDeleteStreamsAllChildrenAndDoesNotFollowLinks(t *testing.T) {
 	service, root := testService(t)

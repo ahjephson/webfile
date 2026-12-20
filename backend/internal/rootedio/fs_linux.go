@@ -119,9 +119,9 @@ func sameRoot(current, pinned int) (bool, error) {
 	return currentFile.Dev == pinnedFile.Dev && currentFile.Ino == pinnedFile.Ino, nil
 }
 
-func (d *FS) parent(path string) (*os.File, string, error) {
+func (d *FS) rootForPath(path string) string {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return nil, "", fs.ErrPermission
+		return ""
 	}
 	selected := ""
 	for root := range d.roots {
@@ -131,6 +131,25 @@ func (d *FS) parent(path string) (*os.File, string, error) {
 			}
 		}
 	}
+	return selected
+}
+
+// ValidateRoot rechecks the configured root used to open path. Operations
+// retaining directory descriptors call it before further filesystem changes.
+func (d *FS) ValidateRoot(path string) error {
+	selected := d.rootForPath(path)
+	if selected == "" {
+		return fs.ErrPermission
+	}
+	fd, err := d.roots[selected].open(selected)
+	if err != nil {
+		return err
+	}
+	return unix.Close(fd)
+}
+
+func (d *FS) parent(path string) (*os.File, string, error) {
+	selected := d.rootForPath(path)
 	if selected == "" {
 		return nil, "", fs.ErrPermission
 	}
