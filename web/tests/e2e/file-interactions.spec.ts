@@ -1452,6 +1452,44 @@ test('gallery back always returns to the current folder list', async ({ page }) 
   await expect(page.getByLabel('File preview')).toHaveCount(0)
 })
 
+for (const { name, contentType, dismiss } of [
+  { name: 'photo.svg', contentType: 'image/svg+xml', dismiss: 'Escape' },
+  { name: 'clip.mp4', contentType: 'video/mp4', dismiss: 'Back to folder' },
+]) {
+  test(`closing ${name} leaves one folder entry in browser history`, async ({ page }) => {
+    const folder = { name: 'media', path: '/media', is_dir: true, size: 0, modified: '2000-01-01T00:00:00Z', mode: 'drwxr-xr-x' }
+    const file = { name, path: `/media/${name}`, is_dir: false, size: 100, modified: folder.modified, mode: '-rw-r--r--' }
+    await page.route('**/api/fs/dir**', route => {
+      const path = new URL(route.request().url()).searchParams.get('path')
+      return route.fulfill({ json: { path, entries: path === '/media' ? [file] : [folder] } })
+    })
+    await page.route('**/api/fs/content-type**', route => route.fulfill({ json: { path: file.path, content_type: contentType } }))
+    await page.route('**/api/fs/download**', route => route.fulfill({
+      contentType,
+      body: contentType === 'image/svg+xml' ? '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"/>' : '',
+    }))
+
+    await page.goto('/#path=%2F')
+    await page.locator('[data-file-entry]').filter({ hasText: 'media' }).dblclick()
+    await page.locator('[data-file-entry]').filter({ hasText: name }).dblclick()
+    await expect(page.getByLabel('File preview')).toBeVisible()
+    const previewURL = page.url()
+
+    if (dismiss === 'Escape') await page.keyboard.press('Escape')
+    else await page.getByRole('button', { name: dismiss }).click()
+    await expect(page).toHaveURL(/#path=%2Fmedia$/)
+    await expect(page.getByLabel('File preview')).toHaveCount(0)
+
+    await page.goBack()
+    await expect(page).toHaveURL(/#path=%2F$/)
+    await page.goForward()
+    await expect(page).toHaveURL(/#path=%2Fmedia$/)
+    await page.goForward()
+    await expect(page).toHaveURL(previewURL)
+    await expect(page.getByLabel('File preview')).toBeVisible()
+  })
+}
+
 test('the file hash restores an editor across reload, back, and forward navigation', async ({ page }) => {
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {

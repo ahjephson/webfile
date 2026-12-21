@@ -86,6 +86,7 @@ const {
   readHashFile,
   writeHash: writeRawPathHash,
   goToPathInHistory,
+  goBackToFileFolder,
   storePath: storeSessionPath,
   clearPath: clearSessionPath,
   storeState: storeExplorerState,
@@ -874,7 +875,7 @@ async function applyHashLocation() {
   }
   if (pathChanged && parentHistoryNavigationPending) queueMicrotask(finishParentHistoryNavigation)
   if (!file) {
-    previewVisible.value = false
+    hidePreview()
     editorVisible.value = false
     return
   }
@@ -1106,22 +1107,11 @@ async function navigatePreview(path: string) {
 	if (await navigateDetectedPreview(path)) writePathHash(currentPath.value, true, path)
 }
 
-function setPreviewVisible(visible: boolean) {
-  if (visible) {
-    previewVisible.value = true
-    return
-  }
-  if (previewVisible.value && readHashFile()) {
-    if (workspace.split.value) { hidePreview(); writePathHash(currentPath.value, true); return }
-    window.history.back()
-    return
-  }
-  hidePreview()
-}
-
 function returnPreviewToFolder() {
+  if (!previewVisible.value) return
+  hashFileRequest++
   hidePreview()
-  writePathHash(currentPath.value, true)
+  if (readHashFile() && !goBackToFileFolder(currentPath.value)) writePathHash(currentPath.value, true)
 }
 
 function handleSelect(entry: FileEntry, event: MouseEvent) {
@@ -2339,7 +2329,7 @@ function operationLabel(value: string) {
     <ConflictDialog v-if="isPrimary" v-model:visible="conflictVisible" :operation="conflictOperation" :busy="conflictBusy" :error="conflictError" @submit="resolveConflict" @cancel="cancelConflictTask" />
     <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" @save="saveSettings" />
     <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible && !sessionExpired" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
-    <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @update:visible="setPreviewVisible" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
+    <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
     <ExtractDialog v-model:visible="extractVisible" :archive-name="extractTargets.length === 1 ? extractTargets[0].name : `${extractTargets.length} archives`" :archive-names="extractTargets.map(entry => entry.name)" :destination="extractDestination" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />
     <ArchivePasswordDialog v-if="isPrimary" v-model:visible="extractPasswordVisible" :archive-name="extractTarget?.name ?? ''" :busy="passwordBusy" :error="extractPasswordError" @submit="submitExtractionPassword" @dismiss="extractPasswordVisible = false" @cancel="cancelPasswordPrompt" @after-hide="onArchivePasswordAfterHide" />
     <DestinationDialog

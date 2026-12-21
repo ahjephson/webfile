@@ -73,6 +73,7 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right' =
   function writeHash(path: string, replace = false, file: string | null = null, visiblePath = path) {
     const fileName = file?.split('/').at(-1) ?? ''
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+    const previousHash = params.toString()
     params.set(pathParameter, visiblePath)
     if (fileName) params.set(fileParameter, fileName)
     else params.delete(fileParameter)
@@ -93,8 +94,27 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right' =
       webfileFolderTrail: folderTrail,
     }
     const sharedState = { ...window.history.state, webfilePosition: position }
+    if (!replace) sharedState.webfilePreviousHash = previousHash
     const nextState = pane === 'right' ? { ...sharedState, webfileRightHistory: state } : { ...sharedState, ...state }
     window.history[replace ? 'replaceState' : 'pushState'](nextState, '', url)
+  }
+
+  function goBackToFileFolder(path: string): boolean {
+    const params = new URLSearchParams(window.location.hash.slice(1))
+    if (!params.has(fileParameter)) return false
+    params.delete(fileParameter)
+    const previousHash = window.history.state?.webfilePreviousHash
+    if (typeof previousHash === 'string') {
+      // Back is safe only when it restores this folder and leaves the other pane as it is.
+      if (previousHash !== params.toString()) return false
+    } else {
+      // Older entries only recorded folder positions for each pane.
+      const current = readWebFileHistoryState()
+      if (!current || pane !== 'left' || params.has('rightPath') || params.has('rightFile') ||
+        !current.webfileFolderTrail.some(entry => entry.path === path && entry.position === current.webfilePosition - 1)) return false
+    }
+    window.history.back()
+    return true
   }
 
   function goToPathInHistory(path: string): boolean {
@@ -148,5 +168,5 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right' =
     }
   }
 
-  return { readSessionPath, readSessionState, readHashPath, readHashFile, writeHash, goToPathInHistory, storePath, clearPath, storeState }
+  return { readSessionPath, readSessionState, readHashPath, readHashFile, writeHash, goToPathInHistory, goBackToFileFolder, storePath, clearPath, storeState }
 }

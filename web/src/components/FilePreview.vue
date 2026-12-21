@@ -18,7 +18,7 @@ const props = defineProps<{
   folderPath: string
   entries: FileEntry[]
 }>()
-const emit = defineEmits<{ 'update:visible': [value: boolean]; navigate: [path: string]; 'return-to-folder': []; 'edit-text': [path: string] }>()
+const emit = defineEmits<{ navigate: [path: string]; 'return-to-folder': []; 'edit-text': [path: string] }>()
 const mediaError = ref(false)
 const audioPlayer = ref<HTMLAudioElement | null>(null)
 const previewRoot = ref<HTMLElement | null>(null)
@@ -57,11 +57,6 @@ onBeforeUnmount(() => {
   leaveImmersive()
 })
 
-function close() {
-  leaveImmersive()
-  emit('update:visible', false)
-}
-
 function returnToFolder() {
   leaveImmersive()
   emit('return-to-folder')
@@ -98,7 +93,6 @@ function onKeyDown(event: KeyboardEvent) {
     :entries="entries"
     :active="active"
     @back="emit('return-to-folder')"
-    @close="close"
     @navigate="emit('navigate', $event)"
   />
 

@@ -12,7 +12,7 @@ const props = defineProps<{
   folderPath: string
   entries: FileEntry[]
 }>()
-const emit = defineEmits<{ back: []; close: []; navigate: [path: string] }>()
+const emit = defineEmits<{ back: []; navigate: [path: string] }>()
 
 type Point = { startX: number; startY: number; x: number; y: number; previousX: number; previousY: number; startedAt: number; offset: number }
 type ControlsGesture = { pointerId: number; startX: number; startY: number; x: number; y: number }
