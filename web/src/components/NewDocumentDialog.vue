@@ -14,16 +14,23 @@ const emit = defineEmits<{
 }>()
 
 const name = ref('')
+let submittedName = ''
 
 watch(() => props.visible, visible => {
   if (visible) name.value = ''
 })
 
 function submit() {
-  const value = name.value
-  if (!value) return
-  emit('create', value)
+  if (!props.visible || !name.value) return
+  submittedName = name.value
   emit('update:visible', false)
+}
+
+function openEditor() {
+  if (!submittedName) return
+  const filename = submittedName
+  submittedName = ''
+  emit('create', filename)
 }
 </script>
 
@@ -34,6 +41,7 @@ function submit() {
     header="New document"
     :style="{ width: 'min(32rem, 92vw)' }"
     @update:visible="emit('update:visible', $event)"
+    @after-hide="openEditor"
   >
     <form class="space-y-4" @submit.prevent="submit">
       <div class="space-y-2">

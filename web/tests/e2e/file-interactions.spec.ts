@@ -1506,10 +1506,11 @@ test('the file hash restores an editor across reload, back, and forward navigati
   await page.locator('[data-file-entry]').dblclick()
 
   await expect(page).toHaveURL(/#path=%2Fdocs&file=notes\.txt$/)
-  await expect(page.getByLabel('Text editor')).toBeVisible()
+  const editor = page.getByRole('textbox', { name: 'Editor content' })
+  await expect(editor).toBeFocused()
 
   await page.reload()
-  await expect(page.getByLabel('Text editor')).toBeVisible()
+  await expect(editor).toBeFocused()
   await expect(page.getByText('/docs/notes.txt', { exact: true })).toBeVisible()
 
   await page.goBack()
@@ -1518,7 +1519,7 @@ test('the file hash restores an editor across reload, back, and forward navigati
   await expect(page.locator('[data-file-entry]')).toBeVisible()
 
   await page.goForward()
-  await expect(page.getByLabel('Text editor')).toBeVisible()
+  await expect(editor).toBeFocused()
 
   await page.keyboard.press('Escape')
 

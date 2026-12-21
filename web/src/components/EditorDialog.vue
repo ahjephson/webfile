@@ -74,6 +74,10 @@ watch(canPreviewMarkdown, enabled => {
   if (!enabled) markdownPreview.value = false
 })
 
+watch(editorRef, editor => {
+  if (props.active !== false && !hasOpenModal()) editor?.focus()
+}, { flush: 'post' })
+
 function syncFullscreenState() {
   fullscreen.value = document.fullscreenElement === editorRoot.value
 }

@@ -122,6 +122,10 @@ async function closeSearch() {
   await editor?.getAction('closeFindWidget')?.run()
 }
 
+function focus() {
+  editor?.focus()
+}
+
 function hasTextFocus() {
   return editor?.hasTextFocus() ?? false
 }
@@ -130,7 +134,7 @@ function ownsElement(target: EventTarget | null) {
   return target instanceof Node && (editor?.getDomNode()?.contains(target) ?? false)
 }
 
-defineExpose({ undo, redo, find, replace, formatDocument, closeSearch, hasTextFocus, ownsElement })
+defineExpose({ undo, redo, find, replace, formatDocument, closeSearch, focus, hasTextFocus, ownsElement })
 
 onBeforeUnmount(() => editor?.dispose())
 </script>

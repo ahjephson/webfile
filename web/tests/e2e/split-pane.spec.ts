@@ -286,7 +286,7 @@ test('unrelated folder history preserves a new unsaved document without a file U
   await newDocument.getByRole('textbox', { name: 'Filename' }).fill('draft.txt')
   await newDocument.getByRole('button', { name: 'Open editor' }).click()
   const editor = left.getByRole('textbox', { name: 'Editor content' })
-  await editor.focus()
+  await expect(editor).toBeFocused()
   await page.keyboard.type('draft content')
   await expect(left.getByText(/draft\.txt.*unsaved/)).toBeVisible()
   await right.getByText('child', { exact: true }).dblclick()
