@@ -52,29 +52,50 @@ function resolvePath(basePath: string, relativePath: string): string {
 
 <style scoped>
 .markdown-preview {
-  color: #e4e4e7;
+  --markdown-text: #e4e4e7;
+  --markdown-heading: #fafafa;
+  --markdown-link: #38bdf8;
+  --markdown-quote: #a1a1aa;
+  --markdown-quote-border: #52525b;
+  --markdown-border: #3f3f46;
+  --markdown-surface: #27272a;
+  --markdown-code-text: #f4f4f5;
+  --markdown-code-block: #18181b;
+  color: var(--markdown-text);
   font-size: 0.9375rem;
   line-height: 1.7;
+}
+
+.webfile-light .markdown-preview {
+  --markdown-text: #27272a;
+  --markdown-heading: #18181b;
+  --markdown-link: var(--webfile-info-text);
+  --markdown-quote: var(--webfile-neutral-fg);
+  --markdown-quote-border: #a1a1aa;
+  --markdown-border: var(--webfile-divider);
+  --markdown-surface: var(--webfile-neutral-bg);
+  --markdown-code-text: #18181b;
+  --markdown-code-block: #f4f4f5;
 }
 
 .markdown-preview :deep(h1),
 .markdown-preview :deep(h2),
 .markdown-preview :deep(h3),
 .markdown-preview :deep(h4) {
-  color: #fafafa;
+  color: var(--markdown-heading);
   font-weight: 650;
   line-height: 1.25;
   margin: 1.5em 0 0.6em;
 }
 
 .markdown-preview :deep(h1) {
-  border-bottom: 1px solid #3f3f46;
+  border-bottom: 1px solid var(--markdown-border);
   font-size: 2rem;
   padding-bottom: 0.35em;
 }
 
 .markdown-preview :deep(h2) {
-  border-bottom: 1px solid #27272a;
+  border-bottom: 1px solid var(--markdown-surface);
   font-size: 1.5rem;
   padding-bottom: 0.3em;
 }
@@ -106,29 +127,29 @@ function resolvePath(basePath: string, relativePath: string): string {
 }
 
 .markdown-preview :deep(a) {
-  color: #38bdf8;
+  color: var(--markdown-link);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
 
 .markdown-preview :deep(blockquote) {
-  border-left: 3px solid #52525b;
-  color: #a1a1aa;
+  border-left: 3px solid var(--markdown-quote-border);
+  color: var(--markdown-quote);
   padding-left: 1rem;
 }
 
 .markdown-preview :deep(code) {
-  background: #27272a;
+  background: var(--markdown-surface);
   border-radius: 0.25rem;
-  color: #f4f4f5;
+  color: var(--markdown-code-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 0.875em;
   padding: 0.15em 0.35em;
 }
 
 .markdown-preview :deep(pre) {
-  background: #18181b;
-  border: 1px solid #3f3f46;
+  background: var(--markdown-code-block);
+  border: 1px solid var(--markdown-border);
   border-radius: 0.5rem;
   overflow: auto;
   padding: 1rem;
@@ -141,7 +162,7 @@ function resolvePath(basePath: string, relativePath: string): string {
 
 .markdown-preview :deep(hr) {
   border: 0;
-  border-top: 1px solid #3f3f46;
+  border-top: 1px solid var(--markdown-border);
   margin: 1.5rem 0;
 }
 
@@ -159,12 +180,12 @@ function resolvePath(basePath: string, relativePath: string): string {
 
 .markdown-preview :deep(th),
 .markdown-preview :deep(td) {
-  border: 1px solid #3f3f46;
+  border: 1px solid var(--markdown-border);
   padding: 0.45rem 0.65rem;
   text-align: left;
 }
 
 .markdown-preview :deep(th) {
-  background: #27272a;
+  background: var(--markdown-surface);
 }
 </style>

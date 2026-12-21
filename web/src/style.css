@@ -410,8 +410,14 @@ body {
 }
 
 .webfile-light .hover\:bg-zinc-800:hover,
-.webfile-light .hover\:bg-zinc-900\/70:hover {
+.webfile-light .hover\:bg-zinc-900:hover,
+.webfile-light .hover\:bg-zinc-900\/70:hover,
+.webfile-light .focus\:bg-zinc-800:focus {
   background-color: #e4e4e7 !important;
+}
+
+.webfile-light .odd\:bg-zinc-900\/45:nth-child(odd) {
+  background-color: #f4f4f5;
 }
 
 .webfile-light .webfile-selection-tint,
