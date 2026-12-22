@@ -27,6 +27,12 @@ export interface DirectoryResponse {
   path: string
   entries: FileEntry[]
   single_root_path?: string
+  folder_sizes?: { status: 'deferred'; token: string }
+}
+
+export interface DirectoryFolderSize extends FolderSizeState {
+  path: string
+  size: number
 }
 
 export interface SearchRequest {

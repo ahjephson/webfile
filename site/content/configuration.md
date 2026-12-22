@@ -52,7 +52,7 @@ Each worker retains folder totals in memory. The **Calculate size** task caches 
 
 Both time settings accept Go durations such as `30m` or `48h`. A stale total stays visible with a clock icon until it is recalculated, expires, or is evicted. The icon explains whether WebFile detected a change, the total aged past the freshness limit, a refresh failed, or the total was restored from disk.
 
-SQLite stores totals in `~/.local/share/webfile/folder-sizes.db` for each account. The default `preload` lookup mode loads retained totals into memory at startup. Direct mode uses the same database and reads totals as needed, so switching modes requires no rescan. For large trees, set `folder_sizes.max_entries` to cover the number of folder totals you want to retain. In both modes, totals from before a worker restart are marked stale until recalculated. Elevated sessions use their own memory cache. If the database cannot be opened, the worker logs a warning and uses memory.
+SQLite stores totals in `~/.local/share/webfile/folder-sizes.db` for each account. The default `preload` lookup mode loads retained totals into memory at startup. Direct mode uses the same database and reads totals as needed, so switching modes requires no rescan. With direct lookup enabled, the file browser can show listings with 1,000 or more folders before their cached totals arrive. For large trees, set `folder_sizes.max_entries` to cover the number of folder totals you want to retain. In both modes, totals from before a worker restart are marked stale until recalculated. Elevated sessions use their own memory cache. If the database cannot be opened, the worker logs a warning and uses memory.
 
 ## Thumbnail defaults
 

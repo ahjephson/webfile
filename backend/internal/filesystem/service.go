@@ -166,6 +166,16 @@ func (s *Service) Close() {
 func (s *Service) Resolver() *Resolver { return s.resolver }
 
 func (s *Service) List(ctx context.Context, virtualPath string) ([]Entry, error) {
+	return s.list(ctx, virtualPath, nil)
+}
+
+func (s *Service) ListWithDeferredSizes(ctx context.Context, virtualPath string) ([]Entry, *DeferredDirectorySizes, error) {
+	var deferred *DeferredDirectorySizes
+	entries, err := s.list(ctx, virtualPath, &deferred)
+	return entries, deferred, err
+}
+
+func (s *Service) list(ctx context.Context, virtualPath string, deferred **DeferredDirectorySizes) ([]Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -250,7 +260,15 @@ func (s *Service) List(ctx context.Context, virtualPath string) ([]Entry, error)
 		out = append(out, entry)
 		collationKeys[entry.Name] = hostCollationKey(entry.Name)
 	}
-	s.applyDirectFolderSizes(ctx, out, sizePaths, sizeIndexes)
+	if deferred != nil && len(sizePaths) >= 1000 {
+		folders := make([]Entry, len(sizeIndexes))
+		for i, index := range sizeIndexes {
+			folders[i] = Entry{Path: out[index].Path, Modified: out[index].Modified}
+		}
+		*deferred = &DeferredDirectorySizes{paths: sizePaths, folders: folders}
+	} else {
+		s.applyDirectFolderSizes(ctx, out, sizePaths, sizeIndexes)
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
 			return out[i].IsDir

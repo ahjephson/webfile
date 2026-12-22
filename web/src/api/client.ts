@@ -1,5 +1,6 @@
 import type {
   DirectoryResponse,
+  DirectoryFolderSize,
   DocumentPreviewData,
   FileContent,
   FileDetails,
@@ -305,9 +306,16 @@ export const api = {
     return request<void>('/api/elevation', { method: 'DELETE' })
   },
 
-  async list(path: string): Promise<DirectoryResponse> {
-    const response = await request<Omit<DirectoryResponse, 'entries'> & { entries?: FileEntry[] | null }>(withPath('/api/fs/dir', path))
+  async list(path: string, deferFolderSizes = false): Promise<DirectoryResponse> {
+    const url = withPath('/api/fs/dir', path)
+    const response = await request<Omit<DirectoryResponse, 'entries'> & { entries?: FileEntry[] | null }>(
+      deferFolderSizes ? `${url}&defer_folder_sizes=1` : url,
+    )
     return { ...response, entries: arrayOrEmpty(response.entries) }
+  },
+
+  directoryFolderSizes(token: string, signal: AbortSignal) {
+    return request<DirectoryFolderSize[]>(`/api/fs/dir/folder-sizes?${new URLSearchParams({ token })}`, { signal })
   },
 
   details(path: string, refresh = true, signal?: AbortSignal, scan?: string) {

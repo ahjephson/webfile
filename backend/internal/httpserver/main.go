@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -222,7 +223,7 @@ func (s *MainServer) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := s.identityForRequest(r)
+	id, csrf, ok := s.identityForRequest(r)
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
@@ -263,6 +264,14 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 	// Overwrite client input: only validated, persisted preferences reach workers.
 	r.Header.Set(thumbnailsettings.Header, string(encoded))
 	r.Header.Del("X-WebFile-Proxy-Token")
+	r.Header.Del(folderSizeSessionHeader)
+	if r.URL.Path == "/api/fs/dir" || r.URL.Path == "/api/fs/dir/folder-sizes" {
+		if s.opts.AuthMode == "none" {
+			r.Header.Set(folderSizeSessionHeader, "development")
+		} else if csrf != "" {
+			r.Header.Set(folderSizeSessionHeader, fmt.Sprintf("%x", sha256.Sum256([]byte(csrf))))
+		}
+	}
 	process.Proxy.ServeHTTP(w, r)
 }
 

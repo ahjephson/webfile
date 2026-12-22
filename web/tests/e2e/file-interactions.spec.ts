@@ -1986,6 +1986,31 @@ test('a cached folder size is shown without calculating it during listing', asyn
   await expect(page.locator('[data-file-entry]').getByText('7 B', { exact: true })).toBeVisible()
 })
 
+test('deferred folder sizes arrive after the directory is visible', async ({ page }) => {
+  await page.route('**/api/fs/dir**', route => route.fulfill({
+    json: {
+      path: '/wide',
+      entries: [{ name: 'folder', path: '/wide/folder', is_dir: true, size: 0, modified: '2000-01-01T00:00:00Z', mode: 'drwxr-xr-x' }],
+      folder_sizes: { status: 'deferred', token: 'listing-token' },
+    },
+  }))
+  let releaseSizes!: () => void
+  const waitForSizes = new Promise<void>(resolve => { releaseSizes = resolve })
+  await page.route('**/api/fs/dir/folder-sizes?token=listing-token', async route => {
+    await waitForSizes
+    await route.fulfill({ json: [{ path: '/wide/folder', size: 7, size_status: 'ready' }] })
+  })
+
+  const sizeRequest = page.waitForRequest(request => request.url().includes('/api/fs/dir/folder-sizes?token=listing-token'))
+  await page.goto('/#path=%2Fwide')
+  await sizeRequest
+  const entry = page.locator('[data-file-entry]').filter({ hasText: 'folder' })
+  await expect(entry).toBeVisible()
+  await expect(entry.getByText('7 B', { exact: true })).toHaveCount(0)
+  releaseSizes()
+  await expect(entry.getByText('7 B', { exact: true })).toBeVisible()
+})
+
 test('Calculate size runs as a task and caches totals for child folders', async ({ page }) => {
   const fixture = await featureFixture(page, 'calculate-size')
   const name = fixture.path.split('/').at(-1)!

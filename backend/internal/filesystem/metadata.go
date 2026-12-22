@@ -117,12 +117,39 @@ func (s *Service) applyDirectFolderSizes(ctx context.Context, entries []Entry, p
 		cached, found := totals[path]
 		refreshing := s.folderSizePending[path] != nil
 		if found || refreshing {
-			entry := &entries[indexes[i]]
+			index := i
+			if indexes != nil {
+				index = indexes[i]
+			}
+			entry := &entries[index]
 			cached, found = s.withFolderSizeFailure(path, cached, found, now)
 			entry.Size, entry.folderSizeState = s.folderSizeView(cached, found, refreshing, entry.Modified, now)
 			entry.SizeError = ""
 		}
 	}
+}
+
+type DeferredDirectorySizes struct {
+	paths   []string
+	folders []Entry
+}
+
+type DirectoryFolderSize struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	folderSizeState
+}
+
+// ResolveDeferredDirectorySizes retrieves cached totals for a previously authorized listing.
+func (s *Service) ResolveDeferredDirectorySizes(ctx context.Context, listing *DeferredDirectorySizes) []DirectoryFolderSize {
+	s.applyDirectFolderSizes(ctx, listing.folders, listing.paths, nil)
+	sizes := make([]DirectoryFolderSize, 0, len(listing.folders))
+	for _, folder := range listing.folders {
+		if folder.SizeStatus != "" {
+			sizes = append(sizes, DirectoryFolderSize{Path: folder.Path, Size: folder.Size, folderSizeState: folder.folderSizeState})
+		}
+	}
+	return sizes
 }
 
 // Only retry state is held in memory in direct mode. A newer stored total wins.

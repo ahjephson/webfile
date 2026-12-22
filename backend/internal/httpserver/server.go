@@ -37,11 +37,13 @@ type Server struct {
 	archiveDir           string
 	archivePreviewSlots  chan struct{}
 	documentPreviewSlots chan struct{}
+	deferredSizes        deferredFolderSizes
 	mux                  *http.ServeMux
 }
 
 func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, watchManager *watch.Manager, extractor *archive.Extractor, opManager *operations.Manager, archiveDir string) *Server {
 	s := &Server{files: files, uploads: uploads, watch: watchManager, extractor: extractor, ops: opManager, passwords: newPasswordBroker(), archiveDir: archiveDir, archivePreviewSlots: make(chan struct{}, 2), documentPreviewSlots: make(chan struct{}, 2), mux: http.NewServeMux()}
+	s.deferredSizes.slots = make(chan struct{}, 4)
 	opManager.SetHistoryCleanup(func(operation operations.Operation) error {
 		if operation.Kind == "archive" {
 			return removeArchiveArtifacts(archiveDir, operation.ID)
@@ -76,6 +78,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
 	s.mux.HandleFunc("GET /api/fs/dir", s.listDir)
+	s.mux.HandleFunc("GET /api/fs/dir/folder-sizes", s.readDeferredFolderSizes)
 	s.mux.HandleFunc("POST /api/fs/search", s.search)
 	s.mux.HandleFunc("GET /api/fs/file", s.readFile)
 	s.mux.HandleFunc("GET /api/fs/content-type", s.contentType)
@@ -128,11 +131,25 @@ type directoryResponse struct {
 	Path           string             `json:"path"`
 	Entries        []filesystem.Entry `json:"entries"`
 	SingleRootPath string             `json:"single_root_path,omitempty"`
+	FolderSizes    *deferredSizeLink  `json:"folder_sizes,omitempty"`
 }
 
 func (s *Server) listDir(w http.ResponseWriter, r *http.Request) {
 	p := queryPath(r)
-	entries, err := s.files.List(r.Context(), p)
+	session := r.Header.Get(folderSizeSessionHeader)
+	reserved := r.Method == http.MethodGet && r.URL.Query().Get("defer_folder_sizes") == "1" &&
+		session != "" && s.deferredSizes.reserve()
+	var entries []filesystem.Entry
+	var deferred *filesystem.DeferredDirectorySizes
+	var err error
+	if reserved {
+		entries, deferred, err = s.files.ListWithDeferredSizes(r.Context(), p)
+		if err != nil || deferred == nil {
+			<-s.deferredSizes.slots
+		}
+	} else {
+		entries, err = s.files.List(r.Context(), p)
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -141,6 +158,10 @@ func (s *Server) listDir(w http.ResponseWriter, r *http.Request) {
 	roots := s.files.Resolver().Roots()
 	if len(roots) == 1 {
 		response.SingleRootPath = filesystem.VirtualJoin("/", roots[0].Name)
+	}
+	if deferred != nil {
+		s.sendDeferredDirectory(w, r, response, session, deferred)
+		return
 	}
 	writeJSON(w, http.StatusOK, response)
 }

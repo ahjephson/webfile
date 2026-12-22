@@ -264,6 +264,7 @@ watch(workspace.drag, drag => { if (!drag) draggingOver.value = false })
 let invalidateTimer: number | null = null
 let sizeFreshnessTimer: number | null = null
 let sizeRefreshPoll: number | null = null
+let deferredSizeRequest: AbortController | null = null
 let refreshRequest = 0
 let latestDirectoryRefresh: { path: string; promise: Promise<boolean> } | null = null
 let invalidationRefreshRunning = false
@@ -708,6 +709,7 @@ watch([selectedPaths, focusedPath], () => {
 watch([workspace.split, viewingSearch], () => { currentFolderSelected.value = false })
 
 onBeforeUnmount(() => {
+  deferredSizeRequest?.abort()
   workspace.panes.delete(props.paneId)
   explorerDisposed = true
   if (invalidateTimer !== null) window.clearTimeout(invalidateTimer)
@@ -937,6 +939,8 @@ function directorySnapshot() {
 
 function refresh(showSpinner: boolean, reuseListing = false): Promise<boolean> {
   if (viewingSearch.value) return Promise.resolve(true)
+  deferredSizeRequest?.abort()
+  deferredSizeRequest = null
   if (showSpinner) {
     rememberDirectoryScroll(currentPath.value)
     pendingScrollRestorePath = currentPath.value
@@ -963,7 +967,9 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
   error.value = ''
   try {
     const shared = reuseListing ? otherPane.value?.snapshot() : null
-    const result = shared?.path === requestedPath ? { entries: shared.entries, single_root_path: shared.singleRootPath } : await api.list(requestedPath)
+    const result = shared?.path === requestedPath
+      ? { entries: shared.entries, single_root_path: shared.singleRootPath, folder_sizes: undefined }
+      : await api.list(requestedPath, true)
     // Callers that select or open an entry must wait until the owning read has
     // applied its listing, even when their own request was superseded.
     if (request !== refreshRequest) return waitForLatestDirectoryRefresh(requestedPath)
@@ -976,14 +982,12 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
     entries.value = result.entries
     loadedDirectoryPath = requestedPath
     loadedDirectoryElevated = props.elevated
-    listingShareable = props.paneVisible
+    listingShareable = props.paneVisible && !result.folder_sizes
     nextLargeDirectoryRefresh = result.entries.length >= largeDirectoryThreshold ? performance.now() + largeDirectoryRefreshInterval : 0
-    if (result.entries.some(entry => entry.size_refreshing)) {
-      sizeRefreshPoll = window.setTimeout(() => {
-        sizeRefreshPoll = null
-        if (!explorerDisposed && currentPath.value === requestedPath && !viewingSearch.value) void refreshInvalidatedDirectory()
-      }, 500)
+    if (result.folder_sizes?.status === 'deferred') {
+      void loadDeferredFolderSizes(request, requestedPath, result.folder_sizes.token)
     }
+    scheduleFolderSizePoll(requestedPath)
     const existing = entryPositions.value
     selectedPaths.value = new Set([...selectedPaths.value].filter(path => existing.has(path)))
     if (focusedPath.value && !existing.has(focusedPath.value)) clearFocus(requestedPath)
@@ -1005,6 +1009,36 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
         await view?.restoreScrollPosition(position)
       }
     }
+  }
+}
+
+function scheduleFolderSizePoll(path: string) {
+  if (sizeRefreshPoll !== null || !entries.value.some(entry => entry.size_refreshing)) return
+  sizeRefreshPoll = window.setTimeout(() => {
+    sizeRefreshPoll = null
+    if (!explorerDisposed && currentPath.value === path && !viewingSearch.value) void refreshInvalidatedDirectory()
+  }, 500)
+}
+
+async function loadDeferredFolderSizes(request: number, path: string, token: string) {
+  const controller = new AbortController()
+  deferredSizeRequest = controller
+  const elevated = props.elevated
+  try {
+    const sizes = await api.directoryFolderSizes(token, controller.signal)
+    if (controller.signal.aborted || explorerDisposed || request !== refreshRequest ||
+      path !== currentPath.value || viewingSearch.value || props.elevated !== elevated || props.sessionExpired) return
+    const totals = new Map(sizes.map(size => [size.path, size]))
+    entries.value = entries.value.map(entry => {
+      const total = entry.is_dir ? totals.get(entry.path) : undefined
+      return total ? { ...entry, ...total } : entry
+    })
+    listingShareable = props.paneVisible
+    scheduleFolderSizePoll(path)
+  } catch {
+    // Folder totals are optional. Keep the directory usable if the token expired or the request was interrupted.
+  } finally {
+    if (deferredSizeRequest === controller) deferredSizeRequest = null
   }
 }
 
