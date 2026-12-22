@@ -297,6 +297,30 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 		})
 		writeJSON(w, http.StatusAccepted, op)
 
+	case "calculate_size":
+		if len(req.Sources) != 1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "one folder source is required"})
+			return
+		}
+		source := filesystem.CleanVirtual(req.Sources[0])
+		op := s.startTask(req.Kind, []string{source}, "", operations.TaskOptions{
+			Cancellable:   true,
+			CleanupPolicy: "Cancelling stops the folder scan. Existing cached sizes are kept.",
+		}, func(ctx context.Context, reporter operations.Reporter) error {
+			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: "Calculating folder size"})
+			details, err := s.files.CalculateFolderSizes(ctx, source, reporter.ID())
+			if err != nil {
+				return err
+			}
+			message := fmt.Sprintf("%d bytes", details.Size)
+			if details.SizeIncomplete {
+				message += " · some items could not be accessed"
+			}
+			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: message, BytesDone: details.Size, BytesTotal: details.Size})
+			return nil
+		})
+		writeJSON(w, http.StatusAccepted, op)
+
 	case "archive":
 		if len(req.Sources) != 1 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "one folder source is required"})
@@ -344,7 +368,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, op)
 
 	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind must be copy, move, delete, extract, compress or archive"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "kind must be copy, move, delete, extract, compress, archive or calculate_size"})
 	}
 }
 

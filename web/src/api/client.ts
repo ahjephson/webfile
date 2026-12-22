@@ -451,7 +451,7 @@ export const api = {
     }
   },
 
-  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress', sources: string[], destination?: string, options?: OperationOptions) {
+  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions) {
     return request<FileOperation>('/api/fs/operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

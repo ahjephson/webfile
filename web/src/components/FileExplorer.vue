@@ -242,6 +242,7 @@ const thumbnailJobs = workspace.thumbnailJobs
 const pendingVideoThumbnailPaths = ref<Set<string>>(new Set())
 const detailsVisible = ref(restoredExplorerState.detailsVisible)
 const detailsPath = ref(restoredStateMatchesPath ? restoredExplorerState.detailsPath : currentPath.value)
+const startingFolderSizes = ref(new Set<string>())
 const transferEntries = ref<FileEntry[]>([])
 const fileClipboard = workspace.clipboard
 const renameTarget = ref<FileEntry | null>(null)
@@ -504,6 +505,11 @@ const contextItems = computed(() => {
     if (viewingSearch.value) result.push({ label: 'Show in folder', icon: 'pi pi-folder-open', command: () => locateSearchResult(one) })
     result.push({ label: 'Download', icon: 'pi pi-download', disabled: !one.is_dir && one.can_read === false, command: () => download(one) })
     result.push({ label: 'Details', icon: 'pi pi-info-circle', command: () => toggleDetails(one) })
+    if (one.is_dir) {
+      const pending = startingFolderSizes.value.has(one.path) || activeOperations.value.some(op => op.kind === 'calculate_size' && op.sources?.includes(one.path))
+      result.push({ label: pending ? 'Size calculation pending' : 'Calculate size', icon: 'pi pi-calculator',
+        disabled: !canOpenEntry(one) || pending, command: () => void calculateSize(one.path) })
+    }
   } else {
     const files = items.filter(item => !item.is_dir && item.can_read !== false)
     if (files.length) result.push({
@@ -1042,6 +1048,17 @@ function onOperationTerminal(operation: FileOperation) {
   if (!props.paneVisible) return
   const folder = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
   const paths = [...(operation.sources ?? []), operation.destination].filter((path): path is string => Boolean(path))
+  if (operation.kind === 'calculate_size') {
+    if (operation.state !== 'completed') return
+    const source = operation.sources?.[0]
+    if (!source) return
+    if (viewingSearch.value) {
+      if (searchResults.value.some(entry => entry.path === source)) void updateSearchFolderSize(source)
+    } else if (source === currentPath.value || folder(source) === currentPath.value || currentPath.value.startsWith(`${source}/`)) {
+      scheduleTerminalRefresh()
+    }
+    return
+  }
   if (!paths.some(path => path === currentPath.value || folder(path) === currentPath.value)) return
   if (operation.kind === 'upload' && uploadBatchFolders.has(currentPath.value)) return
   scheduleTerminalRefresh()
@@ -1242,7 +1259,30 @@ function toggleDetails(entry: FileEntry | null = selectedOne.value) {
 }
 
 function applyCachedFolderSize(value: { path: string; size: number; calculatedAt?: string; incomplete?: boolean }) {
-  entries.value = entries.value.map(entry => entry.path === value.path ? { ...entry, size: value.size, size_status: 'ready', size_calculated_at: value.calculatedAt, size_incomplete: value.incomplete } : entry)
+  const update = (entry: FileEntry): FileEntry => entry.path === value.path ? { ...entry, size: value.size, size_status: 'ready', size_calculated_at: value.calculatedAt, size_incomplete: value.incomplete } : entry
+  entries.value = entries.value.map(update)
+  if (viewingSearch.value) searchResults.value = searchResults.value.map(update)
+}
+
+async function updateSearchFolderSize(path: string) {
+  try {
+    const details = await api.details(path, false)
+    if (details.is_dir && details.size_status === 'ready' && viewingSearch.value) {
+      applyCachedFolderSize({ path: details.path, size: details.size, calculatedAt: details.size_calculated_at, incomplete: details.size_incomplete })
+    }
+  } catch {
+    // The folder can be moved or removed after the task completes.
+  }
+}
+
+async function calculateSize(path: string) {
+  if (startingFolderSizes.value.has(path)) return
+  startingFolderSizes.value.add(path)
+  try {
+    await beginOperation('calculate_size', [path])
+  } finally {
+    startingFolderSizes.value.delete(path)
+  }
 }
 
 function openNewFolder(event: MouseEvent) {
@@ -1398,7 +1438,7 @@ function deleteEntries(items: FileEntry[] = selectedEntries.value) {
   })
 }
 
-async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress', sources: string[], destination?: string, options?: CompressionOptions) {
+async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: CompressionOptions) {
   try {
     const { copy_chunk_mib, skip_missing_sources } = userPreferences.value
     const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
@@ -1407,7 +1447,7 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
     signalTaskAdded()
     return true
   } catch (err) {
-    showError(err, `Could not start ${kind}`)
+    showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`)
     return false
   }
 }
@@ -1427,7 +1467,7 @@ function requestOperationCancellation(operation: FileOperation) {
   const source = operation.sources?.length === 1
     ? operation.sources[0].split('/').pop()
     : `${operation.sources?.length ?? 0} items`
-  const task = `${capitalize(operation.kind)} ${source ?? ''}`.trim()
+  const task = `${operationLabel(operation.kind)} ${source ?? ''}`.trim()
   const cleanupPolicy = operation.cleanup_policy?.trim()
   confirm.require({
     header: `Cancel ${task}?`,

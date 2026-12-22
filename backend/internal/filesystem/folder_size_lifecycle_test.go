@@ -29,9 +29,12 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
-	size, err := s.calculateFolderSizeContext(context.Background(), folder)
-	if size != 8 || !errors.Is(err, errFolderSizeIncomplete) {
-		t.Fatalf("size = %d, error = %v; want 8 and incomplete", size, err)
+	sizes, err := s.scanFolderSizes(context.Background(), folder)
+	if size := sizes[folder]; err != nil || size.size != 8 || !size.incomplete {
+		t.Fatalf("size = %+v, error = %v; want 8 and incomplete", size, err)
+	}
+	if _, cached := sizes[blocked]; cached {
+		t.Fatal("unreadable child should not have a cached total")
 	}
 	details := waitForFolderSize(t, s, "/Files/folder", 8)
 	if !details.SizeIncomplete || details.SizeError != "" || details.SizeCalculatedAt == nil {
@@ -41,12 +44,12 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 	if err != nil || len(entries) != 1 || !entries[0].SizeIncomplete || entries[0].Size != 8 || entries[0].SizeStatus != "ready" {
 		t.Fatalf("cached listing = %+v, error = %v", entries, err)
 	}
-	if _, err := s.calculateFolderSizeContext(context.Background(), blocked); err == nil || errors.Is(err, errFolderSizeIncomplete) {
+	if _, err := s.scanFolderSizes(context.Background(), blocked); err == nil {
 		t.Fatalf("unreadable scan root should fail: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.calculateFolderSizeContext(ctx, folder); !errors.Is(err, context.Canceled) {
+	if _, err := s.scanFolderSizes(ctx, folder); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled scan should fail: %v", err)
 	}
 	if err := os.Chmod(blocked, 0700); err != nil {
@@ -77,8 +80,8 @@ func TestFolderSizeRejectsSubstitutedParentSymlink(t *testing.T) {
 	if err := os.Symlink(outside, parent); err != nil {
 		t.Fatal(err)
 	}
-	if size, err := s.calculateFolderSizeContext(context.Background(), folder); size != 0 || err == nil || errors.Is(err, errFolderSizeIncomplete) {
-		t.Fatalf("substituted parent scan = %d, %v; want unavailable without outside sizes", size, err)
+	if sizes, err := s.scanFolderSizes(context.Background(), folder); len(sizes) != 0 || err == nil {
+		t.Fatalf("substituted parent scan = %+v, %v; want unavailable without outside sizes", sizes, err)
 	}
 }
 
@@ -123,27 +126,27 @@ func TestFolderSizeLeasesKeepOtherViewersAliveAndBoundTheQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := service.DetailsWithFolderSizeLease(ctx, "/Files/shared", true, "first"); err != nil {
+	if _, err := service.DetailsWithFolderSizeOptions(ctx, "/Files/shared", FolderSizeOptions{Refresh: true, Lease: "first"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := service.DetailsWithFolderSizeLease(ctx, "/Files/shared", true, "second"); err != nil {
+	if _, err := service.DetailsWithFolderSizeOptions(ctx, "/Files/shared", FolderSizeOptions{Refresh: true, Lease: "second", cacheDescendants: true}); err != nil {
 		t.Fatal(err)
 	}
 	cancel() // Finishing the short HTTP request must not cancel a leased scan.
 	service.CancelFolderSizeLease("first")
 	service.folderSizeMu.Lock()
 	job := service.folderSizePending[filepath.Join(root, "shared")]
-	alive := job != nil && job.ctx.Err() == nil && len(job.leases) == 1
+	alive := job != nil && job.ctx.Err() == nil && len(job.leases) == 1 && job.leases["second"].cacheDescendants
 	service.folderSizeMu.Unlock()
 	if !alive {
-		t.Fatal("closing one viewer cancelled another viewer's scan")
+		t.Fatal("the shared scan should retain the remaining lease and its descendant caching request")
 	}
 	for index := 0; index < 40; index++ {
 		name := fmt.Sprintf("queued-%d", index)
 		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
 			t.Fatal(err)
 		}
-		_, _ = service.DetailsWithFolderSizeLease(context.Background(), "/Files/"+name, true, name)
+		_, _ = service.DetailsWithFolderSizeOptions(context.Background(), "/Files/"+name, FolderSizeOptions{Refresh: true, Lease: name})
 	}
 	service.folderSizeMu.Lock()
 	count := len(service.folderSizePending)
@@ -205,6 +208,45 @@ func TestFolderSizesCarryScanTimeAndInvalidateAfterNestedWrites(t *testing.T) {
 	s.folderSizeMu.Unlock()
 	if !cache.dirty {
 		t.Fatal("configured root size was not invalidated")
+	}
+}
+
+func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
+	s, root := testService(t)
+	for _, dir := range []string{"parent/child/deep", "parent/empty"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range map[string]string{"parent/top": "abc", "parent/child/direct": "12", "parent/child/deep/file": "34567"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	waitForFolderSize(t, s, "/Files/parent", 10)
+	listed, err := s.List(ctx, "/Files/parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range listed {
+		if entry.IsDir && entry.SizeStatus != "" {
+			t.Fatalf("automatic scan cached a child: %+v", entry)
+		}
+	}
+	parent, err := s.CalculateFolderSizes(ctx, "/Files/parent", "manual-task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.Size != 10 || parent.SizeCalculatedAt == nil {
+		t.Fatalf("manual scan has an unexpected total: %+v", parent)
+	}
+	for path, want := range map[string]int64{"child": 7, "child/deep": 5, "empty": 0} {
+		details, err := s.DetailsWithFolderSize(ctx, "/Files/parent/"+path, false)
+		if err != nil || details.SizeStatus != "ready" || details.SizeRefreshing || details.Size != want ||
+			details.SizeCalculatedAt == nil || !details.SizeCalculatedAt.Equal(*parent.SizeCalculatedAt) {
+			t.Fatalf("expected cached size %d for %s, got %+v: %v", want, path, details, err)
+		}
 	}
 }
 

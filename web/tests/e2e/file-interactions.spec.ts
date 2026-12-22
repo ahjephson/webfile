@@ -1946,6 +1946,38 @@ test('a cached folder size is shown without calculating it during listing', asyn
   await expect(page.locator('[data-file-entry]').getByText('7 B', { exact: true })).toBeVisible()
 })
 
+test('Calculate size runs as a task and caches totals for child folders', async ({ page }) => {
+  const fixture = await featureFixture(page, 'calculate-size')
+  const name = fixture.path.split('/').at(-1)!
+  const folder = `${fixture.path}/${name}`
+  await fixture.mkdir(folder)
+  await fixture.mkdir(`${folder}/nested`)
+  await fixture.write(`${folder}/top.txt`, 'abc')
+  await fixture.write(`${folder}/nested/deep.txt`, '1234567')
+  await fixture.write(`${fixture.path}/other.txt`, 'outside the folder')
+
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  const calculate = page.getByRole('menuitem', { name: 'Calculate size', exact: true })
+  const row = page.locator('[data-file-entry]').filter({ hasText: name })
+  await page.locator('[data-file-entry]').filter({ hasText: 'other.txt' }).click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: 'Details', exact: true })).toBeVisible()
+  await expect(calculate).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  const total = row.getByText('10 B', { exact: true })
+  await expect(total).toHaveCount(0)
+  await row.click({ button: 'right' })
+  await calculate.click()
+  await expect(total).toBeVisible()
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const task = page.getByRole('article').filter({ hasText: `Calculate size ${name}` })
+  await expect(task.locator('[data-task-status]')).toHaveText('completed')
+  await page.reload()
+  await expect(total).toBeVisible()
+  await row.dblclick()
+  await expect(page.locator('[data-file-entry]').filter({ hasText: 'nested' }).getByText('7 B', { exact: true })).toBeVisible()
+})
+
 test('details follows row focus and falls back to the current folder during navigation', async ({ page }) => {
   await page.route('**/api/fs/dir**', async route => {
     const path = new URL(route.request().url()).searchParams.get('path') ?? '/'

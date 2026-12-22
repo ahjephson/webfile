@@ -129,7 +129,7 @@ function createFileOperations(onTerminal: TerminalHandler) {
     onTerminal(operation, previous)
   }
 
-  async function start(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress', sources: string[], destination?: string, options?: OperationOptions) {
+  async function start(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions) {
     const operation = await api.startOperation(kind, sources, destination, options)
     update(operation)
     return operation

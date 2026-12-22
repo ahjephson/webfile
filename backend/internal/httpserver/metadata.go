@@ -1,6 +1,10 @@
 package httpserver
 
-import "net/http"
+import (
+	"net/http"
+
+	"webfile/internal/filesystem"
+)
 
 func (s *Server) details(w http.ResponseWriter, r *http.Request) {
 	lease := r.URL.Query().Get("scan")
@@ -11,7 +15,10 @@ func (s *Server) details(w http.ResponseWriter, r *http.Request) {
 	if lease == "" {
 		lease = "legacy"
 	}
-	details, err := s.files.DetailsWithFolderSizeLease(r.Context(), queryPath(r), r.URL.Query().Get("refresh") != "false", lease)
+	details, err := s.files.DetailsWithFolderSizeOptions(r.Context(), queryPath(r), filesystem.FolderSizeOptions{
+		Refresh: r.URL.Query().Get("refresh") != "false",
+		Lease:   lease,
+	})
 	if err != nil {
 		writeError(w, err)
 		return
