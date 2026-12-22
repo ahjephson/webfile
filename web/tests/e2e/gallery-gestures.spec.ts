@@ -24,6 +24,7 @@ async function openGallery(page: Page, pauseClock = false) {
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url())
     switch (url.pathname) {
+      case '/api/health': return route.fulfill({ json: { ok: true, version: 'test', commit: 'test', build_date: 'unknown' } })
       case '/api/session': return route.fulfill({ json: { authenticated: true, mode: 'none', user: { username: 'gallery-test' } } })
       case '/api/preferences': return route.fulfill({ json: { view_mode: 'list', show_hidden: true, theme: 'dark' } })
       case '/api/fs/dir': return route.fulfill({ json: { path: '/Files', entries, single_root_path: '/Files' } })
