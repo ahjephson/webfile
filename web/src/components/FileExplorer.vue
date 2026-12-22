@@ -548,12 +548,13 @@ const contextItems = computed(() => {
     result.push({ separator: true }, { label: 'Paste', icon: 'pi pi-clipboard', disabled: !canPaste.value, command: pasteClipboard })
   }
   if (one) {
+    result.push({ separator: true })
     if (one.is_dir) {
       const pending = startingFolderSizes.value.has(one.path) || activeOperations.value.some(op => op.kind === 'calculate_size' && op.sources?.includes(one.path))
       result.push({ label: pending ? 'Size calculation pending' : 'Calculate size', icon: 'pi pi-calculator',
         disabled: !canOpenEntry(one) || pending, command: () => void calculateSize(one.path) })
     }
-    result.push({ separator: true }, { label: 'Details', icon: 'pi pi-info-circle', command: () => toggleDetails(one) })
+    result.push({ label: 'Details', icon: 'pi pi-info-circle', command: () => toggleDetails(one) })
   }
   return result
 })

@@ -312,7 +312,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			message := fmt.Sprintf("%d bytes", details.Size)
+			message := filesystem.FormatBytes(details.Size)
 			if details.SizeIncomplete {
 				message += " · some items could not be accessed"
 			}
