@@ -43,6 +43,8 @@ type folderSizeState struct {
 	SizeCalculatedAt *time.Time `json:"size_calculated_at,omitempty"`
 	SizeStaleAt      *time.Time `json:"size_stale_at,omitempty"`
 	SizeExpiresAt    *time.Time `json:"size_expires_at,omitempty"`
+
+	SizeCacheLimitReached bool `json:"-"`
 }
 
 const folderSizeLeaseTTL = 3 * time.Second
@@ -110,7 +112,8 @@ func (s *Service) folderSizeView(cached foldersizecache.Entry, found, refreshing
 		}
 		return cached.Size, folderSizeState{SizeStatus: "ready", SizeError: cached.Error, SizeRefreshing: refreshing,
 			SizeIncomplete: cached.Incomplete, SizeStaleReason: reason,
-			SizeCalculatedAt: &cached.CalculatedAt, SizeStaleAt: &staleAt, SizeExpiresAt: &expiresAt}
+			SizeCalculatedAt: &cached.CalculatedAt, SizeStaleAt: &staleAt, SizeExpiresAt: &expiresAt,
+			SizeCacheLimitReached: cached.CacheLimitReached}
 	}
 	if refreshing {
 		return 0, folderSizeState{SizeStatus: "calculating", SizeRefreshing: true}
@@ -272,8 +275,13 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	}
 	if job.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 		finished := time.Now()
+		cacheDescendants := false
+		for _, lease := range job.leases {
+			cacheDescendants = cacheDescendants || (lease.cacheDescendants && finished.Before(lease.until))
+		}
 		root := sizes[abs]
 		root.CalculatedAt = finished
+		root.CacheLimitReached = root.CacheLimitReached && cacheDescendants
 		if err != nil {
 			if !s.folderSizeCache.RecordRefreshFailure(abs, err.Error(), finished) {
 				root.Error = err.Error()
@@ -286,10 +294,6 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 			if s.folderSizeCache.Persistent() {
 				persisted = append(persisted, foldersizecache.Update{Path: abs, Entry: root})
 			}
-		}
-		cacheDescendants := false
-		for _, lease := range job.leases {
-			cacheDescendants = cacheDescendants || (lease.cacheDescendants && finished.Before(lease.until))
 		}
 		if err == nil && cacheDescendants {
 			for path, size := range sizes {
@@ -320,25 +324,52 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 
 func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]foldersizecache.Entry, error) {
 	type directory struct {
-		path string
-		size foldersizecache.Entry
+		path      string
+		size      foldersizecache.Entry
+		cacheable bool
 	}
 	// Keep the cache candidates bounded while aggregating every file into its ancestors.
 	// Collect candidates even for Details because a manual request can join the scan.
 	sizes := make(map[string]foldersizecache.Entry)
+	limit := s.folderSizeCache.Policy.MaxEntries
+	limitReached := false
+	var pathsByDepth [][]string
+	deepest := 0
 	var stack []directory
 	finishDirectory := func() {
-		last := len(stack) - 1
-		finished := stack[last]
-		stack = stack[:last]
-		if _, keep := sizes[finished.path]; keep {
-			sizes[finished.path] = finished.size
-		}
-		if last > 0 {
-			parent := &stack[last-1].size
+		depth := len(stack) - 1
+		finished := stack[depth]
+		stack = stack[:depth]
+		if depth > 0 {
+			parent := &stack[depth-1].size
 			parent.Size += finished.size.Size
 			parent.Incomplete = parent.Incomplete || finished.size.Incomplete
 		}
+		if !finished.cacheable {
+			return
+		}
+		// Prefer the selected folder and its nearest descendants. A deep branch
+		// visited early in the walk should not crowd out later immediate children.
+		if len(sizes) == limit {
+			limitReached = true
+			if depth >= deepest {
+				return
+			}
+			paths := pathsByDepth[deepest]
+			delete(sizes, paths[len(paths)-1])
+			paths[len(paths)-1] = ""
+			pathsByDepth[deepest] = paths[:len(paths)-1]
+			for deepest > 0 && len(pathsByDepth[deepest]) == 0 {
+				pathsByDepth[deepest] = nil
+				deepest--
+			}
+		}
+		for len(pathsByDepth) <= depth {
+			pathsByDepth = append(pathsByDepth, nil)
+		}
+		pathsByDepth[depth] = append(pathsByDepth[depth], finished.path)
+		deepest = max(deepest, depth)
+		sizes[finished.path] = finished.size
 	}
 	err := s.resolver.disk.WalkDir(abs, func(path string, entry fs.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {
@@ -349,8 +380,9 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]f
 				return err
 			}
 			// WalkDir reports a failed directory read immediately after entering it.
-			stack[len(stack)-1].size.Incomplete = true
-			delete(sizes, path)
+			current := &stack[len(stack)-1]
+			current.size.Incomplete = true
+			current.cacheable = false
 			return nil
 		}
 		parent := filepath.Dir(path)
@@ -359,11 +391,9 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]f
 		}
 		if entry.IsDir() {
 			opened := directory{path: path}
-			if len(sizes) < s.folderSizeCache.Policy.MaxEntries {
-				if info, err := entry.Info(); err == nil {
-					opened.size.DirectoryModified = info.ModTime()
-					sizes[path] = opened.size
-				}
+			if info, err := entry.Info(); err == nil {
+				opened.size.DirectoryModified = info.ModTime()
+				opened.cacheable = true
 			}
 			stack = append(stack, opened)
 			return nil
@@ -389,6 +419,11 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]f
 	if err == nil {
 		for len(stack) > 0 {
 			finishDirectory()
+		}
+		if limitReached {
+			root := sizes[abs]
+			root.CacheLimitReached = true
+			sizes[abs] = root
 		}
 	}
 	return sizes, err

@@ -45,7 +45,7 @@ Each worker retains folder totals in memory. The **Calculate size** task caches 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `folder_sizes.backend` | `memory` | Set to `sqlite` to retain recent totals across upgrades and restarts. |
-| `folder_sizes.max_entries` | `10000` | Maximum number of totals per worker. The worker evicts the oldest scans first. |
+| `folder_sizes.max_entries` | `10000` | Maximum number of totals per worker. The worker evicts the oldest scans first. If a manual scan exceeds this limit, it still calculates the full size, caches the folders closest to the selected folder, and reports the limit in Tasks. |
 | `folder_sizes.fresh_for` | `6h` | Age at which a total is marked stale. Detected changes can mark it stale sooner. |
 | `folder_sizes.retain_for` | `168h` | Age at which the total stops being shown. This must be longer than `fresh_for`. |
 

@@ -316,6 +316,9 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			if details.SizeIncomplete {
 				message += " · some items could not be accessed"
 			}
+			if details.SizeCacheLimitReached {
+				message += " · some subfolder totals exceeded the cache limit"
+			}
 			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: message, BytesDone: details.Size, BytesTotal: details.Size})
 			return nil
 		})

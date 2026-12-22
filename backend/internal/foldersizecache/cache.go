@@ -52,6 +52,7 @@ type Entry struct {
 	Incomplete        bool
 	Dirty             bool
 	Restored          bool
+	CacheLimitReached bool
 }
 
 type record struct {

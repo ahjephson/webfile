@@ -256,6 +256,39 @@ func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
 	}
 }
 
+func TestManualFolderSizeScanPrefersImmediateChildrenWhenCacheIsFull(t *testing.T) {
+	s, root := testService(t)
+	s.folderSizeCache.Policy.MaxEntries = 3
+	for name, content := range map[string]string{
+		"a/nested/deeper/file": "abc",
+		"a/nested/file":        "de",
+		"z/file":               "f",
+	} {
+		path := filepath.Join(root, "parent", name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	parent, err := s.CalculateFolderSizes(ctx, "/Files/parent", "bounded-manual-task")
+	if err != nil || parent.Size != 6 || parent.SizeIncomplete || !parent.SizeCacheLimitReached {
+		t.Fatalf("expected full total and cache limit indication: %+v, %v", parent, err)
+	}
+	listed, err := s.List(ctx, "/Files/parent")
+	if err != nil || len(listed) != 2 || listed[0].Name != "a" || listed[0].Size != 5 ||
+		listed[0].SizeStatus != "ready" || listed[1].Name != "z" || listed[1].Size != 1 || listed[1].SizeStatus != "ready" {
+		t.Fatalf("expected both immediate children to have cached totals: %+v, %v", listed, err)
+	}
+	nested, err := s.List(ctx, "/Files/parent/a")
+	if err != nil || len(nested) != 1 || nested[0].Name != "nested" || nested[0].SizeStatus != "" {
+		t.Fatalf("expected the deeper folder to remain uncached: %+v, %v", nested, err)
+	}
+}
+
 func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
 	s, root := testService(t)
 	folder := filepath.Join(root, "folder")
