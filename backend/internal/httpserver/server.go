@@ -92,6 +92,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fs/thumbnails/jobs", s.listThumbnailJobs)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/jobs/{id}", s.cancelThumbnailJob)
 	s.mux.HandleFunc("GET /api/fs/details", s.details)
+	s.mux.HandleFunc("GET /api/fs/diagnostics/folder-sizes", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, s.files.FolderSizeDiagnostics())
+	})
 	s.mux.HandleFunc("DELETE /api/fs/details", s.cancelDetails)
 	s.mux.HandleFunc("POST /api/fs/chmod", s.chmod)
 	s.mux.HandleFunc("POST /api/fs/chown", s.chown)

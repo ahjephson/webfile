@@ -93,6 +93,19 @@ export interface HealthStatus {
   build_date: string
 }
 
+export interface FolderSizeDiagnostics {
+  backend: 'memory' | 'sqlite'
+  entries: number
+  max_entries: number
+  stale_entries: number
+  restored_entries: number
+  estimated_memory_bytes: number
+  fresh_for: string
+  retain_for: string
+  pending_scans: number
+  sqlite_disk_bytes: number | null
+}
+
 export interface ArchivePreviewEntry {
   path: string
   is_dir: boolean
@@ -248,6 +261,9 @@ export const api = {
   },
   health() {
     return request<HealthStatus>('/api/health')
+  },
+  folderSizeDiagnostics(signal: AbortSignal) {
+    return request<FolderSizeDiagnostics>('/api/fs/diagnostics/folder-sizes', { signal })
   },
 
   async session(signal?: AbortSignal) {

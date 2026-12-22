@@ -67,6 +67,7 @@ func OpenSQLite(ctx context.Context, path string, policy Policy) (*Cache, error)
 	db.SetMaxOpenConns(1)
 	cache := New(policy)
 	cache.sqlite = db
+	cache.sqlitePath = abs
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize folder-size cache: %w", err)

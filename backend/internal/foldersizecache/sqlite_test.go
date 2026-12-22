@@ -41,6 +41,13 @@ func TestSQLiteRestoresRetainedEntriesAndKeepsNewestScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = restored.Close() })
+	diagnostics := restored.Diagnostics(now)
+	if diagnostics.Backend != "sqlite" || diagnostics.RestoredEntries != 2 || diagnostics.StaleEntries != 2 {
+		t.Fatalf("unexpected restored diagnostics: %+v", diagnostics)
+	}
+	if bytes := restored.SQLiteDiskBytes(); bytes == nil || *bytes < info.Size() {
+		t.Fatalf("expected on-disk usage to include the %d-byte database, got %v", info.Size(), bytes)
+	}
 	entry, ok := restored.Get("/keep", now)
 	if !ok || !entry.Successful || !entry.Restored || !entry.Incomplete || entry.Size != 3 ||
 		!entry.CalculatedAt.Equal(older) || !entry.DirectoryModified.Equal(older) {

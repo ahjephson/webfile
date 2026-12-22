@@ -66,6 +66,21 @@ type FolderSizeOptions struct {
 	cacheDescendants bool
 }
 
+type FolderSizeDiagnostics struct {
+	foldersizecache.Diagnostics
+	PendingScans    int    `json:"pending_scans"`
+	SQLiteDiskBytes *int64 `json:"sqlite_disk_bytes"`
+}
+
+func (s *Service) FolderSizeDiagnostics() FolderSizeDiagnostics {
+	cache := s.folderSizeCache
+	s.folderSizeMu.Lock()
+	snapshot := cache.Diagnostics(time.Now())
+	pending := len(s.folderSizePending)
+	s.folderSizeMu.Unlock()
+	return FolderSizeDiagnostics{Diagnostics: snapshot, PendingScans: pending, SQLiteDiskBytes: cache.SQLiteDiskBytes()}
+}
+
 func (s *Service) applyCachedFolderSize(entry *Entry, abs string) {
 	now := time.Now()
 	s.folderSizeMu.Lock()

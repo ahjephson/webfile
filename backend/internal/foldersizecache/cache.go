@@ -61,10 +61,11 @@ type record struct {
 
 // Cache evicts the oldest scan first. The owning filesystem service serializes access.
 type Cache struct {
-	Policy  Policy
-	entries map[string]*list.Element
-	order   list.List
-	sqlite  *sql.DB
+	Policy     Policy
+	entries    map[string]*list.Element
+	order      list.List
+	sqlite     *sql.DB
+	sqlitePath string
 }
 
 func New(policy Policy) *Cache {

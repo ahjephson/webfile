@@ -102,6 +102,16 @@ func proxyAuthTestServer(t *testing.T) (*MainServer, identity.Identity) {
 	}), current
 }
 
+func TestFolderSizeDiagnosticsRequiresAuthentication(t *testing.T) {
+	target := NewMain(MainOptions{AuthMode: "pam", Sessions: session.New(time.Hour, false, nil)})
+	request := httptest.NewRequest(http.MethodGet, "/api/fs/diagnostics/folder-sizes", nil)
+	response := httptest.NewRecorder()
+	target.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unexpected unauthenticated diagnostics response: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestHealthReportsBuildInformation(t *testing.T) {
 	target := NewMain(MainOptions{Version: "1.0.0", Commit: "abc123", BuildDate: "2026-10-12T10:00:00Z"})
 	request := httptest.NewRequest(http.MethodGet, "/api/health", nil)

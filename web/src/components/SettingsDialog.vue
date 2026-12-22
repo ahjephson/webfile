@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Dialog from '@/components/AppDialog.vue'
+import FolderSizeDiagnostics from '@/components/FolderSizeDiagnostics.vue'
 import InputNumber from 'primevue/inputnumber'
 import Select from 'primevue/select'
 import ToggleSwitch from 'primevue/toggleswitch'
@@ -212,11 +213,13 @@ function save() {
         </div>
       </section>
 
-      <section v-if="build" aria-labelledby="about-heading">
+      <section aria-labelledby="about-heading">
         <h2 id="about-heading" class="mb-1 text-sm font-semibold text-zinc-100">About</h2>
-        <p class="text-xs text-zinc-500">
+        <p v-if="build" class="text-xs text-zinc-500">
           WebFile {{ build.version }} · commit {{ build.commit }} · built {{ build.build_date }}
         </p>
+        <a href="https://github.com/ahjephson/webfile/issues" target="_blank" rel="noopener noreferrer" class="mt-2 inline-block text-xs text-zinc-300 underline underline-offset-2">Support and issue tracker</a>
+        <FolderSizeDiagnostics v-if="visible" class="mt-3" />
       </section>
     </div>
 
