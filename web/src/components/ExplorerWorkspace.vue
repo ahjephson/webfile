@@ -116,7 +116,7 @@ onBeforeUnmount(() => { workspace.drag.value = null })
     </div>
     <footer aria-label="Application information" class="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900 px-3">
       <span class="truncate text-xs text-zinc-400">{{ build ? `WebFile ${build.version}` : 'WebFile' }}</span>
-      <Button label="About" icon="pi pi-info-circle" size="small" severity="secondary" text aria-haspopup="dialog" @click="aboutVisible = true" />
+      <Button label="About" icon="pi pi-id-card" size="small" severity="secondary" text aria-haspopup="dialog" @click="aboutVisible = true" />
     </footer>
     <AboutDialog v-model:visible="aboutVisible" :build="build" :elevated="elevated" />
   </section>
