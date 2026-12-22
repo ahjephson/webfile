@@ -509,12 +509,6 @@ const contextItems = computed(() => {
     result.push({ label: 'Open', icon: one.is_dir ? 'pi pi-folder-open' : 'pi pi-file-edit', disabled: !canOpenEntry(one), command: () => openEntry(one) })
     if (viewingSearch.value) result.push({ label: 'Show in folder', icon: 'pi pi-folder-open', command: () => locateSearchResult(one) })
     result.push({ label: 'Download', icon: 'pi pi-download', disabled: !one.is_dir && one.can_read === false, command: () => download(one) })
-    result.push({ label: 'Details', icon: 'pi pi-info-circle', command: () => toggleDetails(one) })
-    if (one.is_dir) {
-      const pending = startingFolderSizes.value.has(one.path) || activeOperations.value.some(op => op.kind === 'calculate_size' && op.sources?.includes(one.path))
-      result.push({ label: pending ? 'Size calculation pending' : 'Calculate size', icon: 'pi pi-calculator',
-        disabled: !canOpenEntry(one) || pending, command: () => void calculateSize(one.path) })
-    }
   } else {
     const files = items.filter(item => !item.is_dir && item.can_read !== false)
     if (files.length) result.push({
@@ -552,6 +546,14 @@ const contextItems = computed(() => {
   }
   if (fileClipboard.value) {
     result.push({ separator: true }, { label: 'Paste', icon: 'pi pi-clipboard', disabled: !canPaste.value, command: pasteClipboard })
+  }
+  if (one) {
+    if (one.is_dir) {
+      const pending = startingFolderSizes.value.has(one.path) || activeOperations.value.some(op => op.kind === 'calculate_size' && op.sources?.includes(one.path))
+      result.push({ label: pending ? 'Size calculation pending' : 'Calculate size', icon: 'pi pi-calculator',
+        disabled: !canOpenEntry(one) || pending, command: () => void calculateSize(one.path) })
+    }
+    result.push({ separator: true }, { label: 'Details', icon: 'pi pi-info-circle', command: () => toggleDetails(one) })
   }
   return result
 })
