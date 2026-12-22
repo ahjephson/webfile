@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -87,6 +88,8 @@ func (s *Service) folderSizeView(cached foldersizecache.Entry, found, refreshing
 			reason = "refresh_failed"
 		case cached.Dirty || !cached.DirectoryModified.IsZero() && !cached.DirectoryModified.Equal(modified):
 			reason = "changed"
+		case cached.Restored:
+			reason = "restored"
 		case !now.Before(staleAt):
 			reason = "age"
 		}
@@ -196,7 +199,7 @@ func (s *Service) folderSize(ctx context.Context, abs string, modified time.Time
 		return 0, folderSizeState{SizeStatus: "error", SizeError: "folder-size service is closed"}
 	}
 	entry, cached := s.folderSizeCache.Get(abs, now)
-	stale := entry.Dirty || now.Sub(entry.CalculatedAt) >= s.folderSizeCache.Policy.FreshFor ||
+	stale := entry.Dirty || entry.Restored || now.Sub(entry.CalculatedAt) >= s.folderSizeCache.Policy.FreshFor ||
 		(!entry.DirectoryModified.IsZero() && !entry.DirectoryModified.Equal(modified))
 	job := s.folderSizePending[abs]
 	if job == nil && (!cached || options.Refresh || stale && !now.Before(entry.RetryAfter)) {
@@ -247,6 +250,7 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	case <-job.ctx.Done():
 		err = job.ctx.Err()
 	}
+	var persisted []foldersizecache.Update
 	s.folderSizeMu.Lock()
 	if job.timer != nil {
 		job.timer.Stop()
@@ -264,6 +268,9 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 		} else {
 			root.Successful = true
 			s.folderSizeCache.Set(abs, root)
+			if s.folderSizeCache.Persistent() {
+				persisted = append(persisted, foldersizecache.Update{Path: abs, Entry: root})
+			}
 		}
 		cacheDescendants := false
 		for _, lease := range job.leases {
@@ -278,8 +285,19 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 				size.CalculatedAt = finished
 				size.Successful = true
 				s.folderSizeCache.Set(path, size)
+				if s.folderSizeCache.Persistent() {
+					persisted = append(persisted, foldersizecache.Update{Path: path, Entry: size})
+				}
 			}
 		}
+	}
+	if len(persisted) != 0 {
+		// Keep the scan pending until its transaction finishes, without blocking lookups.
+		s.folderSizeMu.Unlock()
+		if err := s.folderSizeCache.Persist(s.folderSizeContext, persisted); err != nil && s.folderSizeContext.Err() == nil {
+			slog.Warn("persist folder-size cache", "err", err)
+		}
+		s.folderSizeMu.Lock()
 	}
 	delete(s.folderSizePending, abs)
 	s.folderSizeMu.Unlock()

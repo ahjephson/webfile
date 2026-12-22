@@ -44,11 +44,14 @@ Each worker retains folder totals in memory. The **Calculate size** task caches 
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
+| `folder_sizes.backend` | `memory` | Set to `sqlite` to retain recent totals across upgrades and restarts. |
 | `folder_sizes.max_entries` | `10000` | Maximum number of totals per worker. The worker evicts the oldest scans first. |
 | `folder_sizes.fresh_for` | `6h` | Age at which a total is marked stale. Detected changes can mark it stale sooner. |
 | `folder_sizes.retain_for` | `168h` | Age at which the total stops being shown. This must be longer than `fresh_for`. |
 
-Both time settings accept Go durations such as `30m` or `48h`. A stale total stays visible with a clock icon until it is recalculated, expires, or is evicted. The icon explains whether WebFile detected a change, the total aged past the freshness limit, or a refresh failed. Restarting the worker clears its cache.
+Both time settings accept Go durations such as `30m` or `48h`. A stale total stays visible with a clock icon until it is recalculated, expires, or is evicted. The icon explains whether WebFile detected a change, the total aged past the freshness limit, a refresh failed, or the total was restored from disk.
+
+SQLite stores totals in `~/.local/share/webfile/folder-sizes.db` for each account. WebFile loads the retained totals into memory when the worker starts, so opening a folder does not query SQLite. Restored totals are marked stale until rescanned because changes may have occurred while WebFile was stopped. Elevated sessions use their own memory cache. If the database cannot be opened, the worker logs a warning and uses memory.
 
 ## Thumbnail defaults
 

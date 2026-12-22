@@ -1,4 +1,4 @@
-export type FolderSizeStaleReason = 'changed' | 'age' | 'refresh_failed'
+export type FolderSizeStaleReason = 'changed' | 'age' | 'refresh_failed' | 'restored'
 
 interface FolderSizeState {
   size_status?: 'ready' | 'calculating' | 'error'

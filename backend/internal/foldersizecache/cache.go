@@ -2,18 +2,20 @@ package foldersizecache
 
 import (
 	"container/list"
+	"database/sql"
 	"errors"
 	"time"
 )
 
 type Options struct {
+	Backend    string `json:"backend"`
 	MaxEntries int    `json:"max_entries"`
 	FreshFor   string `json:"fresh_for"`
 	RetainFor  string `json:"retain_for"`
 }
 
 func DefaultOptions() Options {
-	return Options{MaxEntries: 10000, FreshFor: "6h", RetainFor: "168h"}
+	return Options{Backend: "memory", MaxEntries: 10000, FreshFor: "6h", RetainFor: "168h"}
 }
 
 type Policy struct {
@@ -23,6 +25,9 @@ type Policy struct {
 }
 
 func (o Options) Policy() (Policy, error) {
+	if o.Backend != "memory" && o.Backend != "sqlite" {
+		return Policy{}, errors.New("folder_sizes.backend must be memory or sqlite")
+	}
 	if o.MaxEntries <= 0 {
 		return Policy{}, errors.New("folder_sizes.max_entries must be positive")
 	}
@@ -46,6 +51,7 @@ type Entry struct {
 	Successful        bool
 	Incomplete        bool
 	Dirty             bool
+	Restored          bool
 }
 
 type record struct {
@@ -58,6 +64,7 @@ type Cache struct {
 	Policy  Policy
 	entries map[string]*list.Element
 	order   list.List
+	sqlite  *sql.DB
 }
 
 func New(policy Policy) *Cache {

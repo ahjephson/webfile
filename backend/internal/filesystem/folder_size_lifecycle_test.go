@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"webfile/internal/foldersizecache"
 )
 
 func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
@@ -272,4 +274,54 @@ func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
 		t.Fatalf("listing did not retain the stale size: %#v, %v", entries, err)
 	}
 	waitForFolderSize(t, s, "/Files/folder", 11)
+}
+
+func TestSQLiteFolderSizesAreStaleAfterRestartUntilRecalculated(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	file := filepath.Join(root, "parent", "child", "file.txt")
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	database := filepath.Join(t.TempDir(), "folder-sizes.db")
+	policy, _ := foldersizecache.DefaultOptions().Policy()
+	start := func() *Service {
+		t.Helper()
+		resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache, err := foldersizecache.OpenSQLite(ctx, database, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
+	}
+
+	first := start()
+	_, err := first.CalculateFolderSizes(ctx, "/Files/parent", "first")
+	first.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := start()
+	t.Cleanup(second.Close)
+	entries, err := second.List(ctx, "/Files/parent")
+	if err != nil || len(entries) != 1 || entries[0].Size != 3 || entries[0].SizeStaleReason != "restored" || entries[0].SizeRefreshing {
+		t.Fatalf("expected a stale child total without a scan: %+v, %v", entries, err)
+	}
+	result, err := second.CalculateFolderSizes(ctx, "/Files/parent", "recalculate")
+	if err != nil || result.Size != 7 || result.SizeStaleReason != "" {
+		t.Fatalf("expected a fresh parent total: %+v, %v", result, err)
+	}
+	entries, err = second.List(ctx, "/Files/parent")
+	if err != nil || len(entries) != 1 || entries[0].Size != 7 || entries[0].SizeStaleReason != "" {
+		t.Fatalf("expected a fresh child total: %+v, %v", entries, err)
+	}
 }

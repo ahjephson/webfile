@@ -9,7 +9,7 @@ import (
 
 func TestLoadFolderSizeCachePolicy(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "webfile.json")
-	data := `{"roots":[{"name":"Files","path":"/"}],"folder_sizes":{"max_entries":3000,"retain_for":"12h"}}`
+	data := `{"roots":[{"name":"Files","path":"/"}],"folder_sizes":{"backend":"sqlite","max_entries":3000,"retain_for":"12h"}}`
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -18,8 +18,11 @@ func TestLoadFolderSizeCachePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, err := cfg.FolderSizes.Policy()
-	if err != nil || policy.MaxEntries != 3000 || policy.FreshFor != 6*time.Hour || policy.RetainFor != 12*time.Hour {
+	if err != nil || cfg.FolderSizes.Backend != "sqlite" || policy.MaxEntries != 3000 || policy.FreshFor != 6*time.Hour || policy.RetainFor != 12*time.Hour {
 		t.Fatalf("unexpected folder-size policy: %+v (%v)", policy, err)
+	}
+	if Default().FolderSizes.Backend != "memory" {
+		t.Fatal("SQLite should require an explicit opt-in")
 	}
 	cfg.FolderSizes.RetainFor = "1m"
 	if err := cfg.Validate(); err == nil {

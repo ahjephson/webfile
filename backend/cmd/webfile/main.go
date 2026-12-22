@@ -24,6 +24,7 @@ import (
 	"webfile/internal/auth"
 	"webfile/internal/config"
 	"webfile/internal/filesystem"
+	"webfile/internal/foldersizecache"
 	"webfile/internal/httpserver"
 	"webfile/internal/identity"
 	"webfile/internal/launcher"
@@ -402,6 +403,22 @@ func workerMain(args []string) {
 	fatalIf(err, "filesystem resolver failed")
 	folderSizes, err := cfg.FolderSizes.Policy()
 	fatalIf(err, "folder-size cache configuration failed")
+	workerStateDir := *stateDir
+	if workerStateDir == "" {
+		workerStateDir = filepath.Join(*home, ".local", "share", "webfile")
+	}
+	folderCache := foldersizecache.New(folderSizes)
+	// Elevated workers use an isolated, temporary state directory.
+	if cfg.FolderSizes.Backend == "sqlite" && (os.Geteuid() != 0 || *stateDir == "") {
+		openCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		persistent, err := foldersizecache.OpenSQLite(openCtx, filepath.Join(workerStateDir, "folder-sizes.db"), folderSizes)
+		cancel()
+		if err != nil {
+			slog.Warn("folder-size SQLite cache unavailable; using memory", "err", err)
+		} else {
+			folderCache = persistent
+		}
+	}
 	files := filesystem.NewServiceWithOptions(resolver, cfg.EditorMaxBytes, filesystem.ThumbnailOptions{
 		Cache:                thumbnailcache.NewClient(*cacheSocket, *cacheToken),
 		ImagesDisabled:       cfg.Thumbnails.ImageWorkers == 0,
@@ -413,12 +430,8 @@ func workerMain(args []string) {
 		MaxQueued:            cfg.Thumbnails.MaxQueued,
 		ScanEntriesPerSecond: cfg.Thumbnails.ScanEntriesPerSecond,
 		ScanInterval:         cfg.Thumbnails.SweepInterval(),
-	}, folderSizes)
+	}, folderCache)
 	defer files.Close()
-	workerStateDir := *stateDir
-	if workerStateDir == "" {
-		workerStateDir = filepath.Join(*home, ".local", "share", "webfile")
-	}
 	uploads := filesystem.NewUploadManager(resolver, filepath.Join(workerStateDir, "uploads"))
 	uploadCleanupCtx, stopUploadCleanup := context.WithCancel(context.Background())
 	defer stopUploadCleanup()

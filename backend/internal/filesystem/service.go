@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -90,11 +91,14 @@ func NewService(resolver *Resolver, editorMaxBytes int64) *Service {
 }
 
 func NewServiceWithThumbnailOptions(resolver *Resolver, editorMaxBytes int64, options ThumbnailOptions) *Service {
-	return NewServiceWithOptions(resolver, editorMaxBytes, options, foldersizecache.Policy{})
+	return NewServiceWithOptions(resolver, editorMaxBytes, options, nil)
 }
 
-func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options ThumbnailOptions, folderSizes foldersizecache.Policy) *Service {
+func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options ThumbnailOptions, folderSizes *foldersizecache.Cache) *Service {
 	options.applyDefaults()
+	if folderSizes == nil {
+		folderSizes = foldersizecache.New(foldersizecache.Policy{})
+	}
 	service := &Service{
 		searchSlots:       make(chan struct{}, 1),
 		resolver:          resolver,
@@ -104,7 +108,7 @@ func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options Thu
 		thumbnailSettings: thumbnailsettings.Settings{ImagesEnabled: !options.ImagesDisabled, VideosEnabled: !options.VideosDisabled, ImageWorkers: options.ImageWorkers, VideoWorkers: options.VideoWorkers, VideoFFmpegThreads: options.VideoFFmpegThreads, VideoTimeoutSeconds: int(options.VideoTimeout.Seconds()), MaxQueued: options.MaxQueued},
 		thumbnailFlights:  make(map[string]*thumbnailFlight),
 		videoThumbnails:   videoThumbnailGenerator{ffmpeg: "ffmpeg", ffprobe: "ffprobe", threads: options.VideoFFmpegThreads},
-		folderSizeCache:   foldersizecache.New(folderSizes),
+		folderSizeCache:   folderSizes,
 		folderSizePending: make(map[string]*folderSizeJob),
 		folderSizeSlots:   make(chan struct{}, 2),
 	}
@@ -147,6 +151,9 @@ func (s *Service) Close() {
 	}
 	s.folderSizeMu.Unlock()
 	s.folderSizeWait.Wait()
+	if err := s.folderSizeCache.Close(); err != nil {
+		slog.Warn("close folder-size cache", "err", err)
+	}
 	s.videoQueue.close()
 }
 

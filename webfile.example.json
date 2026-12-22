@@ -44,6 +44,7 @@
     "poll_interval": "5s"
   },
   "folder_sizes": {
+    "backend": "memory",
     "max_entries": 10000,
     "fresh_for": "6h",
     "retain_for": "168h"

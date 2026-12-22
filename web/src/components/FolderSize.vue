@@ -8,6 +8,7 @@ const reasons = {
   changed: 'A filesystem change may have affected this total.',
   age: 'This total has not been recalculated recently.',
   refresh_failed: 'The last refresh failed. This total may be out of date.',
+  restored: 'Restored from before WebFile restarted. Recalculate to verify this total.',
 }
 
 const hint = computed(() => [
