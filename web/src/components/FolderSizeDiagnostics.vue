@@ -40,11 +40,15 @@ onBeforeUnmount(() => request?.abort())
 </script>
 
 <template>
-  <details class="rounded-lg border border-zinc-800" @toggle="toggle">
-    <summary class="cursor-pointer px-3 py-2.5 text-sm font-semibold text-zinc-100">Folder size diagnostics</summary>
-    <div class="border-t border-zinc-800 p-3">
+  <details class="diagnostics" @toggle="toggle">
+    <summary>
+      <span class="diagnostics-icon pi pi-database" aria-hidden="true" />
+      <span class="diagnostics-label">Folder size diagnostics</span>
+      <span class="diagnostics-chevron pi pi-chevron-down" aria-hidden="true" />
+    </summary>
+    <div class="diagnostics-content p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="text-xs text-zinc-500">Cache usage for the current filesystem session.</p>
+        <p class="diagnostics-note text-xs">Cache usage for the current filesystem session.</p>
         <Button label="Refresh diagnostics" :icon="loading ? 'pi pi-spin pi-spinner' : 'pi pi-refresh'" severity="secondary" size="small" text :aria-busy="loading" @click="refresh" />
       </div>
       <p v-if="loading && !metrics" role="status" class="mt-2 text-sm text-zinc-400">Loading diagnostics…</p>
@@ -64,7 +68,7 @@ onBeforeUnmount(() => request?.abort())
           <dt>Database on disk</dt><dd>{{ metrics.sqlite_disk_bytes === null ? 'Unavailable' : bytes(metrics.sqlite_disk_bytes) }}</dd>
         </template>
       </dl>
-      <p v-if="metrics" class="mt-3 text-xs text-zinc-500">
+      <p v-if="metrics" class="diagnostics-note mt-3 text-xs">
         The memory estimate covers cache entries, paths and eviction metadata.
         <template v-if="metrics.backend === 'sqlite'">Disk usage includes the SQLite journal and shared-memory files.</template>
       </p>
@@ -73,6 +77,70 @@ onBeforeUnmount(() => request?.abort())
 </template>
 
 <style scoped>
+.diagnostics {
+  border: 1px solid var(--about-border);
+  border-radius: 0.75rem;
+  background: var(--about-surface);
+}
+
+.diagnostics summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: inherit;
+  cursor: pointer;
+  list-style: none;
+}
+
+.diagnostics summary::-webkit-details-marker {
+  display: none;
+}
+
+.diagnostics summary:hover {
+  background: var(--about-hover);
+}
+
+.diagnostics summary:focus-visible {
+  outline: 2px solid var(--about-accent);
+  outline-offset: 2px;
+}
+
+.diagnostics-icon {
+  display: grid;
+  flex: none;
+  width: 1.85rem;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 0.5rem;
+  background: var(--about-icon-surface);
+  color: var(--about-accent);
+}
+
+.diagnostics-label {
+  flex: 1;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.diagnostics-chevron {
+  color: var(--about-muted);
+  font-size: 0.75rem;
+}
+
+.diagnostics[open] .diagnostics-chevron {
+  rotate: 180deg;
+}
+
+.diagnostics-content {
+  border-top: 1px solid var(--about-border);
+}
+
+.diagnostics-note {
+  color: var(--about-muted);
+}
+
 dd {
   text-align: end;
   font-variant-numeric: tabular-nums;
