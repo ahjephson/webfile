@@ -46,7 +46,7 @@ const buildDate = computed(() => {
         </div>
         <div>
           <dt>Commit</dt>
-          <dd><code>{{ build.commit === 'unknown' ? 'Unknown' : build.commit }}</code></dd>
+          <dd><code>{{ build.commit === 'unknown' ? 'Unknown' : build.commit.slice(0, 7) }}</code></dd>
         </div>
         <div>
           <dt>Built</dt>

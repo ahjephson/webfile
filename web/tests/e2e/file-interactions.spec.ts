@@ -753,7 +753,7 @@ test('the grid split button changes and persists tile size', async ({ page }) =>
 
 test('the bottom bar opens About and refreshes folder size diagnostics', async ({ page }) => {
   await page.route('**/api/health', route => route.fulfill({
-    json: { ok: true, version: '1.0.0', commit: 'abc123', build_date: '2026-10-12T10:00:00Z' },
+    json: { ok: true, version: '1.0.0', commit: 'abc1234def567890abc1234def567890abc1234d', build_date: '2026-10-12T10:00:00Z' },
   }))
   let diagnosticRequests = 0
   await page.route('**/api/fs/diagnostics/folder-sizes', route => route.fulfill({
@@ -774,7 +774,7 @@ test('the bottom bar opens About and refreshes folder size diagnostics', async (
   const dialog = page.getByRole('dialog', { name: 'About WebFile' })
   await expect(dialog.getByRole('heading', { name: 'WebFile', exact: true })).toBeVisible()
   await expect(dialog.getByText('1.0.0', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('abc123', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('abc1234', { exact: true })).toBeVisible()
   await expect(dialog.locator('time')).toHaveAttribute('datetime', '2026-10-12T10:00:00Z')
   await expect(dialog.getByRole('link', { name: 'Support and issue tracker' })).toBeVisible()
   const diagnostics = dialog.getByText('Folder size diagnostics', { exact: true })
