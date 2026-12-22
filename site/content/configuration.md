@@ -38,6 +38,18 @@ Symlinks can be followed only when their resolved target stays within the root b
 
 Keep the broker unprivileged. Do not solve file-access errors by running it as root.
 
+## Folder-size cache
+
+Each worker retains folder totals in memory. The **Calculate size** task caches totals for the selected directory and its descendants, within the configured capacity. Opening **Details** calculates a recursive total for the viewed folder. Browsing can show cached totals without starting a scan.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `folder_sizes.max_entries` | `10000` | Maximum number of totals per worker. The worker evicts the oldest scans first. |
+| `folder_sizes.fresh_for` | `6h` | Age at which a total is marked stale. Detected changes can mark it stale sooner. |
+| `folder_sizes.retain_for` | `168h` | Age at which the total stops being shown. This must be longer than `fresh_for`. |
+
+Both time settings accept Go durations such as `30m` or `48h`. A stale total stays visible with a clock icon until it is recalculated, expires, or is evicted. The icon explains whether WebFile detected a change, the total aged past the freshness limit, or a refresh failed. Restarting the worker clears its cache.
+
 ## Thumbnail defaults
 
 `thumbnails` configures the shared cache and default generation settings. The example uses a 10 GiB cache at `/var/cache/webfile/thumbnails`, two image workers, two video workers, two FFmpeg threads per process, a 300-second video timeout and a queue limit of 200 videos.

@@ -4,14 +4,14 @@ import Button from 'primevue/button'
 import ProgressSpinner from 'primevue/progressspinner'
 import AppDialog from '@/components/AppDialog.vue'
 import { api } from '@/api/client'
-import type { FileDetails } from '@/types/files'
+import type { FileDetails, FolderSizeStaleReason } from '@/types/files'
 import FolderSize from './FolderSize.vue'
 
-const props = defineProps<{ visible: boolean; path: string; overlay: boolean }>()
+const props = defineProps<{ visible: boolean; path: string; overlay: boolean; sizeStaleReason?: FolderSizeStaleReason }>()
 const emit = defineEmits<{
   'update:visible': [value: boolean]
   error: [message: string]
-  'size-ready': [value: { path: string; size: number; calculatedAt?: string; incomplete?: boolean }]
+  'size-ready': [value: FileDetails]
 }>()
 
 const details = ref<FileDetails | null>(null)
@@ -53,6 +53,7 @@ watch(() => props.overlay, async overlay => {
 })
 
 async function load(refresh: boolean) {
+  stopSizePoll()
   const request = ++loadRequest
   const path = props.path
   const current = () => request === loadRequest && props.visible && props.path === path
@@ -61,13 +62,14 @@ async function load(refresh: boolean) {
     const result = await api.details(path, refresh, detailsController?.signal, scan)
     if (!current()) return
     details.value = result
-    if (result.is_dir && result.size_status === 'ready') emit('size-ready', { path: result.path, size: result.size, calculatedAt: result.size_calculated_at, incomplete: result.size_incomplete })
+    if (result.is_dir && result.size_status === 'ready') emit('size-ready', result)
     if (result.is_dir && (result.size_status === 'calculating' || result.size_refreshing)) {
       sizePoll = window.setTimeout(() => void load(false), 500)
     } else if (result.is_dir && result.size_status === 'ready') {
-      const scanned = Date.parse(result.size_calculated_at ?? '')
-      const remaining = Number.isFinite(scanned) ? scanned + 5 * 60_000 - Date.now() : 5 * 60_000
-      sizePoll = window.setTimeout(() => void load(false), Math.max(1000, remaining))
+      const deadline = Date.parse((result.size_stale_reason ? result.size_expires_at : result.size_stale_at) ?? '')
+      if (Number.isFinite(deadline)) {
+        sizePoll = window.setTimeout(() => void load(false), Math.min(2_147_483_647, Math.max(1000, deadline - Date.now())))
+      }
     }
   } catch (err) {
     if (current()) emit('error', err instanceof Error ? err.message : String(err))
@@ -118,7 +120,7 @@ function formatBytes(value: number) {
         <span class="text-zinc-500">Size</span>
         <span v-if="details.size_status === 'calculating'" class="inline-flex items-center gap-2 text-zinc-400"><i class="pi pi-spinner pi-spin" /> Calculating</span>
         <span v-else-if="details.size_status === 'error'" class="webfile-text-error" :title="details.size_error">Unavailable</span>
-        <FolderSize v-else :text="formatBytes(details.size)" :incomplete="details.size_incomplete" />
+        <FolderSize v-else :text="formatBytes(details.size)" :incomplete="details.size_incomplete" :stale-reason="sizeStaleReason || details.size_stale_reason" />
         <span class="text-zinc-500">Modified</span><span>{{ new Date(details.modified).toLocaleString() }}</span>
         <span v-if="details.link_target" class="text-zinc-500">Target</span><span v-if="details.link_target" class="break-all font-mono text-xs">{{ details.link_target }}</span>
       </div>

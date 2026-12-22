@@ -400,7 +400,9 @@ func workerMain(args []string) {
 	}
 	resolver, err := filesystem.NewResolver(roots)
 	fatalIf(err, "filesystem resolver failed")
-	files := filesystem.NewServiceWithThumbnailOptions(resolver, cfg.EditorMaxBytes, filesystem.ThumbnailOptions{
+	folderSizes, err := cfg.FolderSizes.Policy()
+	fatalIf(err, "folder-size cache configuration failed")
+	files := filesystem.NewServiceWithOptions(resolver, cfg.EditorMaxBytes, filesystem.ThumbnailOptions{
 		Cache:                thumbnailcache.NewClient(*cacheSocket, *cacheToken),
 		ImagesDisabled:       cfg.Thumbnails.ImageWorkers == 0,
 		VideosDisabled:       cfg.Thumbnails.VideoWorkers == 0,
@@ -411,7 +413,7 @@ func workerMain(args []string) {
 		MaxQueued:            cfg.Thumbnails.MaxQueued,
 		ScanEntriesPerSecond: cfg.Thumbnails.ScanEntriesPerSecond,
 		ScanInterval:         cfg.Thumbnails.SweepInterval(),
-	})
+	}, folderSizes)
 	defer files.Close()
 	workerStateDir := *stateDir
 	if workerStateDir == "" {

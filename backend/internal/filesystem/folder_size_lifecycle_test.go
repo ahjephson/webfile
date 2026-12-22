@@ -30,7 +30,7 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
 	sizes, err := s.scanFolderSizes(context.Background(), folder)
-	if size := sizes[folder]; err != nil || size.size != 8 || !size.incomplete {
+	if size := sizes[folder]; err != nil || size.Size != 8 || !size.Incomplete {
 		t.Fatalf("size = %+v, error = %v; want 8 and incomplete", size, err)
 	}
 	if _, cached := sizes[blocked]; cached {
@@ -183,30 +183,34 @@ func TestFolderSizesCarryScanTimeAndInvalidateAfterNestedWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	listed, err = s.List(context.Background(), "/Files")
-	if err != nil || listed[0].SizeStatus == "ready" {
-		t.Fatalf("nested write left cached ancestor: %#v, %v", listed, err)
+	if err != nil || len(listed) != 1 || listed[0].Size != 3 || listed[0].SizeStaleReason != "changed" || listed[0].SizeRefreshing {
+		t.Fatalf("nested write should mark the cached ancestor stale without starting a scan: %#v, %v", listed, err)
 	}
 	updated := waitForFolderSize(t, s, "/Files/parent", 15)
 	if updated.SizeCalculatedAt == nil || !updated.SizeCalculatedAt.After(*ready.SizeCalculatedAt) {
 		t.Fatalf("scan time did not advance: %#v", updated)
 	}
 	// External edits to existing descendants do not change the parent's mtime.
-	// The freshness limit must still force a scan, including configured roots.
+	// Age should mark the existing total stale even when directory metadata is unchanged.
 	s.folderSizeMu.Lock()
-	cache := s.folderSizeCache[filepath.Join(root, "parent")]
-	cache.calculatedAt = time.Now().Add(-folderSizeCacheTTL)
-	s.folderSizeCache[filepath.Join(root, "parent")] = cache
+	cache, _ := s.folderSizeCache.Get(filepath.Join(root, "parent"), time.Now())
+	cache.CalculatedAt = time.Now().Add(-s.folderSizeCache.Policy.FreshFor)
+	s.folderSizeCache.Set(filepath.Join(root, "parent"), cache)
 	s.folderSizeMu.Unlock()
 	if err := os.WriteFile(file, []byte("external"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	listed, err = s.List(context.Background(), "/Files")
+	if err != nil || len(listed) != 1 || listed[0].Size != 15 || listed[0].SizeStaleReason != "age" || listed[0].SizeRefreshing {
+		t.Fatalf("age should flag the cached total without starting a scan: %#v, %v", listed, err)
 	}
 	waitForFolderSize(t, s, "/Files/parent", 8)
 	waitForFolderSize(t, s, "/Files", 8)
 	s.InvalidateFolderSizes("/Files")
 	s.folderSizeMu.Lock()
-	cache = s.folderSizeCache[root]
+	cache, _ = s.folderSizeCache.Get(root, time.Now())
 	s.folderSizeMu.Unlock()
-	if !cache.dirty {
+	if !cache.Dirty {
 		t.Fatal("configured root size was not invalidated")
 	}
 }
@@ -250,7 +254,7 @@ func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
 	}
 }
 
-func TestListingRescansPreviouslyScannedFoldersAfterExternalChange(t *testing.T) {
+func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
 	s, root := testService(t)
 	folder := filepath.Join(root, "folder")
 	if err := os.Mkdir(folder, 0700); err != nil {
@@ -263,18 +267,9 @@ func TestListingRescansPreviouslyScannedFoldersAfterExternalChange(t *testing.T)
 	if err := os.WriteFile(filepath.Join(folder, "new"), []byte("new file"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for {
-		entries, err := s.List(context.Background(), "/Files")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if entries[0].SizeStatus == "ready" && entries[0].Size == 11 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("listing kept obsolete folder size: %#v", entries)
-		}
-		time.Sleep(time.Millisecond)
+	entries, err := s.List(context.Background(), "/Files")
+	if err != nil || len(entries) != 1 || entries[0].Size != 3 || entries[0].SizeStaleReason != "changed" || entries[0].SizeRefreshing {
+		t.Fatalf("listing did not retain the stale size: %#v, %v", entries, err)
 	}
+	waitForFolderSize(t, s, "/Files/folder", 11)
 }

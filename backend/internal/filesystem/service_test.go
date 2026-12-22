@@ -11,6 +11,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"webfile/internal/foldersizecache"
 )
 
 func testService(t *testing.T) (*Service, string) {
@@ -458,8 +460,8 @@ func TestDetailsWithFolderSizeCalculatesCachesAndRefreshes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cached.SizeStatus != "calculating" || !cached.SizeRefreshing {
-		t.Fatalf("changed directory should invalidate its cached size: %#v", cached)
+	if cached.SizeStatus != "ready" || cached.Size != 5 || cached.SizeStaleReason != "changed" || !cached.SizeRefreshing {
+		t.Fatalf("refresh should preserve the stale total until the new scan finishes: %#v", cached)
 	}
 	waitForFolderSize(t, svc, "/Files/folder", 11)
 }
@@ -470,7 +472,7 @@ func TestDetailsWithFolderSizeExpiresOldCache(t *testing.T) {
 	if err := os.Mkdir(folder, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	svc.folderSizeCache[folder] = folderSizeCacheEntry{size: 99, calculatedAt: time.Now().Add(-folderSizeCacheTTL)}
+	svc.folderSizeCache.Set(folder, foldersizecache.Entry{Size: 99, CalculatedAt: time.Now().Add(-svc.folderSizeCache.Policy.RetainFor), Successful: true})
 
 	details, err := svc.DetailsWithFolderSize(context.Background(), "/Files/folder", false)
 	if err != nil {
@@ -502,7 +504,7 @@ func TestListIncludesOnlyAlreadyCachedFolderSizes(t *testing.T) {
 		t.Fatal("listing unexpectedly started a folder size calculation")
 	}
 
-	svc.folderSizeCache[folder] = folderSizeCacheEntry{size: 7, calculatedAt: time.Now()}
+	svc.folderSizeCache.Set(folder, foldersizecache.Entry{Size: 7, CalculatedAt: time.Now(), Successful: true})
 	cached, err := svc.List(context.Background(), "/Files")
 	if err != nil {
 		t.Fatal(err)
@@ -520,7 +522,7 @@ func waitForFolderSize(t *testing.T, svc *Service, path string, expected int64) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if details.SizeStatus == "ready" && details.Size == expected && !details.SizeRefreshing {
+		if details.SizeStatus == "ready" && details.Size == expected && !details.SizeRefreshing && details.SizeStaleReason == "" {
 			return details
 		}
 		time.Sleep(10 * time.Millisecond)

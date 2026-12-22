@@ -1,6 +1,31 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestLoadFolderSizeCachePolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "webfile.json")
+	data := `{"roots":[{"name":"Files","path":"/"}],"folder_sizes":{"max_entries":3000,"retain_for":"12h"}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := cfg.FolderSizes.Policy()
+	if err != nil || policy.MaxEntries != 3000 || policy.FreshFor != 6*time.Hour || policy.RetainFor != 12*time.Hour {
+		t.Fatalf("unexpected folder-size policy: %+v (%v)", policy, err)
+	}
+	cfg.FolderSizes.RetainFor = "1m"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("accepted a retention period shorter than the freshness period")
+	}
+}
 
 func TestDefaultElevationTTLIsShortLived(t *testing.T) {
 	if got := Default().Auth.ElevationTTL; got != "5m" {

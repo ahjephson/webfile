@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"webfile/internal/foldersizecache"
 	"webfile/internal/thumbnailsettings"
 )
 
@@ -91,15 +92,16 @@ func (t Thumbnails) GenerationSettings() thumbnailsettings.Settings {
 }
 
 type Config struct {
-	Listen         string     `json:"listen"`
-	EditorMaxBytes int64      `json:"editor_max_bytes"`
-	Roots          []Root     `json:"roots"`
-	Archive        Archive    `json:"archive"`
-	TLS            TLS        `json:"tls"`
-	Auth           Auth       `json:"auth"`
-	Runtime        Runtime    `json:"runtime"`
-	Watch          Watch      `json:"watch"`
-	Thumbnails     Thumbnails `json:"thumbnails"`
+	Listen         string                  `json:"listen"`
+	EditorMaxBytes int64                   `json:"editor_max_bytes"`
+	Roots          []Root                  `json:"roots"`
+	Archive        Archive                 `json:"archive"`
+	TLS            TLS                     `json:"tls"`
+	Auth           Auth                    `json:"auth"`
+	Runtime        Runtime                 `json:"runtime"`
+	Watch          Watch                   `json:"watch"`
+	Thumbnails     Thumbnails              `json:"thumbnails"`
+	FolderSizes    foldersizecache.Options `json:"folder_sizes"`
 }
 
 func Default() Config {
@@ -130,7 +132,8 @@ func Default() Config {
 			LauncherGroup:  "webfile",
 			MinUserUID:     1000,
 		},
-		Watch: Watch{Polling: "auto", PollInterval: "5s"},
+		Watch:       Watch{Polling: "auto", PollInterval: "5s"},
+		FolderSizes: foldersizecache.DefaultOptions(),
 		Thumbnails: Thumbnails{
 			CacheDir:             "/var/cache/webfile/thumbnails",
 			CacheSocket:          "/run/webfile/cache/thumbnails.sock",
@@ -170,6 +173,9 @@ func (c *Config) Validate() error {
 	}
 	if c.EditorMaxBytes <= 0 {
 		return errors.New("editor_max_bytes must be greater than zero")
+	}
+	if _, err := c.FolderSizes.Policy(); err != nil {
+		return err
 	}
 	if len(c.Roots) == 0 {
 		return errors.New("at least one root is required")

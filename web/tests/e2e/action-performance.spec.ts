@@ -136,8 +136,9 @@ test('folder size refreshes stale results without displaying scan metadata', asy
     if (route.request().method() === 'DELETE') { cancelled++; return route.fulfill({ status: 204 }) }
     expect(new URL(route.request().url()).searchParams.get('refresh')).toBe('false')
     scans++
+    const staleAt = new Date(Date.now() + 5 * 60_000).toISOString()
     return route.fulfill({ json: { ...entry('folder'), is_dir: true, is_symlink: false, size: scans * 10,
-      size_status: 'ready', size_calculated_at: new Date(Date.now()).toISOString(), mode_octal: '0755', uid: 1, gid: 1, owner: 'test', group: 'test' } })
+      size_status: 'ready', size_calculated_at: new Date(Date.now()).toISOString(), size_stale_at: staleAt, mode_octal: '0755', uid: 1, gid: 1, owner: 'test', group: 'test' } })
   })
   await page.goto('/#path=%2FFiles')
   await page.locator('[data-file-entry]').first().click({ button: 'right' })
@@ -175,25 +176,25 @@ test('partial folder sizes show a warning in details and the cached listing', as
   await expect(page.locator('[data-file-entry]').first()).toContainText('10.4 MiB')
 })
 
-test('listing renews previously scanned sizes and polls only while recalculation is pending', async ({ page }) => {
+test('listing marks cached sizes stale before hiding expired results without rescanning', async ({ page }) => {
   const scanned = '2026-10-16T12:00:00Z'
   await page.clock.install({ time: new Date(scanned) })
   await setup(page, [])
-  let changed = false, recalculatingReads = 0
+  let reads = 0
   await page.route('**/api/fs/dir**', route => {
-    const pending = changed && recalculatingReads++ === 0
+    reads++
     return route.fulfill({ json: { path: '/Files', entries: [{ ...entry('folder'), is_dir: true,
-      size: changed ? 17 : 7, size_status: pending ? 'calculating' : 'ready', size_refreshing: pending,
-      size_calculated_at: changed && !pending ? '2026-10-16T12:05:30Z' : scanned }] } })
+      size: 7, size_status: 'ready', size_calculated_at: scanned,
+      size_stale_at: '2026-10-16T12:05:00Z', size_expires_at: '2026-10-16T13:00:00Z' }] } })
   })
   await page.goto('/#path=%2FFiles')
-  await expect(page.locator('[data-file-entry]')).toContainText('7 B')
-  changed = true
+  await page.waitForLoadState('networkidle')
+  const row = page.locator('[data-file-entry]')
+  await expect(row).toContainText('7 B')
+  const initialReads = reads
   await page.clock.fastForward(5 * 60_000 + 30_000)
-  await expect.poll(() => recalculatingReads).toBe(1)
-  await page.clock.fastForward(500)
-  await expect(page.locator('[data-file-entry]')).toContainText('17 B')
-  const completedReads = recalculatingReads
-  await page.clock.fastForward(10_000)
-  expect(recalculatingReads).toBe(completedReads)
+  await expect(row.locator('[aria-label="7 B. This total has not been recalculated recently."]')).toBeVisible()
+  await page.clock.fastForward(55 * 60_000)
+  await expect(row.getByText('7 B', { exact: true })).toHaveCount(0)
+  expect(reads).toBe(initialReads)
 })

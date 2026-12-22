@@ -1,12 +1,20 @@
-export interface FileEntry {
+export type FolderSizeStaleReason = 'changed' | 'age' | 'refresh_failed'
+
+interface FolderSizeState {
+  size_status?: 'ready' | 'calculating' | 'error'
+  size_incomplete?: boolean
+  size_refreshing?: boolean
+  size_stale_reason?: FolderSizeStaleReason
+  size_calculated_at?: string
+  size_stale_at?: string
+  size_expires_at?: string
+}
+
+export interface FileEntry extends FolderSizeState {
   name: string
   path: string
   is_dir: boolean
   size: number
-  size_status?: 'ready' | 'calculating' | 'error'
-  size_incomplete?: boolean
-  size_refreshing?: boolean
-  size_calculated_at?: string
   modified: string
   mode: string
   uid?: number
@@ -45,7 +53,7 @@ export interface FileContent {
   etag: string
 }
 
-export interface FileDetails {
+export interface FileDetails extends FolderSizeState {
   path: string
   name: string
   is_dir: boolean
@@ -59,11 +67,7 @@ export interface FileDetails {
   owner: string
   group: string
   link_target?: string
-  size_status?: 'calculating' | 'ready' | 'error'
-  size_incomplete?: boolean
-  size_calculated_at?: string
   size_error?: string
-  size_refreshing?: boolean
 }
 
 export interface ThumbnailSettings {

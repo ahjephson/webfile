@@ -269,7 +269,7 @@ defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restore
         </div>
         <span v-if="showLocation" class="truncate pr-3 text-xs text-zinc-500" :title="containingFolder(row.entry)" data-result-location>{{ containingFolder(row.entry) }}</span>
         <span class="truncate pr-3 text-zinc-400" :title="fileType(row.entry)" data-file-type>{{ fileType(row.entry) }}</span>
-        <FolderSize class="text-zinc-400" :text="row.entry.is_dir && row.entry.size_status !== 'ready' ? '—' : formatBytes(row.entry.size)" :incomplete="row.entry.size_status === 'ready' && row.entry.size_incomplete" />
+        <FolderSize class="text-zinc-400" :text="row.entry.is_dir && row.entry.size_status !== 'ready' ? '—' : formatBytes(row.entry.size)" :incomplete="row.entry.size_status === 'ready' && row.entry.size_incomplete" :stale-reason="row.entry.size_stale_reason" />
         <span v-if="!compact" class="text-zinc-400">{{ formatDate(row.entry.modified) }}</span>
         <span v-if="!compact" class="font-mono text-xs text-zinc-500">{{ row.entry.mode }}</span>
       </div>

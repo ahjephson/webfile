@@ -11,7 +11,7 @@ import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useToast } from 'primevue/usetoast'
 import { api, type PreparedUpload } from '@/api/client'
 import { appPath } from '@/base'
-import type { CompressionOptions, ConflictDecision, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
+import type { CompressionOptions, ConflictDecision, FileDetails, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
 import { defaultPreferences, normalizePreferences, type UserPreferences } from '@/preferences'
 import { isEntryVisible } from '@/utils/entryVisibility'
@@ -242,6 +242,10 @@ const thumbnailJobs = workspace.thumbnailJobs
 const pendingVideoThumbnailPaths = ref<Set<string>>(new Set())
 const detailsVisible = ref(restoredExplorerState.detailsVisible)
 const detailsPath = ref(restoredStateMatchesPath ? restoredExplorerState.detailsPath : currentPath.value)
+const detailsChangedPath = ref('')
+const detailsSizeStaleReason = computed(() => detailsChangedPath.value === detailsPath.value ? 'changed' :
+  viewEntries.value.find(entry => entry.path === detailsPath.value)?.size_stale_reason)
+watch(detailsPath, () => { detailsChangedPath.value = '' })
 const startingFolderSizes = ref(new Set<string>())
 const transferEntries = ref<FileEntry[]>([])
 const fileClipboard = workspace.clipboard
@@ -343,6 +347,7 @@ const {
   cancelOperation: cancelRealtimeOperation,
 } = useRealtime({
   onInvalidate: path => {
+    for (const pane of workspace.panes.values()) pane.markFolderSizesChanged(path)
     if (path !== currentPath.value) return
     if (invalidateTimer !== null) window.clearTimeout(invalidateTimer)
     invalidateTimer = window.setTimeout(() => {
@@ -594,10 +599,9 @@ onMounted(async () => {
     fileViewResizeObserver = new ResizeObserver(([entry]) => updateDetailsLayout(entry?.contentRect.width ?? 0))
     fileViewResizeObserver.observe(layout)
   }
-  workspace.panes.set(props.paneId, { path: currentPath, canHide: canHidePane, focus: () => fileViewHost.value?.focus(), snapshot: directorySnapshot })
-  sizeFreshnessTimer = window.setInterval(() => {
-    if (props.paneVisible && !viewingSearch.value && entries.value.some(entry => entry.is_dir && entry.size_calculated_at && Date.now() - Date.parse(entry.size_calculated_at) >= 5 * 60_000)) void refreshInvalidatedDirectory()
-  }, 30_000)
+  workspace.panes.set(props.paneId, { path: currentPath, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
+    markFolderSizesChanged, snapshot: directorySnapshot })
+  sizeFreshnessTimer = window.setInterval(updateFolderSizeAge, 15_000)
   const shared = otherPane.value?.snapshot()
   if (shared) singleRootPath.value = shared.singleRootPath
   else await loadRootLayout()
@@ -1258,8 +1262,41 @@ function toggleDetails(entry: FileEntry | null = selectedOne.value) {
   detailsVisible.value = true
 }
 
-function applyCachedFolderSize(value: { path: string; size: number; calculatedAt?: string; incomplete?: boolean }) {
-  const update = (entry: FileEntry): FileEntry => entry.path === value.path ? { ...entry, size: value.size, size_status: 'ready', size_calculated_at: value.calculatedAt, size_incomplete: value.incomplete } : entry
+function markFolderSizesChanged(path: string) {
+  const affected = (folder: string) => folder === path || path.startsWith(`${folder.replace(/\/$/, '')}/`)
+  if (detailsVisible.value && affected(detailsPath.value)) detailsChangedPath.value = detailsPath.value
+  const listing = viewingSearch.value ? searchResults : entries
+  if (listing.value.some(entry => entry.is_dir && entry.size_status === 'ready' && affected(entry.path))) {
+    listing.value = listing.value.map(entry => entry.is_dir && entry.size_status === 'ready' && affected(entry.path)
+      ? { ...entry, size_stale_reason: 'changed' } : entry)
+  }
+}
+
+function updateFolderSizeAge() {
+  if (!props.paneVisible) return
+  const listing = viewingSearch.value ? searchResults : entries
+  const now = Date.now()
+  let updated: FileEntry[] | undefined
+  for (const [index, entry] of listing.value.entries()) {
+    if (entry.size_status !== 'ready' || !entry.is_dir) continue
+    if (entry.size_expires_at && now >= Date.parse(entry.size_expires_at)) {
+      updated ??= [...listing.value]
+      updated[index] = { ...entry, size: 0, size_status: undefined, size_stale_reason: undefined, size_incomplete: undefined,
+        size_calculated_at: undefined, size_stale_at: undefined, size_expires_at: undefined }
+    } else if (!entry.size_stale_reason && entry.size_stale_at && now >= Date.parse(entry.size_stale_at)) {
+      updated ??= [...listing.value]
+      updated[index] = { ...entry, size_stale_reason: 'age' }
+    }
+  }
+  if (updated) listing.value = updated
+}
+
+function applyCachedFolderSize(value: FileDetails) {
+  if (detailsChangedPath.value === value.path && !value.size_stale_reason) detailsChangedPath.value = ''
+  const update = (entry: FileEntry): FileEntry => entry.path === value.path ? { ...entry, size: value.size,
+    size_status: value.size_status, size_incomplete: value.size_incomplete, size_refreshing: value.size_refreshing,
+    size_calculated_at: value.size_calculated_at, size_stale_reason: value.size_stale_reason, size_stale_at: value.size_stale_at,
+    size_expires_at: value.size_expires_at } : entry
   entries.value = entries.value.map(update)
   if (viewingSearch.value) searchResults.value = searchResults.value.map(update)
 }
@@ -1268,7 +1305,7 @@ async function updateSearchFolderSize(path: string) {
   try {
     const details = await api.details(path, false)
     if (details.is_dir && details.size_status === 'ready' && viewingSearch.value) {
-      applyCachedFolderSize({ path: details.path, size: details.size, calculatedAt: details.size_calculated_at, incomplete: details.size_incomplete })
+      applyCachedFolderSize(details)
     }
   } catch {
     // The folder can be moved or removed after the task completes.
@@ -2327,7 +2364,7 @@ function operationLabel(value: string) {
         </div>
       </div>
       <DetailsDialog :visible="detailsVisible && paneVisible && (!detailsOverlay || isActive)" :overlay="detailsOverlay"
-        :path="detailsPath" @update:visible="detailsVisible = $event" @error="showError($event, 'Could not load details')" @size-ready="applyCachedFolderSize" />
+        :path="detailsPath" :size-stale-reason="detailsSizeStaleReason" @update:visible="detailsVisible = $event" @error="showError($event, 'Could not load details')" @size-ready="applyCachedFolderSize" />
     </div>
 
     <ContextMenu ref="contextMenu" :model="contextItems" :base-z-index="1100" :pt="{ transition: { css: false } }" @hide="onContextMenuHide" />

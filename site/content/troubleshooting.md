@@ -32,7 +32,7 @@ Confirm `archive.executable` points to an installed compatible `7zz` or `7z`. Vi
 
 Check the external `--public-url`, proxy path preservation, original `Host` header and WebSocket upgrade headers. A proxy must authenticate WebSocket handshakes too. Browser origins must match the allowed external origin. Follow the [reverse proxy example](reverse-proxy.md).
 
-WebFile watches visible directories and rereads their contents after invalidation. External nested changes outside active watches can take time to affect cached folder sizes; folder-size data has a five-minute freshness limit.
+WebFile watches visible directories and rereads their contents after invalidation. A detected change can mark the affected folder total stale immediately. For external changes outside active watches, age provides a fallback. A clock icon explains why the total may be out of date. The default freshness limit is six hours. [Folder-size cache settings](configuration.md#folder-size-cache)
 
 ## Report a problem
 

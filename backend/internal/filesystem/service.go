@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"webfile/internal/clienterror"
+	"webfile/internal/foldersizecache"
 	"webfile/internal/thumbnailcache"
 	"webfile/internal/thumbnailsettings"
 )
@@ -30,20 +31,17 @@ var (
 )
 
 type Entry struct {
-	Name             string     `json:"name"`
-	Path             string     `json:"path"`
-	IsDir            bool       `json:"is_dir"`
-	Size             int64      `json:"size"`
-	SizeStatus       string     `json:"size_status,omitempty"`
-	SizeIncomplete   bool       `json:"size_incomplete,omitempty"`
-	SizeRefreshing   bool       `json:"size_refreshing,omitempty"`
-	SizeCalculatedAt *time.Time `json:"size_calculated_at,omitempty"`
-	Modified         time.Time  `json:"modified"`
-	Mode             string     `json:"mode"`
-	UID              uint32     `json:"uid,omitempty"`
-	GID              uint32     `json:"gid,omitempty"`
-	CanNavigate      *bool      `json:"can_navigate,omitempty"`
-	CanRead          *bool      `json:"can_read,omitempty"`
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	IsDir bool   `json:"is_dir"`
+	Size  int64  `json:"size"`
+	folderSizeState
+	Modified    time.Time `json:"modified"`
+	Mode        string    `json:"mode"`
+	UID         uint32    `json:"uid,omitempty"`
+	GID         uint32    `json:"gid,omitempty"`
+	CanNavigate *bool     `json:"can_navigate,omitempty"`
+	CanRead     *bool     `json:"can_read,omitempty"`
 }
 
 type FileContent struct {
@@ -78,7 +76,7 @@ type Service struct {
 	videoThumbnails       videoThumbnailGenerator
 	videoQueue            *videoThumbnailQueue
 	folderSizeMu          sync.Mutex
-	folderSizeCache       map[string]folderSizeCacheEntry
+	folderSizeCache       *foldersizecache.Cache
 	folderSizePending     map[string]*folderSizeJob
 	folderSizeSlots       chan struct{}
 	folderSizeContext     context.Context
@@ -92,6 +90,10 @@ func NewService(resolver *Resolver, editorMaxBytes int64) *Service {
 }
 
 func NewServiceWithThumbnailOptions(resolver *Resolver, editorMaxBytes int64, options ThumbnailOptions) *Service {
+	return NewServiceWithOptions(resolver, editorMaxBytes, options, foldersizecache.Policy{})
+}
+
+func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options ThumbnailOptions, folderSizes foldersizecache.Policy) *Service {
 	options.applyDefaults()
 	service := &Service{
 		searchSlots:       make(chan struct{}, 1),
@@ -102,7 +104,7 @@ func NewServiceWithThumbnailOptions(resolver *Resolver, editorMaxBytes int64, op
 		thumbnailSettings: thumbnailsettings.Settings{ImagesEnabled: !options.ImagesDisabled, VideosEnabled: !options.VideosDisabled, ImageWorkers: options.ImageWorkers, VideoWorkers: options.VideoWorkers, VideoFFmpegThreads: options.VideoFFmpegThreads, VideoTimeoutSeconds: int(options.VideoTimeout.Seconds()), MaxQueued: options.MaxQueued},
 		thumbnailFlights:  make(map[string]*thumbnailFlight),
 		videoThumbnails:   videoThumbnailGenerator{ffmpeg: "ffmpeg", ffprobe: "ffprobe", threads: options.VideoFFmpegThreads},
-		folderSizeCache:   make(map[string]folderSizeCacheEntry),
+		folderSizeCache:   foldersizecache.New(folderSizes),
 		folderSizePending: make(map[string]*folderSizeJob),
 		folderSizeSlots:   make(chan struct{}, 2),
 	}

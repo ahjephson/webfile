@@ -43,6 +43,11 @@
     "polling": "auto",
     "poll_interval": "5s"
   },
+  "folder_sizes": {
+    "max_entries": 10000,
+    "fresh_for": "6h",
+    "retain_for": "168h"
+  },
   "roots": [
     { "name": "Home", "path": "{home}", "excluded_names": ["lost+found"] },
     { "name": "Media", "path": "/srv/media", "excluded_names": ["lost+found"] }

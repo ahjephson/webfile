@@ -11,6 +11,7 @@ export type PaneController = {
   path: Ref<string>
   canHide: () => boolean
   focus: () => void
+  markFolderSizesChanged: (path: string) => void
   snapshot: () => { path: string; entries: FileEntry[]; singleRootPath: string } | null
 }
 
