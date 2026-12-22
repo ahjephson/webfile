@@ -41,11 +41,11 @@ onBeforeUnmount(() => request?.abort())
 
 <template>
   <details class="rounded-lg border border-zinc-800" @toggle="toggle">
-    <summary class="cursor-pointer px-3 py-2.5 text-sm font-medium text-zinc-100">Folder size diagnostics</summary>
+    <summary class="cursor-pointer px-3 py-2.5 text-sm font-semibold text-zinc-100">Folder size diagnostics</summary>
     <div class="border-t border-zinc-800 p-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-xs text-zinc-500">Cache usage for the current filesystem session.</p>
-        <Button label="Refresh diagnostics" icon="pi pi-refresh" severity="secondary" size="small" text :loading="loading" @click="refresh" />
+        <Button label="Refresh diagnostics" :icon="loading ? 'pi pi-spin pi-spinner' : 'pi pi-refresh'" severity="secondary" size="small" text :aria-busy="loading" @click="refresh" />
       </div>
       <p v-if="loading && !metrics" role="status" class="mt-2 text-sm text-zinc-400">Loading diagnostics…</p>
       <p v-if="failed" role="status" class="mt-2 text-sm text-zinc-400">Couldn’t load folder size diagnostics. Try refreshing.</p>

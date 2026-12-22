@@ -751,6 +751,47 @@ test('the grid split button changes and persists tile size', async ({ page }) =>
   await expect(page.locator('[data-grid-size]')).toHaveAttribute('data-grid-size', 'small')
 })
 
+test('the bottom bar opens About and refreshes folder size diagnostics', async ({ page }) => {
+  await page.route('**/api/health', route => route.fulfill({
+    json: { ok: true, version: '1.0.0', commit: 'abc123', build_date: '2026-10-12T10:00:00Z' },
+  }))
+  let diagnosticRequests = 0
+  await page.route('**/api/fs/diagnostics/folder-sizes', route => route.fulfill({
+    json: {
+      backend: 'sqlite', entries: ++diagnosticRequests, max_entries: 100, stale_entries: 1,
+      restored_entries: 1, estimated_memory_bytes: 1024, fresh_for: '6h', retain_for: '168h',
+      pending_scans: 0, sqlite_disk_bytes: 8192,
+    },
+  }))
+
+  await page.goto('/')
+  const footer = page.locator('footer[aria-label="Application information"]')
+  await expect(footer).toContainText('WebFile 1.0.0')
+  expect(diagnosticRequests).toBe(0)
+
+  const about = footer.getByRole('button', { name: 'About', exact: true })
+  await about.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'About WebFile' })
+  await expect(dialog).toContainText('WebFile 1.0.0 · commit abc123 · built 2026-10-12T10:00:00Z')
+  await expect(dialog.getByRole('link', { name: 'Support and issue tracker' })).toBeVisible()
+  const diagnostics = dialog.getByText('Folder size diagnostics', { exact: true })
+  await expect(diagnostics).toBeVisible()
+  await expect(dialog.locator('details')).toHaveJSProperty('open', false)
+  expect(diagnosticRequests).toBe(0)
+  await diagnostics.click()
+  await expect(dialog.getByText('1 / 100', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('1 KiB', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('8 KiB', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Refresh diagnostics' }).click()
+  await expect(dialog.getByText('2 / 100', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(about).toBeFocused()
+  await about.press('Enter')
+  await expect(dialog.locator('details')).toHaveJSProperty('open', false)
+  expect(diagnosticRequests).toBe(2)
+})
+
 test('settings persist appearance, editor defaults, and copy chunk size', async ({ page }) => {
   let preferences: Record<string, unknown> = {
     view_mode: 'list',
@@ -778,17 +819,6 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
   await page.route('**/api/fs/file?**', route => route.fulfill({
     json: { path: '/folder/notes.md', content: '# Notes', modified: '2000-01-01T00:00:00Z', etag: 'notes-1' },
   }))
-  await page.route('**/api/health', route => route.fulfill({
-    json: { ok: true, version: '1.0.0', commit: 'abc123', build_date: '2026-10-12T10:00:00Z' },
-  }))
-  let diagnosticRequests = 0
-  await page.route('**/api/fs/diagnostics/folder-sizes', route => route.fulfill({
-    json: {
-      backend: 'sqlite', entries: ++diagnosticRequests, max_entries: 100, stale_entries: 1,
-      restored_entries: 1, estimated_memory_bytes: 1024, fresh_for: '6h', retain_for: '168h',
-      pending_scans: 0, sqlite_disk_bytes: 8192,
-    },
-  }))
 
   await page.goto('/#path=%2Ffolder')
   await page.getByRole('button', { name: 'Settings' }).click()
@@ -796,16 +826,7 @@ test('settings persist appearance, editor defaults, and copy chunk size', async 
   await expect(dialog.getByRole('heading', { name: 'Appearance' })).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Editor' })).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Transfers' })).toBeVisible()
-  await expect(dialog.getByRole('heading', { name: 'About' })).toBeVisible()
-  await expect(dialog).toContainText('WebFile 1.0.0 · commit abc123 · built 2026-10-12T10:00:00Z')
-  expect(diagnosticRequests).toBe(0)
-  await dialog.getByText('Folder size diagnostics', { exact: true }).click()
-  await expect(dialog.getByText('1 / 100', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('1 KiB', { exact: true })).toBeVisible()
-  await expect(dialog.getByText('8 KiB', { exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Refresh diagnostics' }).click()
-  await expect(dialog.getByText('2 / 100', { exact: true })).toBeVisible()
-  await dialog.getByText('Folder size diagnostics', { exact: true }).click()
+  await expect(dialog.getByRole('heading', { name: 'About' })).toHaveCount(0)
   await expect(dialog.getByRole('switch', { name: 'Delete archive after extraction' })).toBeChecked()
   await dialog.getByRole('switch', { name: 'Delete archive after extraction' }).click()
 

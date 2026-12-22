@@ -70,7 +70,7 @@ Pushing a release tag starts **Prepare Linux release draft**. It verifies the ta
 - Confirm configured `7zz`/`7z`, `ffmpeg`, `ffprobe`, data and cache paths are usable by their expected service accounts.
 - Exercise browse, upload, download, copy, move, delete, edit, preview, archive, task cancellation and WebSocket refresh workflows.
 - On a physical tablet, exercise touch selection, double-tap opening, press-and-hold actions, gallery swipes, fullscreen/immersive transitions and the copy/move destination browser.
-- Verify the Settings About section and `webfile version` show the expected release version, commit and build date.
+- Verify the About dialog from the bottom bar and `webfile version` show the expected release version, commit and build date.
 - Review the release notes for configuration changes, external dependencies, supported platforms and known limitations.
 
 ## Release hygiene

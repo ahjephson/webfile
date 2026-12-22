@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import Button from 'primevue/button'
+import AboutDialog from '@/components/AboutDialog.vue'
 import FileExplorer from '@/components/FileExplorer.vue'
+import { api, type HealthStatus } from '@/api/client'
 import { createExplorerWorkspace, explorerWorkspaceKey, type PaneId } from '@/composables/useExplorerWorkspace'
 import { provideFileOperations } from '@/composables/useFileOperations'
 
@@ -14,6 +17,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ logout: []; requestElevation: []; dropElevation: []; connectionLost: [] }>()
 const workspace = createExplorerWorkspace()
+const aboutVisible = ref(false)
+const build = ref<HealthStatus | null>(null)
+const buildRequest = new AbortController()
 provide(explorerWorkspaceKey, workspace)
 provideFileOperations()
 const layoutKey = `webfile-workspace:${props.username}`
@@ -26,7 +32,12 @@ const narrowViewport = window.matchMedia('(max-width: 639px)')
 const stacked = ref(narrowViewport.matches)
 const updateOrientation = () => { stacked.value = narrowViewport.matches }
 onMounted(() => narrowViewport.addEventListener('change', updateOrientation))
+onMounted(() => {
+  void api.health(buildRequest.signal).then(value => { build.value = value }).catch(() => undefined)
+})
 onBeforeUnmount(() => narrowViewport.removeEventListener('change', updateOrientation))
+onBeforeUnmount(() => buildRequest.abort())
+watch(() => props.sessionExpired, expired => { if (expired) aboutVisible.value = false })
 try {
   const saved = JSON.parse(sessionStorage.getItem(layoutKey) ?? 'null')
   if (saved) {
@@ -103,6 +114,11 @@ onBeforeUnmount(() => { workspace.drag.value = null })
           @pointerdown="resize" @keydown="resizeKey" />
       </template>
     </div>
+    <footer aria-label="Application information" class="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900 px-3">
+      <span class="truncate text-xs text-zinc-400">{{ build ? `WebFile ${build.version}` : 'WebFile' }}</span>
+      <Button label="About" icon="pi pi-info-circle" size="small" severity="secondary" text aria-haspopup="dialog" @click="aboutVisible = true" />
+    </footer>
+    <AboutDialog v-model:visible="aboutVisible" :build="build" :elevated="elevated" />
   </section>
 </template>
 

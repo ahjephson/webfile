@@ -259,8 +259,8 @@ export const api = {
       if (!finished) throw new Error('Search connection ended before completion; results are partial')
     } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
   },
-  health() {
-    return request<HealthStatus>('/api/health')
+  health(signal: AbortSignal) {
+    return request<HealthStatus>('/api/health', { signal })
   },
   folderSizeDiagnostics(signal: AbortSignal) {
     return request<FolderSizeDiagnostics>('/api/fs/diagnostics/folder-sizes', { signal })
