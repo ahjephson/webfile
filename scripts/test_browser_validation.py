@@ -1,4 +1,4 @@
-"""Check browser-runner sharding and diagnostics without building or serving WebFile."""
+"""Check browser-runner orchestration and diagnostics without building or serving WebFile."""
 import json
 import os
 from pathlib import Path
@@ -31,16 +31,24 @@ class BrowserValidationTests(unittest.TestCase):
             path.write_text('#!/usr/bin/python3\n' + source)
             path.chmod(0o755)
 
-        executable('npm', '')
+        executable('npm', '''import os, sys
+with open(os.environ['TEST_BROWSER_BUILDS'], 'a') as log:
+    log.write('frontend\\n')
+sys.exit(1 if os.environ.get('TEST_BROWSER_BUILD_FAIL') else 0)
+''')
         executable('curl', '')
-        executable('go', '''import pathlib, sys
+        executable('go', '''import os, pathlib, sys
+with open(os.environ['TEST_BROWSER_BUILDS'], 'a') as log:
+    log.write('server\\n')
 output = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])
 output.write_text('#!/bin/sh\\nexec /bin/sleep 60\\n')
 output.chmod(0o755)
 ''')
-        executable('npx', '''import json, os, pathlib, sys
+        executable('npx', '''import json, os, pathlib, sys, time
+project = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--project='))
 record = {'args': sys.argv[1:], 'report': os.environ['PLAYWRIGHT_JSON_OUTPUT_FILE'],
-          'prefix': os.environ.get('WEBFILE_E2E_PREFIX', '')}
+          'prefix': os.environ.get('WEBFILE_E2E_PREFIX', ''),
+          'url': os.environ['WEBFILE_E2E_BASE_URL'], 'project': project}
 with open(os.environ['TEST_BROWSER_CALLS'], 'a') as log:
     log.write(json.dumps(record) + '\\n')
 output = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--output=')), 'test-results')
@@ -48,10 +56,20 @@ pathlib.Path(output).mkdir(parents=True, exist_ok=True)
 pathlib.Path(output, 'marker.txt').write_text(record['prefix'] or 'main')
 pathlib.Path(record['report']).write_text('{}')
 phase = 'prefix' if record['prefix'] else 'main'
-sys.exit(1 if os.environ.get('TEST_BROWSER_FAIL') == phase else 0)
+if phase == 'main' and os.environ.get('TEST_BROWSER_REQUIRE_OVERLAP'):
+    ready = pathlib.Path(os.environ['TEST_BROWSER_CALLS']).parent
+    (ready / f'{project}.ready').touch()
+    deadline = time.monotonic() + 5
+    while len(list(ready.glob('*.ready'))) < 2 and time.monotonic() < deadline:
+        time.sleep(.01)
+    if len(list(ready.glob('*.ready'))) < 2:
+        sys.exit('Both browsers must start before either main suite can finish')
+failure = os.environ.get('TEST_BROWSER_FAIL')
+sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
 ''')
         self.environment = {**os.environ, 'PATH': str(commands) + os.pathsep + os.environ['PATH'],
-                            'TEST_BROWSER_CALLS': str(self.root / 'calls.jsonl')}
+                            'TEST_BROWSER_CALLS': str(self.root / 'calls.jsonl'),
+                            'TEST_BROWSER_BUILDS': str(self.root / 'builds.txt')}
         for name in ('WEBFILE_E2E_SHARD', 'WEBFILE_E2E_PREFIX', 'WEBFILE_E2E_PORT'):
             self.environment.pop(name, None)
 
@@ -63,6 +81,46 @@ sys.exit(1 if os.environ.get('TEST_BROWSER_FAIL') == phase else 0)
 
     def calls(self):
         return [json.loads(line) for line in (self.root / 'calls.jsonl').read_text().splitlines()]
+
+    def run_local(self, **environment):
+        return subprocess.run(['bash', str(self.root / 'scripts' / 'validate-browser.sh'), '--local'],
+                              cwd=self.root, env={**self.environment, **environment},
+                              capture_output=True, text=True, timeout=15)
+
+    def test_local_builds_once_and_runs_both_full_suites_in_parallel(self):
+        result = self.run_local(TEST_BROWSER_REQUIRE_OVERLAP='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'builds.txt').read_text().splitlines(), ['frontend', 'server'])
+        calls = self.calls()
+        self.assertEqual(len(calls), 4)
+        configs = []
+        for project in ('chromium-touch', 'webkit-ipad'):
+            main, prefix = [call for call in calls if call['project'] == project]
+            self.assertFalse(any(a.startswith('--shard') for a in main['args'] + prefix['args']))
+            self.assertEqual(main['prefix'], '')
+            self.assertEqual(prefix['prefix'], '/tools/webfile')
+            self.assertEqual(main['url'], prefix['url'])
+            work = Path(main['report']).parent
+            self.assertEqual(work.name, project)
+            self.assertEqual(Path(prefix['report']).parent, work)
+            self.assertEqual((work / 'test-results' / 'marker.txt').read_text(), 'main')
+            self.assertEqual((work / 'test-results-prefix' / 'marker.txt').read_text(), '/tools/webfile')
+            configs.append(json.loads((work / 'config.json').read_text()))
+        for key in ('listen', 'roots', 'runtime', 'thumbnails'):
+            self.assertNotEqual(configs[0][key], configs[1][key])
+
+    def test_local_propagates_a_browser_failure_and_waits_for_the_other_suite(self):
+        result = self.run_local(TEST_BROWSER_FAIL='webkit-ipad:prefix')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('webkit-ipad failed', result.stderr)
+        self.assertIn('chromium-touch passed', result.stdout)
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_local_build_failure_does_not_start_any_browser(self):
+        result = self.run_local(TEST_BROWSER_BUILD_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.root / 'builds.txt').read_text().splitlines(), ['frontend'])
+        self.assertFalse((self.root / 'calls.jsonl').exists())
 
     def test_complete_default_suite_and_prefix_keep_separate_diagnostics(self):
         result = self.run_validation()

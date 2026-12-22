@@ -28,11 +28,10 @@ npm --prefix web run build
 With Linux production dependencies installed, `make test-production` checks the production/PAM build. Browser-visible changes need Playwright coverage and a visual check. The shared browser scripts start isolated development servers:
 
 ```bash
-bash scripts/validate-browser.sh chromium-touch
-bash scripts/validate-browser.sh webkit-ipad
+bash scripts/validate-browser.sh --local
 ```
 
-Run those scripts sequentially when they share a workspace. The [release checklist](release-checklist.md) defines the additional audit, packaging and provenance gates used before publication.
+This builds the development server once and runs both browser suites in parallel. The [release checklist](release-checklist.md) defines the additional audit, packaging and provenance gates used before publication.
 
 ## Pull requests
 

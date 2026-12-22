@@ -179,7 +179,15 @@ test('inaccessible entries show a lock indicator in list and grid views', async 
 
 for (const view of ['list', 'grid'] as const) {
   test.describe(`${view} file interactions`, () => {
-    test.beforeEach(async ({ page }) => {
+    test.beforeEach(async ({ page, browserName }) => {
+      if (browserName === 'webkit') {
+        // WebKit follows a touch pointer with a mouse click. Keep their elapsed
+        // time independent of host clock corrections while leaving timers native.
+        await page.addInitScript(() => {
+          const origin = performance.timeOrigin
+          Date.now = () => Math.floor(origin + performance.now())
+        })
+      }
       await openConfiguredRoot(page)
       await chooseView(page, view)
     })
@@ -381,18 +389,23 @@ for (const view of ['list', 'grid'] as const) {
     })
 
     test('rapid double tap only opens one folder level', async ({ page }) => {
-      const checkbox = selectionButtons(page).first()
-      const entry = entryFor(checkbox)
+      const fixture = await featureFixture(page, 'double-tap')
+      const child = `${fixture.path}/child`
+      await fixture.mkdir(child)
+      await fixture.mkdir(`${child}/nested`)
+      await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+      await chooseView(page, view)
+      const entry = page.locator(`[data-drop-directory="${child}"]`)
       const box = await entry.boundingBox()
       if (!box) throw new Error('Touch target is not visible')
-      const breadcrumbBefore = await page.locator('nav[aria-label="Breadcrumb"] button').count()
       const x = box.x + box.width / 2
       const y = box.y + box.height / 2
 
-      await page.touchscreen.tap(x, y)
+      await entry.tap()
       await page.touchscreen.tap(x, y)
 
-      await expect(page.locator('nav[aria-label="Breadcrumb"] button')).toHaveCount(breadcrumbBefore + 1)
+      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button').last()).toHaveText('child')
+      await expect(page.locator(`[data-drop-directory="${child}/nested"]`)).toBeVisible()
     })
 
     test('browser context-menu event focuses the item without checking it and opens an actionable PrimeVue menu', async ({ page }) => {

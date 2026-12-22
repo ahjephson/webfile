@@ -30,15 +30,16 @@ COMMIT=local-validation bash scripts/validate-production.sh
 cd web
 npx playwright install --with-deps chromium webkit
 cd ..
-bash scripts/validate-browser.sh chromium-touch
-bash scripts/validate-browser.sh webkit-ipad
+bash scripts/validate-browser.sh --local
 ```
 
-Supply `COMMIT` explicitly because the WSL mirror has no Git metadata. A local label such as `local-validation` is appropriate for an uncommitted working tree; only CI records a full source SHA in a publishable package manifest. Run the two browser scripts sequentially in the shared WSL mirror. They each build a development HTTP/non-auth server, use isolated fixture and persistence data, run their entire project plus the mounted-path smoke check, and stop the server. Their default ports are 8094 and 8095; override `WEBFILE_E2E_PORT` if necessary.
+Supply `COMMIT` explicitly because the WSL mirror has no Git metadata. A local label such as `local-validation` is appropriate for an uncommitted working tree. Only CI records a full source SHA in a publishable package manifest.
 
-CI divides each browser suite into four parallel jobs on separate runners, with one Playwright worker and an independent application instance per shard. Tests are distributed individually, so the large interaction file is divided too. Run `WEBFILE_E2E_SHARD=2/4 bash scripts/validate-browser.sh webkit-ipad` to reproduce one shard locally; omit the variable for the complete local suite. Run shards sequentially in the shared local mirror because their frontend builds share generated assets. Shard logs and diagnostics are isolated under `dist/validation/<project>/shard-<index>-of-<total>/`, including separate output directories for the main tests and mounted-path smoke check. Each CI shard has its own diagnostic artifact, and every shard must pass before publication.
+`--local` builds one development HTTP/non-auth binary and runs Chromium and WebKit in parallel. Each browser gets its own server process, loopback port, fixtures and persistence data. Each runs its complete suite and the mounted-path smoke check. The command waits for both and reports a failure if either fails. It prints the run directory under `dist/validation/local.*/` for build logs, browser logs, JSON reports and traces.
 
-Inspect the final output and any affected UI before pushing. Browser diagnostics are retained under `dist/validation/<project>/` in WSL, including JSON reports with individual test durations. Browser scripts expect frontend dependencies already installed by production validation or `npm --prefix web ci`.
+CI divides each browser suite into four parallel jobs on separate runners, with one Playwright worker and an independent application instance per shard. Tests are distributed individually, so the large interaction file is divided too. Run `WEBFILE_E2E_SHARD=2/4 bash scripts/validate-browser.sh webkit-ipad` to reproduce one shard locally. A single-browser invocation builds its own server. Run standalone invocations sequentially in a shared checkout because their builds write to the same frontend output directory. The default standalone ports are 8094 for Chromium and 8095 for WebKit. Override either with `WEBFILE_E2E_PORT`. Shard diagnostics are saved under `dist/validation/<project>/shard-<index>-of-<total>/`. Every CI shard must pass before publication.
+
+Inspect the final output and any affected UI before pushing. Browser scripts expect frontend dependencies already installed by production validation or `npm --prefix web ci`.
 
 Local production validation includes development tests/vet, production/PAM tests/vet, frontend build/audit, source/binary vulnerability scans, package checksum and embedded version/commit checks. Install the Linux dependencies listed in [the development guide](development.md) first. Python 3.11 or later is required by package provenance verification.
 

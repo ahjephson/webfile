@@ -2,7 +2,88 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-project="${1:?Specify chromium-touch or webkit-ipad}"
+cd "$ROOT"
+
+build_browser_server() {
+  # Dependencies are installed by production validation or the CI setup step.
+  npm --prefix web run build && go -C backend build -o "$1" ./cmd/webfile
+}
+
+stop_local_browsers() {
+  local pid
+  for pid in "${pids[@]}"; do
+    kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  wait || true
+  exit "$1"
+}
+
+run_local_browsers() {
+  if (($#)) || [[ -n "${WEBFILE_E2E_SHARD:-}" || -n "${WEBFILE_E2E_PORT:-}" ]]; then
+    echo 'Use --local without selectors, WEBFILE_E2E_SHARD or WEBFILE_E2E_PORT.' >&2
+    return 1
+  fi
+  local run_dir port_pair i status=0
+  local projects=(chromium-touch webkit-ipad) ports=() pids=()
+  mkdir -p "$ROOT/dist/validation"
+  run_dir="$(mktemp -d "$ROOT/dist/validation/local.XXXXXX")"
+  printf 'Local browser diagnostics: %s\n' "$run_dir"
+  printf 'Building one development server for both browser suites.\n'
+  if ! build_browser_server "$run_dir/webfile-dev" > "$run_dir/build.log" 2>&1; then
+    cat "$run_dir/build.log" >&2
+    return 1
+  fi
+  port_pair="$(python3 - <<'PY'
+import socket
+
+with socket.socket() as chromium, socket.socket() as webkit:
+    chromium.bind(('127.0.0.1', 0))
+    webkit.bind(('127.0.0.1', 0))
+    print(chromium.getsockname()[1], webkit.getsockname()[1])
+PY
+)"
+  read -r -a ports <<< "$port_pair"
+
+  # Give each runner a process group so cancelling validation also stops its
+  # server and Playwright workers.
+  set +m
+  trap 'stop_local_browsers 130' INT
+  trap 'stop_local_browsers 143' TERM
+  for i in "${!projects[@]}"; do
+    printf 'Running %s on port %s\n' "${projects[i]}" "${ports[i]}"
+    WEBFILE_E2E_PORT="${ports[i]}" setsid bash "$ROOT/scripts/validate-browser.sh" \
+      --prebuilt "$run_dir/webfile-dev" "${projects[i]}" > "$run_dir/${projects[i]}.log" 2>&1 &
+    pids[i]=$!
+  done
+  for i in "${!projects[@]}"; do
+    if wait "${pids[i]}"; then
+      printf '%s passed.\n' "${projects[i]}"
+    else
+      status=1
+      printf '%s failed. See %s/%s.log\n' "${projects[i]}" "$run_dir" "${projects[i]}" >&2
+    fi
+    unset 'pids[i]'
+  done
+  trap - INT TERM
+  return "$status"
+}
+
+if [[ "${1:-}" == --local ]]; then
+  shift
+  run_local_browsers "$@"
+  exit
+fi
+
+binary=''
+if [[ "${1:-}" == --prebuilt ]]; then
+  binary="${2:?Specify the absolute path to the development server}"
+  if [[ "$binary" != /* || ! -f "$binary" || ! -x "$binary" ]]; then
+    echo "Invalid development server executable: $binary" >&2
+    exit 1
+  fi
+  shift 2
+fi
+project="${1:?Specify --local, chromium-touch or webkit-ipad}"
 shift
 suite_args=("$@")
 case "$project" in
@@ -16,6 +97,9 @@ if [[ ! "$port" =~ ^[0-9]+$ ]] || ((port < 1 || port > 65535)); then
   exit 1
 fi
 work_dir="$ROOT/dist/validation/$project"
+if [[ -n "$binary" ]]; then
+  work_dir="$(dirname "$binary")/$project"
+fi
 shard="${WEBFILE_E2E_SHARD:-}"
 shard_args=()
 if [[ -n "$shard" ]]; then
@@ -49,6 +133,8 @@ cleanup() {
   esac
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 python3 - "$ROOT/webfile.dev.json" "$runtime_dir" "$work_dir/config.json" "$port" <<'PY'
 import json, pathlib, sys
@@ -69,24 +155,24 @@ config['thumbnails']['cache_socket'] = str(runtime / 'thumb.sock')
 pathlib.Path(sys.argv[3]).write_text(json.dumps(config))
 PY
 
-cd "$ROOT"
-# Dependencies are installed by production validation or the CI setup step.
-npm --prefix web run build
-go -C backend build -o "$work_dir/webfile-dev" ./cmd/webfile
+if [[ -z "$binary" ]]; then
+  binary="$work_dir/webfile-dev"
+  build_browser_server "$binary"
+fi
 export WEBFILE_E2E_BASE_URL="http://127.0.0.1:$port"
 export WEBFILE_E2E_FIXTURE_PARENT=/Files
 unset WEBFILE_E2E_PREFIX
 wait_for_server() {
   local prefix="$1" log_file="$2"
   for attempt in {1..100}; do
-    if curl --fail --silent --max-time 1 "$WEBFILE_E2E_BASE_URL$prefix/api/health" >/dev/null; then return; fi
     if ! kill -0 "$webfile_pid" 2>/dev/null; then break; fi
+    if curl --fail --silent --max-time 1 "$WEBFILE_E2E_BASE_URL$prefix/api/health" >/dev/null; then return; fi
     sleep 0.2
   done
   cat "$log_file"
   return 1
 }
-"$work_dir/webfile-dev" serve -config "$work_dir/config.json" > "$work_dir/server.log" 2>&1 &
+"$binary" serve -config "$work_dir/config.json" > "$work_dir/server.log" 2>&1 &
 webfile_pid=$!
 wait_for_server '' "$work_dir/server.log"
 (
@@ -103,7 +189,7 @@ wait_for_server '' "$work_dir/server.log"
       --reporter=line,json --global-timeout=900000
 )
 stop_server
-"$work_dir/webfile-dev" serve -config "$work_dir/config.json" \
+"$binary" serve -config "$work_dir/config.json" \
   --public-url "$WEBFILE_E2E_BASE_URL/tools/webfile" > "$work_dir/server-prefix.log" 2>&1 &
 webfile_pid=$!
 wait_for_server /tools/webfile "$work_dir/server-prefix.log"
