@@ -448,11 +448,13 @@ async function drag(page: Page, source: Locator, target: Locator, ctrlKey = fals
 
 for (const view of ['list', 'grid'] as const) {
   test(`${view} highlights the hovered folder and uses the pane only for background drops`, async ({ page }) => {
+    // Keep Vue's listener timestamps stable while dispatching synthetic drag events.
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
     const { left, right, started } = await workspace(page)
     await left.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
     await right.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
     const source = left.locator('[data-file-entry]').filter({ hasText: 'first.txt' })
-    const folder = right.locator('[data-file-entry]').filter({ hasText: 'child' })
+    const folder = right.locator('[data-file-entry][data-drop-directory="/Files/b/child"]')
     const file = right.locator('[data-file-entry]').filter({ hasText: 'second.txt' })
     const background = right.locator('[data-file-viewport]')
     const dataTransfer = await page.evaluateHandle(() => new DataTransfer())

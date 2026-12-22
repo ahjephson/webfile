@@ -174,6 +174,9 @@ test('an error notification does not take focus from a failed form', async ({ pa
 })
 
 test('dropdowns consume the first Escape and preserve Enter; closing restores focus', async ({ page }) => {
+  // Vue compares key events with listener attachment times. Keep the clock monotonic
+  // so a host clock correction cannot make Enter appear older than the listener.
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
   await page.goto('/')
   const opener = page.getByRole('button', { name: 'Settings', exact: true })
   await opener.click()
