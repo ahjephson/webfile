@@ -55,6 +55,9 @@ onBeforeUnmount(() => request?.abort())
       <p v-if="failed" role="status" class="mt-2 text-sm text-zinc-400">Couldn’t load folder size diagnostics. Try refreshing.</p>
       <dl v-if="metrics" class="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-2 text-sm">
         <dt>Cache backend</dt><dd>{{ metrics.backend === 'sqlite' ? 'SQLite' : 'Memory' }}</dd>
+        <template v-if="metrics.backend === 'sqlite'">
+          <dt>Lookup mode</dt><dd>{{ metrics.sqlite_lookup === 'direct' ? 'Direct' : 'Preloaded' }}</dd>
+        </template>
         <dt>Cache entries</dt><dd>{{ count.format(metrics.entries) }} / {{ count.format(metrics.max_entries) }}</dd>
         <dt>Known stale totals</dt><dd>{{ count.format(metrics.stale_entries) }}</dd>
         <template v-if="metrics.backend === 'sqlite'">
@@ -63,15 +66,18 @@ onBeforeUnmount(() => request?.abort())
         <dt>Queued or running scans</dt><dd>{{ count.format(metrics.pending_scans) }}</dd>
         <dt>Fresh for</dt><dd>{{ metrics.fresh_for }}</dd>
         <dt>Retained for</dt><dd>{{ metrics.retain_for }}</dd>
-        <dt>In-memory cache (estimated)</dt><dd>{{ bytes(metrics.estimated_memory_bytes) }}</dd>
+        <template v-if="metrics.sqlite_lookup !== 'direct'">
+          <dt>In-memory cache (estimated)</dt><dd>{{ bytes(metrics.estimated_memory_bytes) }}</dd>
+        </template>
         <template v-if="metrics.backend === 'sqlite'">
           <dt>Database on disk</dt><dd>{{ metrics.sqlite_disk_bytes === null ? 'Unavailable' : bytes(metrics.sqlite_disk_bytes) }}</dd>
         </template>
       </dl>
-      <p v-if="metrics" class="diagnostics-note mt-3 text-xs">
-        The memory estimate covers cache entries, paths and eviction metadata.
-        <template v-if="metrics.backend === 'sqlite'">Disk usage includes the SQLite journal and shared-memory files.</template>
-      </p>
+      <div v-if="metrics" class="diagnostics-note mt-3 space-y-1 text-xs">
+        <p v-if="metrics.sqlite_lookup === 'direct'">Folder totals are read from SQLite as needed.</p>
+        <p v-else>The memory estimate covers cache entries, paths and eviction metadata.</p>
+        <p v-if="metrics.backend === 'sqlite'">Disk usage includes the SQLite journal and shared-memory files.</p>
+      </div>
     </div>
   </details>
 </template>

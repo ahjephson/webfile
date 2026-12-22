@@ -310,6 +310,11 @@ func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
 }
 
 func TestSQLiteFolderSizesAreStaleAfterRestartUntilRecalculated(t *testing.T) {
+	t.Run("preload", func(t *testing.T) { testSQLiteFolderSizesAfterRestart(t, false) })
+	t.Run("direct", func(t *testing.T) { testSQLiteFolderSizesAfterRestart(t, true) })
+}
+
+func testSQLiteFolderSizesAfterRestart(t *testing.T, direct bool) {
 	ctx := t.Context()
 	root := t.TempDir()
 	file := filepath.Join(root, "parent", "child", "file.txt")
@@ -321,6 +326,7 @@ func TestSQLiteFolderSizesAreStaleAfterRestartUntilRecalculated(t *testing.T) {
 	}
 	database := filepath.Join(t.TempDir(), "folder-sizes.db")
 	policy, _ := foldersizecache.DefaultOptions().Policy()
+	policy.DirectSQLite = direct
 	start := func() *Service {
 		t.Helper()
 		resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
@@ -356,5 +362,10 @@ func TestSQLiteFolderSizesAreStaleAfterRestartUntilRecalculated(t *testing.T) {
 	entries, err = second.List(ctx, "/Files/parent")
 	if err != nil || len(entries) != 1 || entries[0].Size != 7 || entries[0].SizeStaleReason != "" {
 		t.Fatalf("expected a fresh child total: %+v, %v", entries, err)
+	}
+	second.InvalidateFolderSizes("/Files/parent/child/file.txt")
+	entries, err = second.List(ctx, "/Files/parent")
+	if err != nil || len(entries) != 1 || entries[0].SizeStaleReason != "changed" {
+		t.Fatalf("expected mutation to mark the child total stale: %+v, %v", entries, err)
 	}
 }

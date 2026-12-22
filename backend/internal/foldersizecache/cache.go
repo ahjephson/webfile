@@ -8,25 +8,33 @@ import (
 )
 
 type Options struct {
-	Backend    string `json:"backend"`
-	MaxEntries int    `json:"max_entries"`
-	FreshFor   string `json:"fresh_for"`
-	RetainFor  string `json:"retain_for"`
+	Backend      string `json:"backend"`
+	SQLiteLookup string `json:"sqlite_lookup"`
+	MaxEntries   int    `json:"max_entries"`
+	FreshFor     string `json:"fresh_for"`
+	RetainFor    string `json:"retain_for"`
 }
 
 func DefaultOptions() Options {
-	return Options{Backend: "memory", MaxEntries: 10000, FreshFor: "6h", RetainFor: "168h"}
+	return Options{Backend: "memory", SQLiteLookup: "preload", MaxEntries: 10000, FreshFor: "6h", RetainFor: "168h"}
 }
 
 type Policy struct {
-	MaxEntries int
-	FreshFor   time.Duration
-	RetainFor  time.Duration
+	MaxEntries   int
+	FreshFor     time.Duration
+	RetainFor    time.Duration
+	DirectSQLite bool
 }
 
 func (o Options) Policy() (Policy, error) {
 	if o.Backend != "memory" && o.Backend != "sqlite" {
 		return Policy{}, errors.New("folder_sizes.backend must be memory or sqlite")
+	}
+	if o.SQLiteLookup != "" && o.SQLiteLookup != "preload" && o.SQLiteLookup != "direct" {
+		return Policy{}, errors.New("folder_sizes.sqlite_lookup must be preload or direct")
+	}
+	if o.SQLiteLookup == "direct" && o.Backend != "sqlite" {
+		return Policy{}, errors.New("folder_sizes.sqlite_lookup direct requires the sqlite backend")
 	}
 	if o.MaxEntries <= 0 {
 		return Policy{}, errors.New("folder_sizes.max_entries must be positive")
@@ -39,7 +47,7 @@ func (o Options) Policy() (Policy, error) {
 	if err != nil || retain <= fresh {
 		return Policy{}, errors.New("folder_sizes.retain_for must be a duration greater than folder_sizes.fresh_for")
 	}
-	return Policy{MaxEntries: o.MaxEntries, FreshFor: fresh, RetainFor: retain}, nil
+	return Policy{MaxEntries: o.MaxEntries, FreshFor: fresh, RetainFor: retain, DirectSQLite: o.SQLiteLookup == "direct"}, nil
 }
 
 type Entry struct {
@@ -67,6 +75,7 @@ type Cache struct {
 	order      list.List
 	sqlite     *sql.DB
 	sqlitePath string
+	direct     *directSQLite
 }
 
 func New(policy Policy) *Cache {
@@ -125,4 +134,11 @@ func (c *Cache) expire(now time.Time) {
 
 func (c *Cache) removeOldest() {
 	delete(c.entries, c.order.Remove(c.order.Front()).(*record).path)
+}
+
+func (c *Cache) Remove(path string) {
+	if element := c.entries[path]; element != nil {
+		c.order.Remove(element)
+		delete(c.entries, path)
+	}
 }

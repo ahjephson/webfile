@@ -45,6 +45,7 @@
   },
   "folder_sizes": {
     "backend": "memory",
+    "sqlite_lookup": "preload",
     "max_entries": 10000,
     "fresh_for": "6h",
     "retain_for": "168h"

@@ -18,7 +18,7 @@ func TestLoadFolderSizeCachePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy, err := cfg.FolderSizes.Policy()
-	if err != nil || cfg.FolderSizes.Backend != "sqlite" || policy.MaxEntries != 3000 || policy.FreshFor != 6*time.Hour || policy.RetainFor != 12*time.Hour {
+	if err != nil || cfg.FolderSizes.Backend != "sqlite" || policy.DirectSQLite || policy.MaxEntries != 3000 || policy.FreshFor != 6*time.Hour || policy.RetainFor != 12*time.Hour {
 		t.Fatalf("unexpected folder-size policy: %+v (%v)", policy, err)
 	}
 	if Default().FolderSizes.Backend != "memory" {
@@ -27,6 +27,18 @@ func TestLoadFolderSizeCachePolicy(t *testing.T) {
 	cfg.FolderSizes.RetainFor = "1m"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("accepted a retention period shorter than the freshness period")
+	}
+}
+
+func TestDirectFolderSizeLookupRequiresSQLite(t *testing.T) {
+	cfg := Default()
+	cfg.FolderSizes.SQLiteLookup = "direct"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("accepted direct SQLite lookup with the memory backend")
+	}
+	cfg.FolderSizes.Backend = "sqlite"
+	if policy, err := cfg.FolderSizes.Policy(); err != nil || !policy.DirectSQLite {
+		t.Fatalf("direct SQLite lookup was not enabled: %+v, %v", policy, err)
 	}
 }
 

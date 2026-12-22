@@ -78,6 +78,7 @@ type Service struct {
 	videoQueue            *videoThumbnailQueue
 	folderSizeMu          sync.Mutex
 	folderSizeCache       *foldersizecache.Cache
+	folderSizeFailures    *foldersizecache.Cache
 	folderSizePending     map[string]*folderSizeJob
 	folderSizeSlots       chan struct{}
 	folderSizeContext     context.Context
@@ -111,6 +112,11 @@ func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options Thu
 		folderSizeCache:   folderSizes,
 		folderSizePending: make(map[string]*folderSizeJob),
 		folderSizeSlots:   make(chan struct{}, 2),
+	}
+	if folderSizes.Direct() {
+		policy := folderSizes.Policy
+		policy.MaxEntries = min(policy.MaxEntries, 256)
+		service.folderSizeFailures = foldersizecache.New(policy)
 	}
 	service.thumbnailScanInterval = options.ScanInterval
 	service.thumbnailScanBatch = min(thumbnailcache.MaxScanBatch, max(1, options.ScanEntriesPerSecond/10))
@@ -164,6 +170,9 @@ func (s *Service) List(ctx context.Context, virtualPath string) ([]Entry, error)
 		return nil, err
 	}
 	virtualPath = CleanVirtual(virtualPath)
+	directSizes := s.folderSizeCache.Direct()
+	var sizePaths []string
+	var sizeIndexes []int
 	if virtualPath == "/" {
 		roots := s.resolver.Roots()
 		entries := make([]Entry, 0, len(roots))
@@ -175,9 +184,15 @@ func (s *Service) List(ctx context.Context, virtualPath string) ([]Entry, error)
 			entry := toEntry("/", root.Name, st)
 			canNavigate := canNavigateDirectory(root.Path)
 			entry.CanNavigate = &canNavigate
-			s.applyCachedFolderSize(&entry, root.Path)
+			if directSizes {
+				sizePaths = append(sizePaths, root.Path)
+				sizeIndexes = append(sizeIndexes, len(entries))
+			} else {
+				s.applyCachedFolderSize(&entry, root.Path)
+			}
 			entries = append(entries, entry)
 		}
+		s.applyDirectFolderSizes(ctx, entries, sizePaths, sizeIndexes)
 		return entries, nil
 	}
 
@@ -222,7 +237,12 @@ func (s *Service) List(ctx context.Context, virtualPath string) ([]Entry, error)
 		if entry.IsDir {
 			canNavigate := canNavigateDirectory(entryPath)
 			entry.CanNavigate = &canNavigate
-			s.applyCachedFolderSize(&entry, entryPath)
+			if directSizes {
+				sizePaths = append(sizePaths, entryPath)
+				sizeIndexes = append(sizeIndexes, len(out))
+			} else {
+				s.applyCachedFolderSize(&entry, entryPath)
+			}
 		} else {
 			canRead := canReadFile(entryPath)
 			entry.CanRead = &canRead
@@ -230,6 +250,7 @@ func (s *Service) List(ctx context.Context, virtualPath string) ([]Entry, error)
 		out = append(out, entry)
 		collationKeys[entry.Name] = hostCollationKey(entry.Name)
 	}
+	s.applyDirectFolderSizes(ctx, out, sizePaths, sizeIndexes)
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
 			return out[i].IsDir

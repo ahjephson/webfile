@@ -3,6 +3,7 @@ package foldersizecache
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -28,12 +29,12 @@ CREATE INDEX IF NOT EXISTS folder_sizes_age ON folder_sizes(calculated_at DESC, 
 `
 
 type Update struct {
-	Path  string
-	Entry Entry
+	Path     string
+	Entry    Entry
+	NotAfter time.Time
 }
 
-// OpenSQLite hydrates the bounded in-memory index before the worker accepts requests.
-// Reads and invalidations then use the same path as a memory-only cache.
+// OpenSQLite opens the persistent cache and optionally hydrates its in-memory index.
 func OpenSQLite(ctx context.Context, path string, policy Policy) (*Cache, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -60,6 +61,9 @@ func OpenSQLite(ctx context.Context, path string, policy Policy) (*Cache, error)
 		return nil, err
 	}
 	dsn := url.URL{Scheme: "file", Path: abs}
+	if policy.DirectSQLite {
+		dsn.RawQuery = "_txlock=immediate"
+	}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
@@ -71,6 +75,13 @@ func OpenSQLite(ctx context.Context, path string, policy Policy) (*Cache, error)
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize folder-size cache: %w", err)
+	}
+	if policy.DirectSQLite {
+		if err := cache.openDirect(ctx, dsn); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open direct folder-size cache: %w", err)
+		}
+		return cache, nil
 	}
 	if err := cache.restore(ctx, time.Now()); err != nil {
 		_ = db.Close()
@@ -112,6 +123,9 @@ func (c *Cache) Close() error {
 	if c.sqlite == nil {
 		return nil
 	}
+	if c.direct != nil {
+		return errors.Join(c.direct.reader.Close(), c.sqlite.Close())
+	}
 	return c.sqlite.Close()
 }
 
@@ -125,11 +139,21 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete)
+	upsert := `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET size = excluded.size, calculated_at = excluded.calculated_at,
 			directory_modified = excluded.directory_modified, incomplete = excluded.incomplete
-		WHERE excluded.calculated_at >= folder_sizes.calculated_at`)
+		WHERE excluded.calculated_at >= folder_sizes.calculated_at`
+	if c.Direct() {
+		upsert = `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete, limit_reached_at, scan_generation)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(path) DO UPDATE SET size = excluded.size, calculated_at = excluded.calculated_at,
+				directory_modified = excluded.directory_modified, incomplete = excluded.incomplete,
+				limit_reached_at = excluded.limit_reached_at, scan_generation = excluded.scan_generation
+			WHERE excluded.calculated_at >= folder_sizes.calculated_at
+				AND (? IS NULL OR folder_sizes.calculated_at <= ?)`
+	}
+	stmt, err := tx.PrepareContext(ctx, upsert)
 	if err != nil {
 		return err
 	}
@@ -140,7 +164,19 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 		if !entry.DirectoryModified.IsZero() {
 			modified = entry.DirectoryModified.UnixNano()
 		}
-		if _, err := stmt.ExecContext(ctx, update.Path, entry.Size, entry.CalculatedAt.UnixNano(), modified, entry.Incomplete); err != nil {
+		args := []any{update.Path, entry.Size, entry.CalculatedAt.UnixNano(), modified, entry.Incomplete}
+		if c.Direct() {
+			var limited int64
+			if entry.CacheLimitReached {
+				limited = entry.CalculatedAt.UnixNano()
+			}
+			var notAfter any
+			if !update.NotAfter.IsZero() {
+				notAfter = update.NotAfter.UnixNano()
+			}
+			args = append(args, limited, c.direct.generation, notAfter, notAfter)
+		}
+		if _, err := stmt.ExecContext(ctx, args...); err != nil {
 			return err
 		}
 	}

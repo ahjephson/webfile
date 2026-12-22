@@ -95,6 +95,7 @@ export interface HealthStatus {
 
 export interface FolderSizeDiagnostics {
   backend: 'memory' | 'sqlite'
+  sqlite_lookup?: 'preload' | 'direct'
   entries: number
   max_entries: number
   stale_entries: number

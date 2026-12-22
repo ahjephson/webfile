@@ -45,13 +45,14 @@ Each worker retains folder totals in memory. The **Calculate size** task caches 
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `folder_sizes.backend` | `memory` | Set to `sqlite` to retain recent totals across upgrades and restarts. |
+| `folder_sizes.sqlite_lookup` | `preload` | With the SQLite backend, set to `direct` to read folder totals from disk in batches and skip loading the cache into memory at startup. |
 | `folder_sizes.max_entries` | `10000` | Maximum number of totals per worker. The worker evicts the oldest scans first. If a manual scan exceeds this limit, it still calculates the full size, caches the folders closest to the selected folder, and reports the limit in Tasks. |
 | `folder_sizes.fresh_for` | `6h` | Age at which a total is marked stale. Detected changes can mark it stale sooner. |
 | `folder_sizes.retain_for` | `168h` | Age at which the total stops being shown. This must be longer than `fresh_for`. |
 
 Both time settings accept Go durations such as `30m` or `48h`. A stale total stays visible with a clock icon until it is recalculated, expires, or is evicted. The icon explains whether WebFile detected a change, the total aged past the freshness limit, a refresh failed, or the total was restored from disk.
 
-SQLite stores totals in `~/.local/share/webfile/folder-sizes.db` for each account. WebFile loads the retained totals into memory when the worker starts, so opening a folder does not query SQLite. Restored totals are marked stale until rescanned because changes may have occurred while WebFile was stopped. Elevated sessions use their own memory cache. If the database cannot be opened, the worker logs a warning and uses memory.
+SQLite stores totals in `~/.local/share/webfile/folder-sizes.db` for each account. The default `preload` lookup mode loads retained totals into memory at startup. Direct mode uses the same database and reads totals as needed, so switching modes requires no rescan. For large trees, set `folder_sizes.max_entries` to cover the number of folder totals you want to retain. In both modes, totals from before a worker restart are marked stale until recalculated. Elevated sessions use their own memory cache. If the database cannot be opened, the worker logs a warning and uses memory.
 
 ## Thumbnail defaults
 
