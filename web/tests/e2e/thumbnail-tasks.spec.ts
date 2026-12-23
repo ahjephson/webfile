@@ -49,7 +49,7 @@ test('bulk removal confirms the count and clears matching finished jobs', async 
   const status = jobs.getByLabel('Filter by status')
   const sort = jobs.getByLabel('Sort by date')
   await search.fill('/Files/Media/')
-  const action = jobs.getByRole('button', { name: 'Clear matching job history', exact: true })
+  const action = jobs.getByRole('button', { name: 'Clear history', exact: true })
   await expect(action).toBeVisible()
   const filterLayout = () => Promise.all([search, status, sort].map(control => control.evaluate(element => {
     const field = element as HTMLElement

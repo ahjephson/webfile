@@ -337,10 +337,10 @@ function statusClass(row: Row) {
             :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
         </div>
         <Button v-if="state.tab === 'jobs' && matchingHistory.length" v-tooltip.top="'Clear matching job history'"
-          severity="secondary" text size="small" class="shrink-0" aria-label="Clear matching job history"
+          severity="secondary" text size="small" class="shrink-0" aria-label="Clear history"
           :disabled="view.filter !== 'completed' && (loadingFailures || loadError)" @click="confirmClearMatchingJobHistory">
           <i class="pi pi-trash" aria-hidden="true" />
-          <span class="hidden sm:inline">Clear matching job history</span>
+          <span class="hidden sm:inline">Clear history</span>
         </Button>
       </div>
 
