@@ -1,6 +1,6 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { api, ApiError } from '@/api/client'
-import type { FailedJobRef, VideoThumbnailJob } from '@/types/files'
+import type { JobHistoryRef, VideoThumbnailJob } from '@/types/files'
 
 const active = (job: VideoThumbnailJob) => ['settling', 'queued', 'probing', 'generating', 'publishing'].includes(job.state)
 
@@ -54,7 +54,7 @@ export function createThumbnailJobs() {
     await load()
   }
 
-  function forgetFailedJobs(removed: FailedJobRef[]) {
+  function forgetRemovedJobHistory(removed: JobHistoryRef[]) {
     const versions = new Map(removed.filter(job => job.kind === 'video_thumbnail').map(job => [job.id, job.updated_at]))
     if (!versions.size) return
     loadRevision++
@@ -74,5 +74,5 @@ export function createThumbnailJobs() {
     disposed = true
     if (timer !== undefined) clearInterval(timer)
   })
-  return { jobs, load, update, cancel, forgetFailedJobs }
+  return { jobs, load, update, cancel, forgetRemovedJobHistory }
 }

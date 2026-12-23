@@ -1,6 +1,6 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
 import { api } from '@/api/client'
-import type { FailedJobRef, FileOperation, OperationOptions } from '@/types/files'
+import type { JobHistoryRef, FileOperation, OperationOptions } from '@/types/files'
 import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
 
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
@@ -167,14 +167,14 @@ function createFileOperations(onTerminal: TerminalHandler) {
     operations.value = operations.value.filter(operation => operation.id !== id)
   }
 
-  function forgetFailedJobs(removed: FailedJobRef[]) {
+  function forgetRemovedJobHistory(removed: JobHistoryRef[]) {
     const versions = new Map(removed.filter(job => job.kind === 'calculate_size').map(job => [job.id, job.updated_at]))
     if (!versions.size) return
     historyRevision++
     operations.value = operations.value.filter(operation =>
-      !isBackgroundOperation(operation) || operation.state !== 'failed' || versions.get(operation.id) !== operation.updated_at,
+      !isBackgroundOperation(operation) || isActiveOperation(operation) || versions.get(operation.id) !== operation.updated_at,
     )
   }
 
-  return { operations, activeOperations, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetFailedJobs }
+  return { operations, activeOperations, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
 }

@@ -10,23 +10,23 @@ const (
 	VideoThumbnailJobKind = "video_thumbnail"
 )
 
-// FailedJobRef identifies the version of a failure that the user confirmed.
-type FailedJobRef struct {
+// JobHistoryRef identifies the version of a finished job that the user confirmed.
+type JobHistoryRef struct {
 	Kind      string    `json:"kind"`
 	ID        string    `json:"id"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (m *Manager) RemoveFailedJobs(ctx context.Context, targets []FailedJobRef) ([]FailedJobRef, error) {
+func (m *Manager) RemoveJobHistory(ctx context.Context, targets []JobHistoryRef) ([]JobHistoryRef, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	matches := make([]FailedJobRef, 0, len(targets))
+	matches := make([]JobHistoryRef, 0, len(targets))
 	for _, target := range targets {
 		switch target.Kind {
 		case FolderSizeJobKind:
 			rec := m.records[target.ID]
-			if rec != nil && rec.op.Kind == FolderSizeJobKind && rec.op.State == StateFailed && rec.op.UpdatedAt.Equal(target.UpdatedAt) {
+			if rec != nil && rec.op.Kind == FolderSizeJobKind && terminalState(rec.op.State) && rec.op.UpdatedAt.Equal(target.UpdatedAt) {
 				matches = append(matches, target)
 			}
 		case VideoThumbnailJobKind:
@@ -39,7 +39,7 @@ func (m *Manager) RemoveFailedJobs(ctx context.Context, targets []FailedJobRef) 
 	removed := matches
 	if m.store != nil && len(matches) != 0 {
 		var err error
-		removed, err = m.store.removeFailedJobs(ctx, matches)
+		removed, err = m.store.removeJobHistory(ctx, matches)
 		if err != nil {
 			return nil, err
 		}
@@ -52,14 +52,15 @@ func (m *Manager) RemoveFailedJobs(ctx context.Context, targets []FailedJobRef) 
 	return removed, nil
 }
 
-func (s *Store) removeFailedJobs(ctx context.Context, targets []FailedJobRef) ([]FailedJobRef, error) {
+func (s *Store) removeJobHistory(ctx context.Context, targets []JobHistoryRef) ([]JobHistoryRef, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
 	folderSizes, err := tx.PrepareContext(ctx, `
-DELETE FROM tasks WHERE id = ? AND kind = 'calculate_size' AND state = 'failed' AND updated_at = ?`)
+DELETE FROM tasks WHERE id = ? AND kind = 'calculate_size' AND updated_at = ?
+AND state IN ('completed', 'failed', 'cancelled', 'interrupted')`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +71,7 @@ DELETE FROM thumbnail_failures WHERE id = ? AND updated_at = ?`)
 		return nil, err
 	}
 	defer thumbnails.Close()
-	removed := make([]FailedJobRef, 0, len(targets))
+	removed := make([]JobHistoryRef, 0, len(targets))
 	for _, target := range targets {
 		statement, timestamp := thumbnails, any(target.UpdatedAt.UnixNano())
 		if target.Kind == FolderSizeJobKind {

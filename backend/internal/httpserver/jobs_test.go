@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,7 @@ import (
 	"webfile/internal/operations"
 )
 
-func TestRemoveFailedJobsOnlyRemovesConfirmedFailureVersions(t *testing.T) {
+func TestRemoveJobHistoryOnlyRemovesConfirmedFinishedVersions(t *testing.T) {
 	target, _ := testDownloadServer(t)
 	defer target.files.Close()
 	database := filepath.Join(t.TempDir(), "tasks.db")
@@ -28,6 +29,7 @@ func TestRemoveFailedJobsOnlyRemovesConfirmedFailureVersions(t *testing.T) {
 		{ID: "copy", Kind: "copy", State: operations.StateFailed, StartedAt: now, UpdatedAt: now},
 		{ID: "completed-scan", Kind: "calculate_size", State: operations.StateCompleted, StartedAt: now, UpdatedAt: now},
 		{ID: "interrupted-scan", Kind: "calculate_size", State: operations.StateInterrupted, StartedAt: now, UpdatedAt: now},
+		{ID: "cancelled-scan", Kind: "calculate_size", State: operations.StateCancelled, StartedAt: now, UpdatedAt: now},
 	} {
 		if err := store.Upsert(operation, false); err != nil {
 			t.Fatal(err)
@@ -41,31 +43,45 @@ func TestRemoveFailedJobsOnlyRemovesConfirmedFailureVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close(t.Context())
+	started := make(chan struct{})
+	running := manager.Start("calculate_size", []string{"/running"}, "", func(ctx context.Context, _ operations.Reporter) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("scan did not start")
+	}
+	running, _ = manager.Get(running.ID)
 	for _, id := range []string{"video", "retried-video"} {
 		if err := manager.RecordThumbnailFailure(operations.ThumbnailFailure{ID: id, Path: "/Files/" + id + ".mp4", UpdatedAt: now}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	server := NewWorker(target.files, nil, nil, nil, manager, t.TempDir())
-	expected := []operations.FailedJobRef{
+	expected := []operations.JobHistoryRef{
 		{Kind: "calculate_size", ID: "scan", UpdatedAt: now},
 		{Kind: "video_thumbnail", ID: "video", UpdatedAt: now},
+		{Kind: "calculate_size", ID: "completed-scan", UpdatedAt: now},
+		{Kind: "calculate_size", ID: "interrupted-scan", UpdatedAt: now},
+		{Kind: "calculate_size", ID: "cancelled-scan", UpdatedAt: now},
 	}
-	selection := append(append([]operations.FailedJobRef{}, expected...),
+	selection := append(slices.Clone(expected),
 		expected[0],
-		operations.FailedJobRef{Kind: "video_thumbnail", ID: "retried-video", UpdatedAt: now.Add(-time.Nanosecond)},
-		operations.FailedJobRef{Kind: "calculate_size", ID: "copy", UpdatedAt: now},
-		operations.FailedJobRef{Kind: "calculate_size", ID: "completed-scan", UpdatedAt: now},
-		operations.FailedJobRef{Kind: "calculate_size", ID: "interrupted-scan", UpdatedAt: now},
+		operations.JobHistoryRef{Kind: "video_thumbnail", ID: "retried-video", UpdatedAt: now.Add(-time.Nanosecond)},
+		operations.JobHistoryRef{Kind: "calculate_size", ID: "copy", UpdatedAt: now},
+		operations.JobHistoryRef{Kind: "calculate_size", ID: running.ID, UpdatedAt: running.UpdatedAt},
 	)
 	payload, err := json.Marshal(map[string]any{"jobs": selection})
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := httptest.NewRecorder()
-	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/fs/jobs/remove-failures", bytes.NewReader(payload)))
+	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/fs/jobs/remove-history", bytes.NewReader(payload)))
 	var result struct {
-		Removed []operations.FailedJobRef `json:"removed"`
+		Removed []operations.JobHistoryRef `json:"removed"`
 	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("remove returned %d: %s", response.Code, response.Body)
@@ -75,8 +91,8 @@ func TestRemoveFailedJobsOnlyRemovesConfirmedFailureVersions(t *testing.T) {
 	}
 
 	// Check both the live manager and what a new process would load from SQLite.
-	if _, exists := manager.Get("scan"); exists {
-		t.Fatal("removed scan remains in memory")
+	if operation, exists := manager.Get(running.ID); !exists || operation.State != operations.StateRunning {
+		t.Fatal("running scan was affected")
 	}
 	if err := manager.Close(t.Context()); err != nil {
 		t.Fatal(err)
@@ -86,10 +102,12 @@ func TestRemoveFailedJobsOnlyRemovesConfirmedFailureVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close(t.Context())
-	if _, exists := reopened.Get("scan"); exists {
-		t.Fatal("removed scan remains in SQLite")
+	for _, removed := range expected {
+		if _, exists := reopened.Get(removed.ID); exists {
+			t.Errorf("removed job %q remains in SQLite", removed.ID)
+		}
 	}
-	for _, id := range []string{"other-scan", "copy", "completed-scan", "interrupted-scan"} {
+	for _, id := range []string{"other-scan", "copy"} {
 		if _, exists := reopened.Get(id); !exists {
 			t.Errorf("unexpected removal of %q", id)
 		}

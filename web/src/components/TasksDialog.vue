@@ -8,7 +8,7 @@ import OperationDetails from './OperationDetails.vue'
 import { api } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
-import type { FailedJobRef, FileOperation, ThumbnailFailure, VideoThumbnailJob } from '@/types/files'
+import type { JobHistoryRef, FileOperation, ThumbnailFailure, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, operationLabel, operationStateLabel } from '@/utils/workItems'
 
 type Tab = 'history' | 'jobs'
@@ -43,7 +43,7 @@ const emit = defineEmits<{
   'cancel-job': [operation: FileOperation]
   'cancel-thumbnail': [id: string]
   'refresh-thumbnails': []
-  'removed-failed-jobs': [jobs: FailedJobRef[]]
+  'removed-job-history': [jobs: JobHistoryRef[]]
 }>()
 const confirm = useAppConfirm()
 const toast = useToast()
@@ -164,10 +164,10 @@ const rows = computed(() => {
     return oldestFirst ? difference : -difference
   })
 })
-const matchingFailures = computed(() => state.value.tab === 'jobs' ? rows.value.filter(row => row.status === 'failed') : [])
+const matchingHistory = computed(() => state.value.tab === 'jobs' ? rows.value.filter(row => !row.active) : [])
 
-function confirmRemoveFailedJobs(event: MouseEvent) {
-  const jobs: FailedJobRef[] = matchingFailures.value.map(row => 'operation' in row
+function confirmClearMatchingJobHistory(event: MouseEvent) {
+  const jobs: JobHistoryRef[] = matchingHistory.value.map(row => 'operation' in row
     ? { kind: 'calculate_size', id: row.operation.id, updated_at: row.operation.updated_at }
     : { kind: 'video_thumbnail', id: row.thumbnail.id, updated_at: row.thumbnail.updated_at })
   if (!jobs.length) return
@@ -175,10 +175,10 @@ function confirmRemoveFailedJobs(event: MouseEvent) {
   let offset = 0
   let removedCount = 0
   confirm.require({
-    header: 'Remove failed jobs',
+    header: 'Clear matching job history',
     message: jobs.length === 1
-      ? 'Remove the 1 failed job matching the current filters from history?'
-      : `Remove the ${jobs.length.toLocaleString()} failed jobs matching the current filters from history?`,
+      ? 'Remove 1 finished job matching the current filters from history?'
+      : `Remove ${jobs.length.toLocaleString()} finished jobs matching the current filters from history?`,
     icon: 'pi pi-exclamation-triangle',
     rejectLabel: 'Cancel',
     acceptLabel: 'Remove',
@@ -190,17 +190,17 @@ function confirmRemoveFailedJobs(event: MouseEvent) {
       const batchSize = 1000
       try {
         for (; offset < jobs.length; offset += batchSize) {
-          const { removed } = await api.removeFailedJobs(jobs.slice(offset, offset + batchSize), controller.signal)
+          const { removed } = await api.removeJobHistory(jobs.slice(offset, offset + batchSize), controller.signal)
           if (controller.signal.aborted) return
           removedCount += removed.length
           const thumbnailVersions = new Map(removed.filter(job => job.kind === 'video_thumbnail').map(job => [job.id, job.updated_at]))
           failures.value = failures.value.filter(failure => thumbnailVersions.get(failure.id) !== failure.updated_at)
-          emit('removed-failed-jobs', removed)
+          emit('removed-job-history', removed)
         }
         toast.add({
           severity: removedCount ? 'success' : 'info',
-          summary: removedCount === 1 ? '1 failed job removed' : `${removedCount.toLocaleString()} failed jobs removed`,
-          detail: removedCount < jobs.length ? 'Some selected failures were unavailable or had changed.' : undefined,
+          summary: removedCount === 1 ? '1 job removed from history' : `${removedCount.toLocaleString()} jobs removed from history`,
+          detail: removedCount < jobs.length ? 'Some selected jobs were unavailable or had changed.' : undefined,
           life: 3500,
         })
       } catch (err) {
@@ -336,11 +336,11 @@ function statusClass(row: Row) {
           <Button label="Jobs" icon="pi pi-cog" size="small" severity="secondary" :outlined="state.tab === 'jobs'"
             :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
         </div>
-        <Button v-if="state.tab === 'jobs' && matchingFailures.length" v-tooltip.top="'Remove failed jobs'"
-          severity="secondary" text size="small" class="shrink-0" aria-label="Remove failed jobs"
-          :disabled="loadingFailures || loadError" @click="confirmRemoveFailedJobs">
+        <Button v-if="state.tab === 'jobs' && matchingHistory.length" v-tooltip.top="'Clear matching job history'"
+          severity="secondary" text size="small" class="shrink-0" aria-label="Clear matching job history"
+          :disabled="view.filter !== 'completed' && (loadingFailures || loadError)" @click="confirmClearMatchingJobHistory">
           <i class="pi pi-trash" aria-hidden="true" />
-          <span class="hidden sm:inline">Remove failed jobs</span>
+          <span class="hidden sm:inline">Clear matching job history</span>
         </Button>
       </div>
 

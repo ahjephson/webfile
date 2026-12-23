@@ -7,20 +7,20 @@ import (
 	"webfile/internal/operations"
 )
 
-func (s *Server) removeFailedJobs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) removeJobHistory(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Jobs []operations.FailedJobRef `json:"jobs"`
+		Jobs []operations.JobHistoryRef `json:"jobs"`
 	}
 	if err := decodeJSON(r, &request); err != nil || len(request.Jobs) == 0 || len(request.Jobs) > 1000 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid failed jobs selection."})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid job history selection."})
 		return
 	}
-	seen := make(map[operations.FailedJobRef]struct{}, len(request.Jobs))
+	seen := make(map[operations.JobHistoryRef]struct{}, len(request.Jobs))
 	targets := request.Jobs[:0]
 	for _, job := range request.Jobs {
 		if job.ID == "" || job.UpdatedAt.IsZero() ||
 			(job.Kind != operations.FolderSizeJobKind && job.Kind != operations.VideoThumbnailJobKind) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid failed jobs selection."})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid job history selection."})
 			return
 		}
 		job.UpdatedAt = job.UpdatedAt.UTC()
@@ -29,10 +29,10 @@ func (s *Server) removeFailedJobs(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, job)
 		}
 	}
-	removed, err := s.ops.RemoveFailedJobs(r.Context(), targets)
+	removed, err := s.ops.RemoveJobHistory(r.Context(), targets)
 	if err != nil {
-		slog.Error("remove failed jobs", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not remove failed jobs."})
+		slog.Error("remove job history", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not remove job history."})
 		return
 	}
 	for _, job := range removed {
