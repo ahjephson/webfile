@@ -3,6 +3,7 @@ package httpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,7 +12,61 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"webfile/internal/clienterror"
+	"webfile/internal/operations"
 )
+
+func TestFailedVideoThumbnailAppearsInJobHistory(t *testing.T) {
+	target, root := testDownloadServer(t)
+	database := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := operations.Open(database, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	defer target.files.Close()
+	tools := t.TempDir()
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(tools, "ffprobe"), []byte("#!/bin/sh\necho 'private diagnostic' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "broken.mp4"), []byte{0, 1, 2, 3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server := NewWorker(target.files, nil, nil, nil, manager, t.TempDir())
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/fs/thumbnail?path=/Files/broken.mp4", nil))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("thumbnail request returned %d: %s", response.Code, response.Body)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	for {
+		response = httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/fs/thumbnails/failures", nil))
+		var body struct {
+			Failures []operations.ThumbnailFailure `json:"failures"`
+		}
+		if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("history request returned %d: %s", response.Code, response.Body)
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Failures) == 1 {
+			failure := body.Failures[0]
+			if failure.Path != "/Files/broken.mp4" || failure.Phase != "probing" || failure.Error != string(clienterror.ThumbnailProbe) {
+				t.Fatalf("unexpected thumbnail failure: %+v", failure)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failure not saved: %s", response.Body)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
 
 func TestThumbnailResponsesCannotBeCached(t *testing.T) {
 	target, root := testDownloadServer(t)

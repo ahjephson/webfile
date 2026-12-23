@@ -8,6 +8,40 @@ import (
 	"time"
 )
 
+func TestClearFileTaskHistoryPreservesJobsAndActiveTasks(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "tasks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	for _, operation := range []Operation{
+		{ID: "finished-copy", Kind: "copy", State: StateCompleted, StartedAt: now, UpdatedAt: now},
+		{ID: "active-copy", Kind: "copy", State: StateRunning, StartedAt: now, UpdatedAt: now},
+		{ID: "folder-size", Kind: "calculate_size", State: StateCompleted, StartedAt: now, UpdatedAt: now},
+	} {
+		if err := store.Upsert(operation, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := store.clearHistory(true)
+	if err != nil || removed != 1 {
+		t.Fatalf("removed=%d err=%v", removed, err)
+	}
+	operations, err := store.List(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, operation := range operations {
+		ids = append(ids, operation.ID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"active-copy", "folder-size"}) {
+		t.Fatalf("remaining operation IDs = %v", ids)
+	}
+}
+
 func TestOpenStoreMigratesLegacyProgress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.db")
 	db, err := sql.Open("sqlite", path)

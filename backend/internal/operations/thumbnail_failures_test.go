@@ -1,0 +1,87 @@
+package operations
+
+import (
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"webfile/internal/clienterror"
+)
+
+func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := Open(path, 100, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := ThumbnailFailure{
+		ID: "first", Path: "/Files/video.mp4", Phase: "generating",
+		Error: "/private/server/path: ffmpeg stderr", UpdatedAt: time.Now().UTC().Add(-time.Second),
+	}
+	if err := manager.RecordThumbnailFailure(failure); err != nil {
+		t.Fatal(err)
+	}
+	failures, err := manager.ListThumbnailFailures(t.Context())
+	if err != nil || len(failures) != 1 || failures[0].Error != string(clienterror.Unknown) {
+		t.Fatalf("failures=%+v err=%v", failures, err)
+	}
+	failure.ID, failure.Error = "retry", string(clienterror.ThumbnailProbe)
+	failure.UpdatedAt = failure.UpdatedAt.Add(time.Millisecond)
+	if err := manager.RecordThumbnailFailure(failure); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	manager, err = Open(path, 100, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	failures, err = manager.ListThumbnailFailures(t.Context())
+	failure.Occurrences = 2
+	if err != nil || len(failures) != 1 || failures[0] != failure {
+		t.Fatalf("failures=%+v err=%v want=%+v", failures, err, failure)
+	}
+	if err := manager.DismissThumbnailFailure(t.Context(), failure.ID, failure.UpdatedAt.Add(-time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	failures, err = manager.ListThumbnailFailures(t.Context())
+	if err != nil || len(failures) != 1 {
+		t.Fatalf("an older dismissal removed a newer failure: %v, err=%v", failures, err)
+	}
+	if err := manager.DismissThumbnailFailure(t.Context(), failure.ID, failure.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	failures, err = manager.ListThumbnailFailures(t.Context())
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("dismissed failure remained: %v, err=%v", failures, err)
+	}
+}
+
+func TestThumbnailFailureHistoryRetention(t *testing.T) {
+	manager, err := Open(filepath.Join(t.TempDir(), "tasks.db"), 100, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	now := time.Now()
+	for index := 0; index <= thumbnailFailureLimit; index++ {
+		failure := ThumbnailFailure{Path: fmt.Sprintf("/Files/%d.mp4", index), UpdatedAt: now.Add(time.Duration(index) * time.Millisecond)}
+		if err := manager.RecordThumbnailFailure(failure); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failures, err := manager.ListThumbnailFailures(t.Context())
+	if err != nil || len(failures) != thumbnailFailureLimit || failures[0].Path != "/Files/200.mp4" || failures[len(failures)-1].Path != "/Files/1.mp4" {
+		t.Fatalf("retained %d failures, err=%v", len(failures), err)
+	}
+	if _, err := manager.store.db.Exec(`UPDATE thumbnail_failures SET updated_at = ?`, now.Add(-31*24*time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	failures, err = manager.ListThumbnailFailures(t.Context())
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("expired failures=%+v err=%v", failures, err)
+	}
+}

@@ -29,6 +29,8 @@ export function createExplorerWorkspace() {
     clipboard: ref<{ mode: TransferMode; paths: string[] } | null>(null),
     drag: shallowRef<{ token: string; entries: FileEntry[] } | null>(null),
     operationsVisible: ref(false),
+    tasksVisible: ref(false),
+    tasksRequestedTab: ref<'jobs' | null>(null),
     settingsVisible: ref(false),
     taskAttention: ref(false),
     thumbnailJobs: thumbnails.jobs,

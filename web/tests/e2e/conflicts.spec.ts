@@ -1,3 +1,4 @@
+import { openTaskHistory, selectTask } from './task-views'
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
@@ -17,8 +18,7 @@ test('missing source can be skipped and remains visible in task details', async 
   expect(await f.read(`${f.path}/to/present.txt`)).toBe('keep copying')
 
   await page.reload()
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  const article = page.getByRole('article').filter({ hasText: missing[0] })
+  const article = await selectTask(await openTaskHistory(page), missing[0])
   await expect(article.locator('[data-task-status]')).toHaveText('completed')
   await article.getByText('Details', { exact: true }).click()
   const skipped = article.locator('dl > div').filter({ has: page.getByText('Skipped items', { exact: true }) })

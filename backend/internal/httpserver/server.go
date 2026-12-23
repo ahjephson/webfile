@@ -44,6 +44,16 @@ type Server struct {
 func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, watchManager *watch.Manager, extractor *archive.Extractor, opManager *operations.Manager, archiveDir string) *Server {
 	s := &Server{files: files, uploads: uploads, watch: watchManager, extractor: extractor, ops: opManager, passwords: newPasswordBroker(), archiveDir: archiveDir, archivePreviewSlots: make(chan struct{}, 2), documentPreviewSlots: make(chan struct{}, 2), mux: http.NewServeMux()}
 	s.deferredSizes.slots = make(chan struct{}, 4)
+	if files != nil {
+		files.SetVideoThumbnailFailureRecorder(func(job filesystem.VideoThumbnailJob) {
+			err := opManager.RecordThumbnailFailure(operations.ThumbnailFailure{
+				ID: job.ID, Path: job.Path, Phase: job.FailurePhase, Error: job.Error, UpdatedAt: job.UpdatedAt,
+			})
+			if err != nil {
+				slog.Error("store thumbnail failure", "err", err)
+			}
+		})
+	}
 	opManager.SetHistoryCleanup(func(operation operations.Operation) error {
 		if operation.Kind == "archive" {
 			return removeArchiveArtifacts(archiveDir, operation.ID)
@@ -93,6 +103,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fs/thumbnail", s.thumbnail)
 	s.mux.HandleFunc("POST /api/fs/thumbnails/queue", s.queueVideoThumbnails)
 	s.mux.HandleFunc("GET /api/fs/thumbnails/jobs", s.listThumbnailJobs)
+	s.mux.HandleFunc("GET /api/fs/thumbnails/failures", s.listThumbnailFailures)
+	s.mux.HandleFunc("DELETE /api/fs/thumbnails/failures/{id}", s.dismissThumbnailFailure)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/jobs/{id}", s.cancelThumbnailJob)
 	s.mux.HandleFunc("GET /api/fs/details", s.details)
 	s.mux.HandleFunc("GET /api/fs/diagnostics/folder-sizes", func(w http.ResponseWriter, r *http.Request) {
@@ -394,6 +406,33 @@ func (s *Server) queueVideoThumbnails(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listThumbnailJobs(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": s.files.VideoThumbnailJobs()})
+}
+
+func (s *Server) listThumbnailFailures(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	failures, err := s.ops.ListThumbnailFailures(r.Context())
+	if err != nil {
+		slog.Error("list thumbnail failures", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not load thumbnail failures."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"failures": failures})
+}
+
+func (s *Server) dismissThumbnailFailure(w http.ResponseWriter, r *http.Request) {
+	updatedAt, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("updated_at"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid thumbnail failure timestamp."})
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.ops.DismissThumbnailFailure(r.Context(), id, updatedAt); err != nil {
+		slog.Error("dismiss thumbnail failure", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not dismiss thumbnail failure."})
+		return
+	}
+	s.files.DismissVideoThumbnailFailure(id, updatedAt)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) cancelThumbnailJob(w http.ResponseWriter, r *http.Request) {

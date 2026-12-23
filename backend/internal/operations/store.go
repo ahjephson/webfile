@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS tasks_started_at_idx ON tasks(started_at DESC);
 CREATE INDEX IF NOT EXISTS tasks_state_idx ON tasks(state);
 
+CREATE TABLE IF NOT EXISTS thumbnail_failures (
+    path TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    error TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    occurrences INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS thumbnail_failures_updated_at_idx ON thumbnail_failures(updated_at DESC);
+
 CREATE TABLE IF NOT EXISTS task_events (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -365,9 +375,14 @@ WHERE id IN (
 }
 
 func (s *Store) ClearHistory() (int64, error) {
+	return s.clearHistory(false)
+}
+
+func (s *Store) clearHistory(fileTasksOnly bool) (int64, error) {
 	result, err := s.db.Exec(`
 DELETE FROM tasks
-WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted')`)
+WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted')
+  AND (NOT ? OR kind != 'calculate_size')`, fileTasksOnly)
 	if err != nil {
 		return 0, err
 	}

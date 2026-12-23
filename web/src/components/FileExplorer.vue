@@ -37,6 +37,8 @@ import ExtractDialog from '@/components/ExtractDialog.vue'
 import ArchivePasswordDialog from '@/components/ArchivePasswordDialog.vue'
 import DestinationDialog from '@/components/DestinationDialog.vue'
 import OperationsPanel from '@/components/OperationsPanel.vue'
+import TasksDialog from '@/components/TasksDialog.vue'
+import { isBackgroundOperation } from '@/utils/workItems'
 import DetailsDialog from '@/components/DetailsDialog.vue'
 import FilePreview from '@/components/FilePreview.vue'
 import VirtualFileList from '@/components/VirtualFileList.vue'
@@ -365,15 +367,27 @@ const {
   },
 })
 
-const activeThumbnailJobs = computed(() => thumbnailJobs.value.filter(job => ['queued', 'probing', 'generating', 'publishing'].includes(job.state)))
-const taskBadgeCount = computed(() => activeOperations.value.length + activeThumbnailJobs.value.length)
+const activeFileTasks = computed(() => activeOperations.value.filter(operation => !isBackgroundOperation(operation)))
+const taskBadgeCount = computed(() => activeFileTasks.value.length)
+const taskViewStorageKey = computed(() => `webfile-tasks-v1:${props.elevated ? 'elevated' : 'normal'}:${props.username}`)
 
 watch(operationsVisible, visible => {
   if (!visible) return
   clearTaskAttention()
   void loadOperations()
+})
+
+watch(workspace.tasksVisible, visible => {
+  if (!isPrimary || !visible) return
+  void loadOperations()
   void loadThumbnailJobs()
 })
+
+function openTaskHistory(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  workspace.tasksRequestedTab.value = null
+  workspace.tasksVisible.value = true
+}
 
 function clearTaskAttention() {
   taskAttention.value = false
@@ -392,7 +406,7 @@ async function loadThumbnailJobs() {
   try {
     await workspace.thumbnails.load()
   } catch {
-    // Realtime updates or the next drawer open will retry.
+    // Realtime updates or the next modal open will retry.
   }
 }
 
@@ -401,11 +415,10 @@ function updateThumbnailJob(job: VideoThumbnailJob) {
 }
 
 async function cancelThumbnailJob(id: string) {
-  const failed = thumbnailJobs.value.some(job => job.id === id && job.state === 'failed')
   try {
     await workspace.thumbnails.cancel(id)
   } catch (err) {
-    showError(err, failed ? 'Could not dismiss thumbnail task' : 'Could not cancel thumbnail')
+    showError(err, 'Could not cancel thumbnail')
   }
 }
 
@@ -685,6 +698,7 @@ watch(() => props.sessionExpired, expired => {
 })
 
 watch(() => props.elevated, () => {
+  workspace.tasksVisible.value = false
   if (!navigationReady) return
   hashFileRequest++
   closeSearch()
@@ -1522,7 +1536,7 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
     const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
       : options ? { compression: options } : undefined
     await startFileOperation(kind, sources, destination, operationOptions)
-    signalTaskAdded()
+    if (kind !== 'calculate_size') signalTaskAdded()
     return true
   } catch (err) {
     showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`)
@@ -1582,7 +1596,7 @@ function requestOperationUndo(operation: FileOperation) {
 function clearOperationHistory() {
   confirm.require({
     header: 'Clear task history',
-    message: 'Clear all completed, failed, cancelled and interrupted tasks? This also removes their Undo actions. Active tasks will be kept.',
+    message: 'Clear all finished file tasks and their Undo actions? Active tasks and job history will be kept.',
     icon: 'pi pi-exclamation-triangle',
     rejectLabel: 'Cancel',
     acceptLabel: 'Clear history',
@@ -2461,6 +2475,11 @@ function operationLabel(value: string) {
       :hide-inaccessible="userPreferences.hide_inaccessible"
       @submit="submitTransfer"
     />
-    <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="operations" :thumbnail-jobs="thumbnailJobs" @undo="requestOperationUndo" @pause="toggleOperationPause" @start-task="startQueuedTask" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @cancel-thumbnail="cancelThumbnailJob" @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
+    <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="activeFileTasks" @pause="toggleOperationPause" @start-task="startQueuedTask" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @open-history="openTaskHistory" />
+    <TasksDialog v-if="isPrimary" :key="taskViewStorageKey" v-model:visible="workspace.tasksVisible.value"
+      :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
+      @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
+      @refresh-thumbnails="loadThumbnailJobs"
+      @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
   </section>
 </template>

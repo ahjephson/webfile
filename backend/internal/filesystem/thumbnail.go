@@ -26,6 +26,7 @@ import (
 	"github.com/kovidgoyal/imaging"
 
 	"golang.org/x/sys/unix"
+	"webfile/internal/clienterror"
 	"webfile/internal/thumbnailcache"
 	"webfile/internal/thumbnailsettings"
 )
@@ -97,6 +98,7 @@ type videoThumbnailGenerator struct {
 	ffprobe     string
 	threads     int
 	lowPriority bool
+	onProbed    func()
 }
 
 type thumbnailSource struct {
@@ -387,11 +389,14 @@ func (g videoThumbnailGenerator) command(ctx context.Context, program string, ar
 func (g videoThumbnailGenerator) generate(ctx context.Context, path string, width, height int) ([]byte, error) {
 	durationOutput, err := g.command(ctx, g.ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
 	if err != nil {
-		return nil, fmt.Errorf("probe video duration: %w", err)
+		return nil, thumbnailCommandError(ctx, err, fmt.Sprintf("probe video duration: %v", err), clienterror.ThumbnailProbe)
 	}
 	duration, err := strconv.ParseFloat(strings.TrimSpace(string(durationOutput)), 64)
 	if err != nil || duration <= 0 || math.IsNaN(duration) || math.IsInf(duration, 0) {
-		return nil, errors.New("probe video duration: invalid duration")
+		return nil, clienterror.New("probe video duration: invalid duration", clienterror.ThumbnailProbe)
+	}
+	if g.onProbed != nil {
+		g.onProbed()
 	}
 	output, detail, err := g.run(ctx, path, width, height, duration, false)
 	if err != nil && ctx.Err() == nil && strings.Contains(strings.ToLower(detail), "invalid color space") {
@@ -401,15 +406,28 @@ func (g videoThumbnailGenerator) generate(ctx context.Context, path string, widt
 		if len(detail) > 1024 {
 			detail = detail[:1024]
 		}
+		diagnostic := fmt.Sprintf("generate video thumbnail: %v", err)
 		if detail != "" {
-			return nil, fmt.Errorf("generate video thumbnail: %w: %s", err, detail)
+			diagnostic += ": " + detail
 		}
-		return nil, fmt.Errorf("generate video thumbnail: %w", err)
+		return nil, thumbnailCommandError(ctx, err, diagnostic, clienterror.ThumbnailGenerate)
 	}
 	if len(output) == 0 {
-		return nil, errors.New("generate video thumbnail: ffmpeg produced no image")
+		return nil, clienterror.New("generate video thumbnail: ffmpeg produced no image", clienterror.ThumbnailGenerate)
 	}
 	return output, nil
+}
+
+func thumbnailCommandError(ctx context.Context, err error, diagnostic string, message clienterror.Message) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) ||
+		(errors.As(err, &exitErr) && exitErr.ExitCode() == 127) {
+		message = clienterror.ThumbnailToolUnavailable
+	}
+	return clienterror.New(diagnostic, message)
 }
 
 func (g videoThumbnailGenerator) run(ctx context.Context, path string, width, height int, duration float64, assumeBT709 bool) ([]byte, string, error) {

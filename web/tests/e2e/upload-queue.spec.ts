@@ -1,3 +1,4 @@
+import { openTaskHistory, taskRow } from './task-views'
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
@@ -36,9 +37,9 @@ for (const reload of [false, true]) {
     if (reload) {
       await page.reload()
       release()
-      await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-      await expect(second.locator('[data-task-status]')).toHaveText('failed', { timeout: 12000 })
-      await expect(third.locator('[data-task-status]')).toHaveText('failed')
+      const history = await openTaskHistory(page)
+      await expect(taskRow(history, 'Upload second.txt').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('failed', { timeout: 12000 })
+      await expect(taskRow(history, 'Upload third.txt').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('failed')
       expect(await fixture.exists(`${fixture.path}/second.txt`)).toBe(false)
     } else {
       // A second batch joins the same transfer queue, retaining its destination.
@@ -63,13 +64,13 @@ for (const reload of [false, true]) {
       const confirmation = page.getByRole('alertdialog')
       await confirmation.getByRole('button', { name: 'Cancel task', exact: true }).click()
       await expect(confirmation).toBeHidden()
-      await expect(third.locator('[data-task-status]')).toHaveText('cancelled')
+      const history = await openTaskHistory(page)
+      await expect(taskRow(history, 'Upload third.txt').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('cancelled')
       expect(cancellationHTTPRequests).toBe(0)
       release()
-      await expect(second.locator('[data-task-status]')).toHaveText('completed', { timeout: 15000 })
-      await expect(fourth.locator('[data-task-status]')).toHaveText('completed')
-      const first = drawer.getByRole('article').filter({ hasText: 'Upload first.bin' }).filter({ hasText: fixture.path })
-      await expect(first.locator('[data-task-status]')).toHaveText('failed')
+      await expect(taskRow(history, 'Upload second.txt').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('completed', { timeout: 15000 })
+      await expect(taskRow(history, 'Upload fourth.txt').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('completed')
+      await expect(taskRow(history, 'Upload first.bin').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('failed')
       expect(await fixture.read(`${fixture.path}/second.txt`)).toBe('second')
       expect(await fixture.read(`${fixture.path}/fourth.txt`)).toBe('fourth')
       expect(await fixture.exists(`${fixture.path}/third.txt`)).toBe(false)

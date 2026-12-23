@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
+import { openTaskHistory, selectTask, taskRow } from './task-views'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
 const task = (id: string, state: string, updated = 1) => ({ id, kind: 'upload', sources: [`/docs/${id}.txt`],
@@ -30,16 +31,17 @@ for (const rejectedRequest of ['init-response', 'chunk']) {
       await expect.poll(() => initial?.operation.id).toBeTruthy()
       const readTask = async () => (await (await page.request.get('/api/fs/operations')).json()).operations.find((op: { id: string }) => op.id === initial!.operation.id)
       await expect(page.getByRole('button', { name: 'Open tasks', exact: true })).toBeVisible()
-      await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-      const upload = page.getByRole('complementary').getByRole('article').filter({ hasText: name })
+      let history = await openTaskHistory(page)
+      await selectTask(history, name)
+      const upload = page.getByRole('dialog', { name: 'Tasks', exact: true }).getByRole('article')
       await expect(upload.locator('[data-task-status]')).toHaveText('failed', { timeout: 10000 })
       await expect(upload.getByText('The transfer was interrupted. Please try again to resume it.', { exact: true })).toBeVisible()
       if (blockedReport) {
         // Neither rejected request reached the backend's first-chunk transition.
         expect((await readTask()).state).toBe('queued')
         await page.reload()
-        await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-        await expect(upload.locator('[data-task-status]')).toHaveText('failed')
+        history = await openTaskHistory(page)
+        await expect(history.getByRole('article').locator('[data-task-status]')).toHaveText('failed')
         await expect(upload.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
         reportsBlocked = false
       }
@@ -75,12 +77,12 @@ test('real task failures expose a useful reason without server paths, including 
   expect(failed?.error).toBe('The file or folder no longer exists.')
   for (const reload of [false, true]) {
     if (reload) await page.reload()
-    await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-    const task = page.getByRole('complementary').getByRole('article').filter({ hasText: name })
+    const history = await openTaskHistory(page)
+    const task = await selectTask(history, name)
     await expect(task.locator('[data-task-status]')).toHaveText('failed')
     await expect(task.getByText('The file or folder no longer exists.', { exact: true })).toBeVisible()
     await expect(task).not.toContainText(/lstat|\/home\/|\/tmp\/|\.part/)
-    await page.getByRole('complementary').getByRole('button', { name: 'Close', exact: true }).click()
+    await history.getByRole('button', { name: 'Close', exact: true }).click()
   }
 })
 
@@ -99,10 +101,8 @@ test('upload HTTP 500 reconciles failed history without a WebSocket event', asyn
   })
   await page.goto('/#path=%2Fdocs')
   await page.locator('input[type=file]').setInputFiles({ name: 'retry.txt', mimeType: 'text/plain', buffer: Buffer.from('x') })
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  const upload = page.getByRole('complementary').getByRole('article').filter({ hasText: 'Upload retry.txt' })
+  const upload = await selectTask(await openTaskHistory(page), 'Upload retry.txt')
   await expect(upload.locator('[data-task-status]')).toHaveText('failed')
-  await expect(page.getByRole('button', { name: 'Collapse History (1)', exact: true })).toBeVisible()
   await expect(upload.getByText('Disk full', { exact: true })).toBeVisible()
   await expect(upload.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
 })
@@ -120,11 +120,9 @@ for (const kind of ['upload', 'copy', 'move', 'delete', 'extract', 'archive']) {
     await expect.poll(() => reads).toBeGreaterThanOrEqual(2)
     failed = true
     await expect(page.getByText(/^(Upload|Copy|Move|Delete|Extract|Archive) failed$/, { exact: true })).toBeVisible({ timeout: 10000 })
-    await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-    const operation = page.getByRole('complementary').getByRole('article').filter({ hasText: 'lost.txt' })
+    const operation = await selectTask(await openTaskHistory(page), 'lost.txt')
     await expect(operation.locator('[data-task-status]')).toHaveText('failed')
     await expect(operation.getByText('Filesystem write failed', { exact: true })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Collapse History (1)', exact: true })).toBeVisible()
     await expect(operation.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
   })
 }
@@ -183,7 +181,7 @@ test('large-folder deletion shows an indeterminate bar and removed count without
   realtime.send({ type: 'operation-updated', operation: { ...operation, state: 'completed', phase: 'completed', cancellable: false,
     message: 'Deleted 256 items', progress_done: 256, progress_total: 256, items_done: 256, items_total: 256,
     updated_at: '2000-01-01T00:00:04Z', finished_at: '2000-01-01T00:00:04Z' } })
-  await expect(page.getByRole('button', { name: 'Collapse History (1)', exact: true })).toBeVisible()
+  await expect(taskRow(await openTaskHistory(page), 'Delete large-folder')).toBeVisible()
   await expect(deletion.getByRole('progressbar')).toHaveCount(0)
 })
 
@@ -226,15 +224,17 @@ test('multi-item copy and move details list source paths in active tasks and his
   await page.goto('/#path=%2Fdocs')
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
   const panel = page.getByRole('complementary')
-  for (const name of ['Copy 2 items', 'Move 2 items']) {
-    const transfer = panel.getByRole('article').filter({ hasText: name })
+  async function checkDetails(transfer: Locator) {
     const details = transfer.locator('details')
     await expect(details).not.toHaveAttribute('open', '')
     await details.getByText('Details', { exact: true }).click()
     await expect(details.getByRole('listitem')).toHaveText(sources)
     await expect(details.getByText(destination, { exact: true })).toBeVisible()
   }
-  await expect(panel.getByText('Move completed', { exact: true })).toBeVisible()
+  await checkDetails(panel.getByRole('article').filter({ hasText: 'Copy 2 items' }))
+  const finishedMove = await selectTask(await openTaskHistory(page), 'Move 2 items')
+  await checkDetails(finishedMove)
+  await expect(finishedMove.getByText('Move completed', { exact: true })).toBeVisible()
 })
 
 test('transfer progress retains its main details without redundant file phase text', async ({ page }) => {
@@ -318,7 +318,10 @@ test('a proxy failure still fails newer realtime progress when history and repor
   })
   await page.goto('/#path=%2Fdocs')
   await page.locator('input[type=file]').setInputFiles({ name: 'newer-progress.txt', mimeType: 'text/plain', buffer: Buffer.from('data') })
-  const upload = page.getByRole('complementary').getByRole('article').filter({ hasText: 'newer-progress.txt' })
+  const panel = page.getByRole('complementary', { name: 'Tasks', exact: true })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByRole('article').filter({ hasText: 'newer-progress.txt' })).toHaveCount(0)
+  const upload = await selectTask(await openTaskHistory(page), 'newer-progress.txt')
   await expect(upload.locator('[data-task-status]')).toHaveText('failed')
 })
 
@@ -334,26 +337,27 @@ for (const action of ['clear', 'remove']) {
       if (index === 2) await held
       await route.fulfill({ json: { operations: snapshot } })
     })
-    await page.route('**/api/fs/operations/history', route => { removed = true; return route.fulfill({ json: { removed: 1 } }) })
+    await page.route('**/api/fs/operations/history?scope=file_tasks', route => { removed = true; return route.fulfill({ json: { removed: 1 } }) })
     await page.route('**/api/fs/operations/finished', route => { removed = true; return route.fulfill({ status: 204 }) })
     await page.goto('/#path=%2Fdocs')
     await expect.poll(() => reads).toBe(2)
-    await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-    const panel = page.getByRole('complementary')
-    await expect(panel.getByText('Upload finished.txt', { exact: true })).toBeVisible()
+    const history = await openTaskHistory(page)
+    await expect(taskRow(history, 'Upload finished.txt')).toBeVisible()
     if (action === 'clear') {
       await page.getByRole('button', { name: 'Clear task history', exact: true }).click()
       await page.getByRole('alertdialog', { name: 'Clear task history' }).getByRole('button', { name: 'Clear history', exact: true }).click()
     } else {
-      await page.getByRole('button', { name: 'Remove Upload finished.txt from history', exact: true }).click()
+      const selected = await selectTask(history, 'Upload finished.txt')
+      await selected.getByRole('button', { name: 'Remove Upload finished.txt from history', exact: true }).click()
       await page.getByRole('alertdialog', { name: 'Remove task from history' }).getByRole('button', { name: 'Remove', exact: true }).click()
     }
-    await expect(panel.getByText('Upload finished.txt', { exact: true })).toHaveCount(0)
+    await expect(taskRow(history, 'Upload finished.txt')).toHaveCount(0)
     realtime.send({ type: 'operation-updated', operation: task('active', 'running', 2) })
+    const panel = page.getByRole('complementary')
     await expect(panel.getByText('Upload active.txt', { exact: true })).toBeVisible()
     release()
     await page.waitForLoadState('networkidle')
-    await expect(panel.getByText('Upload finished.txt', { exact: true })).toHaveCount(0)
+    await expect(taskRow(history, 'Upload finished.txt')).toHaveCount(0)
     await expect(panel.getByText('Upload active.txt', { exact: true })).toBeVisible()
   })
 }
@@ -362,9 +366,9 @@ test('reused upload IDs show each new run and reject stale updates from earlier 
   const realtime = await taskFolder(page)
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [task('repeat', 'completed')] } }))
   await page.goto('/#path=%2Fdocs')
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const history = await openTaskHistory(page)
   const panel = page.getByRole('complementary')
-  await expect(panel.getByText('Upload repeat.txt', { exact: true })).toBeVisible()
+  await expect(taskRow(history, 'Upload repeat.txt')).toBeVisible()
   for (const update of [2, 4]) {
     realtime.send({ type: 'operation-updated', operation: task('repeat', 'running', update) })
     await expect(page.getByRole('button', { name: 'Collapse Active (1)', exact: true })).toBeVisible()
@@ -373,7 +377,7 @@ test('reused upload IDs show each new run and reject stale updates from earlier 
     await expect(panel.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
     realtime.send({ type: 'operation-updated', operation: task('repeat', 'completed', update + 1) })
     await expect(panel.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Collapse History (1)', exact: true })).toBeVisible()
+    await expect(taskRow(history, 'Upload repeat.txt')).toBeVisible()
     await expect(page.getByText('Upload complete', { exact: true })).toBeVisible()
     await expect(page.getByText('Upload complete', { exact: true })).toHaveCount(0)
   }
@@ -383,9 +387,9 @@ test('completed copy tasks still ignore newer active messages', async ({ page })
   const realtime = await taskFolder(page)
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [{ ...task('copy', 'completed'), kind: 'copy' }] } }))
   await page.goto('/#path=%2Fdocs')
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  await expect(page.getByRole('complementary').getByText('Copy copy.txt', { exact: true })).toBeVisible()
+  const history = await openTaskHistory(page)
+  await expect(taskRow(history, 'Copy copy.txt')).toBeVisible()
   realtime.send({ type: 'operation-updated', operation: { ...task('copy', 'running', 2), kind: 'copy' } })
-  await expect(page.getByRole('button', { name: 'Collapse History (1)', exact: true })).toBeVisible()
+  await expect(taskRow(history, 'Copy copy.txt')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Collapse Active (1)', exact: true })).toHaveCount(0)
 })

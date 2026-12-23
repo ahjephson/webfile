@@ -38,6 +38,10 @@ const (
 	ArchiveUnsupportedSource Message = "The selection contains a symbolic link or special file. Archive creation supports regular files and folders."
 	ArchiveSourceChanged     Message = "A source file changed during compression. Review it and try again."
 	ArchiveToolUnavailable   Message = "7-Zip is unavailable. Ask your administrator to check the archive tool configuration."
+	ThumbnailToolUnavailable Message = "A video thumbnail tool (FFmpeg or ffprobe) is unavailable. Ask your administrator to check the installation."
+	ThumbnailProbe           Message = "Could not read the video duration. The file may be damaged or unsupported."
+	ThumbnailGenerate        Message = "FFmpeg could not generate a thumbnail from this video."
+	ThumbnailPublish         Message = "Could not save the generated thumbnail to the cache."
 )
 
 type diagnostic struct {
@@ -92,7 +96,8 @@ func Stored(text string) string {
 	case "", Unknown, NotFound, Permission, Exists, NoSpace, Quota, ReadOnly,
 		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete,
 		Recovery, Cleanup, Unavailable, UndoChanged, UploadPrefixMismatch, EditorExchangeUnavailable, ArchiveWithinSource, ArchiveDuplicateNames,
-		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable:
+		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable,
+		ThumbnailToolUnavailable, ThumbnailProbe, ThumbnailGenerate, ThumbnailPublish:
 		return text
 	default:
 		return string(Unknown)

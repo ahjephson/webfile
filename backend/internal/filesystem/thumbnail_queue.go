@@ -28,6 +28,7 @@ type VideoThumbnailJob struct {
 	State         string     `json:"state"`
 	QueuePosition int        `json:"queue_position,omitempty"`
 	Error         string     `json:"error,omitempty"`
+	FailurePhase  string     `json:"failure_phase,omitempty"`
 	Cancellable   bool       `json:"cancellable"`
 	StartedAt     *time.Time `json:"started_at,omitempty"`
 	UpdatedAt     time.Time  `json:"updated_at"`
@@ -71,6 +72,24 @@ type videoThumbnailQueue struct {
 	retryBackoff  time.Duration
 	completedLife time.Duration
 	settleDelay   time.Duration
+	recordFailure func(VideoThumbnailJob)
+}
+
+func (s *Service) SetVideoThumbnailFailureRecorder(record func(VideoThumbnailJob)) {
+	s.videoQueue.mu.Lock()
+	defer s.videoQueue.mu.Unlock()
+	s.videoQueue.recordFailure = record
+}
+
+func (s *Service) DismissVideoThumbnailFailure(id string, updatedAt time.Time) {
+	q := s.videoQueue
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	job := q.ids[id]
+	if job != nil && job.view.State == "failed" && !job.view.UpdatedAt.After(updatedAt) {
+		delete(q.jobs, job.logicalKey)
+		delete(q.ids, id)
+	}
 }
 
 func newVideoThumbnailQueue(service *Service, options ThumbnailOptions) *videoThumbnailQueue {
@@ -309,17 +328,24 @@ func (q *videoThumbnailQueue) settle(job *videoThumbnailJob) {
 func (q *videoThumbnailQueue) discardSettling(job *videoThumbnailJob, err error) {
 	slog.Error("thumbnail preparation failed", "id", job.view.ID, "err", err)
 	q.mu.Lock()
-	if q.jobs[job.logicalKey] == job {
-		now := time.Now().UTC()
-		job.view.State, job.view.Error, job.view.Cancellable = "failed", clienterror.Text(err), false
-		job.view.UpdatedAt, job.view.FinishedAt = now, &now
-		job.cancel, job.ctx = nil, nil
-		delete(q.jobs, job.logicalKey)
-		delete(q.ids, job.view.ID)
-		q.clearBackgroundLocked(job)
-		close(job.done)
+	if q.jobs[job.logicalKey] != job {
+		q.mu.Unlock()
+		return
 	}
+	now := time.Now().UTC()
+	job.view.State, job.view.Error, job.view.Cancellable, job.view.FailurePhase = "failed", clienterror.Text(err), false, "settling"
+	job.view.UpdatedAt, job.view.FinishedAt = now, &now
+	job.cancel, job.ctx = nil, nil
+	delete(q.jobs, job.logicalKey)
+	delete(q.ids, job.view.ID)
+	q.clearBackgroundLocked(job)
+	close(job.done)
+	failure, record := q.snapshotLocked(job), q.recordFailure
+	q.publishLocked(failure)
 	q.mu.Unlock()
+	if record != nil {
+		record(failure)
+	}
 }
 
 func videoThumbnailLogicalKey(source thumbnailSource) string {
@@ -407,7 +433,6 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 		}
 	}
 	if err == nil {
-		q.setState(job, "generating", "")
 		var data []byte
 		q.mu.Lock()
 		timeout := q.timeout
@@ -415,6 +440,7 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 		q.mu.Unlock()
 		generator := q.service.videoThumbnails
 		generator.threads = q.service.ThumbnailSettings().VideoFFmpegThreads
+		generator.onProbed = func() { q.setState(job, "generating", "") }
 		if background {
 			generator.lowPriority = true
 			generator.threads = 1
@@ -441,18 +467,26 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 		if err == nil {
 			q.setState(job, "publishing", "")
 			_, err = q.service.storeThumbnail(ctx, source, data)
+			if err != nil && clienterror.Text(err) == string(clienterror.Unknown) {
+				err = clienterror.New(err.Error(), clienterror.ThumbnailPublish)
+			}
 		}
 		if err == nil && q.sourceChanged(job, expected) {
 			q.resettle(job, expected, thumbnailSource{})
 			return
 		}
 	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		state := "failed"
 		if errors.Is(err, context.Canceled) {
 			state = "cancelled"
 		}
-		slog.Error("thumbnail task failed", "id", job.view.ID, "err", err)
+		if state == "failed" {
+			slog.Error("thumbnail job failed", "id", job.view.ID, "err", err)
+		}
 		q.finish(job, state, clienterror.Text(err), expected.key)
 		return
 	}
@@ -523,6 +557,9 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 		return
 	}
 	now := time.Now().UTC()
+	if state == "failed" {
+		job.view.FailurePhase = job.view.State
+	}
 	job.view.State, job.view.Error, job.view.UpdatedAt, job.view.FinishedAt, job.view.Cancellable = state, detail, now, &now, false
 	job.cancel = nil
 	q.clearBackgroundLocked(job)
@@ -531,12 +568,16 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 		delete(q.ids, job.view.ID)
 	}
 	close(job.done)
-	q.publishLocked(q.snapshotLocked(job))
+	view, record := q.snapshotLocked(job), q.recordFailure
+	q.publishLocked(view)
 	if state == "failed" {
 		q.trimFailuresLocked()
 	}
 	q.mu.Unlock()
 	q.signal()
+	if state == "failed" && record != nil {
+		record(view)
+	}
 	if state == "ready" || state == "cancelled" {
 		time.AfterFunc(q.completedLife, func() { q.remove(job, now) })
 	}

@@ -10,6 +10,7 @@ import type {
   Preferences,
   UploadSession,
   VideoThumbnailJob,
+  ThumbnailFailure,
   SearchRequest,
   SearchUpdate,
   ConflictDecision,
@@ -534,7 +535,7 @@ export const api = {
   },
 
   clearOperationHistory() {
-    return request<{ removed: number }>('/api/fs/operations/history', {
+    return request<{ removed: number }>('/api/fs/operations/history?scope=file_tasks', {
       method: 'DELETE',
     })
   },
@@ -607,6 +608,15 @@ export const api = {
   async thumbnailJobs(): Promise<{ jobs: VideoThumbnailJob[] }> {
     const response = await request<{ jobs?: VideoThumbnailJob[] | null }>('/api/fs/thumbnails/jobs')
     return { jobs: arrayOrEmpty(response.jobs) }
+  },
+
+  thumbnailFailures(signal: AbortSignal) {
+    return request<{ failures: ThumbnailFailure[] }>('/api/fs/thumbnails/failures', { signal })
+  },
+
+  dismissThumbnailFailure(failure: ThumbnailFailure, signal: AbortSignal) {
+    const search = new URLSearchParams({ updated_at: failure.updated_at })
+    return request<void>(`/api/fs/thumbnails/failures/${encodeURIComponent(failure.id)}?${search}`, { method: 'DELETE', signal })
   },
 
   cancelThumbnailJob(id: string) {

@@ -6,6 +6,7 @@ import FileExplorer from '@/components/FileExplorer.vue'
 import { api, type HealthStatus } from '@/api/client'
 import { createExplorerWorkspace, explorerWorkspaceKey, type PaneId } from '@/composables/useExplorerWorkspace'
 import { provideFileOperations } from '@/composables/useFileOperations'
+import { isActiveThumbnailJob, isBackgroundOperation } from '@/utils/workItems'
 
 const props = defineProps<{
   username: string
@@ -21,7 +22,9 @@ const aboutVisible = ref(false)
 const build = ref<HealthStatus | null>(null)
 const buildRequest = new AbortController()
 provide(explorerWorkspaceKey, workspace)
-provideFileOperations()
+const { activeOperations } = provideFileOperations()
+const jobCount = computed(() => activeOperations.value.filter(isBackgroundOperation).length +
+  workspace.thumbnailJobs.value.filter(isActiveThumbnailJob).length)
 const layoutKey = `webfile-workspace:${props.username}`
 const rightMounted = ref(false)
 const ratio = ref(50)
@@ -37,7 +40,17 @@ onMounted(() => {
 })
 onBeforeUnmount(() => narrowViewport.removeEventListener('change', updateOrientation))
 onBeforeUnmount(() => buildRequest.abort())
-watch(() => props.sessionExpired, expired => { if (expired) aboutVisible.value = false })
+watch(() => props.sessionExpired, expired => {
+  if (!expired) return
+  aboutVisible.value = false
+  workspace.tasksVisible.value = false
+})
+
+function openJobs(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  workspace.tasksRequestedTab.value = 'jobs'
+  workspace.tasksVisible.value = true
+}
 try {
   const saved = JSON.parse(sessionStorage.getItem(layoutKey) ?? 'null')
   if (saved) {
@@ -116,7 +129,14 @@ onBeforeUnmount(() => { workspace.drag.value = null })
     </div>
     <footer aria-label="Application information" class="flex shrink-0 items-center justify-between gap-2 border-t border-zinc-800 bg-zinc-900 px-3">
       <span class="truncate text-xs text-zinc-400">{{ build ? `WebFile ${build.version}` : 'WebFile' }}</span>
-      <Button label="About" icon="pi pi-id-card" size="small" severity="secondary" text aria-haspopup="dialog" @click="aboutVisible = true" />
+      <div class="flex shrink-0 items-center gap-1">
+        <Button size="small" severity="secondary" text aria-haspopup="dialog" :aria-label="`Jobs (${jobCount} active or queued)`" @click="openJobs">
+          <i class="pi pi-cog" aria-hidden="true" />
+          <span>Jobs</span>
+          <span class="webfile-status-neutral rounded-full px-1.5 text-xs tabular-nums" data-job-count>{{ jobCount }}</span>
+        </Button>
+        <Button label="About" icon="pi pi-id-card" size="small" severity="secondary" text aria-haspopup="dialog" @click="aboutVisible = true" />
+      </div>
     </footer>
     <AboutDialog v-model:visible="aboutVisible" :build="build" :elevated="elevated" />
   </section>

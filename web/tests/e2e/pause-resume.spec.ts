@@ -1,3 +1,4 @@
+import { openJobs, openTaskHistory, selectTask, taskRow } from './task-views'
 import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
@@ -33,8 +34,8 @@ const testUploadRecovery = (discard: boolean) => test(discard ? 'discarding a mi
   expect(await fixture.exists(`${fixture.path}/${file.name}`)).toBe(false)
 
   if (discard) {
-    await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-    const failed = page.getByRole('complementary').getByRole('article').filter({ hasText: `Upload ${file.name}` })
+    const history = await openTaskHistory(page)
+    const failed = await selectTask(history, `Upload ${file.name}`)
     await failed.getByRole('button', { name: 'Discard partial upload', exact: true }).click()
     const confirmation = page.getByRole('alertdialog', { name: 'Discard partial upload' })
     await confirmation.getByRole('button', { name: 'Discard partial upload', exact: true }).click()
@@ -91,7 +92,7 @@ test('queued task actions stay in More actions while another task runs', async (
   await expect(task.getByRole('button', { name: 'Pause Move report.txt', exact: true })).toBeVisible()
 })
 
-test('folder-size tasks can be cancelled but do not offer pause or hold', async ({ page }) => {
+test('folder-size jobs can start or be cancelled from the Jobs view', async ({ page }) => {
   const task = {
     kind: 'calculate_size', cancellable: true, paused: false, progress_done: 0, progress_total: 0,
     bytes_done: 0, bytes_total: 0, items_done: 0, items_total: 0,
@@ -104,15 +105,17 @@ test('folder-size tasks can be cancelled but do not offer pause or hold', async 
   await page.goto('/')
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
   const drawer = page.getByRole('complementary')
-  const running = drawer.getByRole('article').filter({ hasText: 'Calculate size scanning' })
+  await expect(drawer.getByRole('article')).toHaveCount(0)
+  await drawer.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Jobs (2 active or queued)' })).toBeVisible()
+  const jobs = await openJobs(page)
+  const running = await selectTask(jobs, 'Calculate size scanning')
   await expect(running.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
   await expect(running.getByRole('button', { name: /^Pause/ })).toHaveCount(0)
-  const queued = drawer.getByRole('article').filter({ hasText: 'Calculate size waiting' })
+  const queued = await selectTask(jobs, 'Calculate size waiting')
   await expect(queued.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
-  await queued.getByRole('button', { name: 'More actions for Calculate size waiting', exact: true }).click()
-  const menu = page.getByRole('menu', { name: 'More task actions' })
-  await expect(menu.getByRole('menuitem', { name: 'Start now', exact: true })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: 'Hold', exact: true })).toHaveCount(0)
+  await expect(queued.getByRole('button', { name: 'Start now', exact: true })).toBeVisible()
+  await expect(queued.getByRole('button', { name: 'Hold', exact: true })).toHaveCount(0)
 })
 
 test('queued holds and running pauses persist after reload', async ({ page }) => {
@@ -154,8 +157,7 @@ test('queued holds and running pauses persist after reload', async ({ page }) =>
     await expect(card).toHaveAttribute('data-task-state', queued ? 'held' : 'paused')
     await expect(card.getByText(queued ? 'held' : 'paused', { exact: true }).first()).toBeVisible()
   }
-  await expect(drawer.locator('[data-thumbnail-job]')).toHaveCount(1)
-  await expect(drawer.locator('[data-thumbnail-job]').getByRole('button', { name: /Hold|Pause|Resume/i })).toHaveCount(0)
+  await expect(drawer.getByText('movie.mp4')).toHaveCount(0)
   await page.reload()
   await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
   for (const { kind, state } of tasks) {
@@ -204,11 +206,13 @@ for (const cancel of [false, true]) {
     if (cancel) {
       await task.getByRole('button', { name: 'Cancel', exact: true }).click()
       await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel task', exact: true }).click()
-      await expect(task.locator('[data-task-status]')).toHaveText('cancelled')
+      const history = await openTaskHistory(page)
+      await expect(taskRow(history, 'Upload paused.bin').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('cancelled')
       expect(await fixture.exists(`${fixture.path}/paused.bin`)).toBe(false)
     } else {
       await task.getByRole('button', { name: 'Resume Upload paused.bin', exact: true }).click()
-      await expect(task.locator('[data-task-status]')).toHaveText('completed', { timeout: 15000 })
+      const history = await openTaskHistory(page)
+      await expect(taskRow(history, 'Upload paused.bin').filter({ hasText: fixture.path }).locator('[data-task-status]')).toHaveText('completed', { timeout: 15000 })
       expect(lastChunkRequests).toBe(2)
       const listing = await (await page.request.get(`/api/fs/dir?path=${encodeURIComponent(fixture.path)}`)).json()
       expect(listing.entries.find((entry: { name: string }) => entry.name === 'paused.bin').size).toBe(9 * 1024 * 1024)

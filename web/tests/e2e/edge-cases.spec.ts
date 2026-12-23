@@ -1,3 +1,4 @@
+import { openTaskHistory } from './task-views'
 import { expect, test, type Page } from '@playwright/test'
 
 const modified = '2000-01-01T00:00:00Z'
@@ -244,14 +245,15 @@ test('task history limits retain every active task on load and realtime updates'
   await expect(tasks.getByRole('button', { name: 'Collapse Active (55)' })).toBeVisible()
   await connectionReady
   // Cancelled fixtures exercise terminal history without creating 60 success toasts.
-  for (let index = 0; index < 60; index++) {
+  for (let index = 0; index < 110; index++) {
     const operation = task(`history-${index}`, 'cancelled')
     history.unshift(operation)
     send({ type: 'operation-updated', operation })
   }
-  await expect(tasks.getByRole('button', { name: 'Collapse History (50)' })).toBeVisible()
   await expect(tasks.getByRole('button', { name: 'Collapse Active (55)' })).toBeVisible()
   await expect(tasks.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(55)
+  const historyDialog = await openTaskHistory(page)
+  await expect(historyDialog.getByRole('region', { name: 'Task history results' }).getByRole('button')).toHaveCount(100)
 })
 
 test('Save As into another folder survives reload and closes into that folder', async ({ page }) => {

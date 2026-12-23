@@ -737,7 +737,13 @@ func (s *Server) cleanOrphanArchives() error {
 
 func (s *Server) clearOperationHistory(w http.ResponseWriter, r *http.Request) {
 	completed := s.ops.List()
-	removed, err := s.ops.ClearHistory()
+	var removed int
+	var err error
+	if r.URL.Query().Get("scope") == "file_tasks" {
+		removed, err = s.ops.ClearFileTaskHistory()
+	} else {
+		removed, err = s.ops.ClearHistory()
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not clear task history"})
 		return

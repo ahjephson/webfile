@@ -1,8 +1,8 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
 import { api } from '@/api/client'
 import type { FileOperation, OperationOptions } from '@/types/files'
+import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
 
-const activeStates = ['queued', 'preparing', 'awaiting_input', 'running', 'cancelling', 'cleaning_up']
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
 
 export function canDiscardUpload(operation: FileOperation): boolean {
@@ -12,7 +12,7 @@ export function canDiscardUpload(operation: FileOperation): boolean {
 function retainOperations(operations: FileOperation[]): FileOperation[] {
   const undo = operations.find(operation => operation.undo_available)
   let history = 0
-  return operations.filter(operation => activeStates.includes(operation.state) || operation.id === undo?.id || history++ < (undo ? 49 : 50))
+  return operations.filter(operation => isActiveOperation(operation) || operation.id === undo?.id || history++ < (undo ? 99 : 100))
 }
 
 function updatedAfter(left: FileOperation, right: FileOperation): boolean {
@@ -30,6 +30,7 @@ export function provideFileOperations() {
   const listeners = new Set<TerminalHandler>()
   const store = createFileOperations((operation, previous) => listeners.forEach(listener => listener(operation, previous)))
   provide(operationsKey, { store, listeners })
+  return store
 }
 
 export function useFileOperations(onTerminal: TerminalHandler) {
@@ -42,7 +43,7 @@ export function useFileOperations(onTerminal: TerminalHandler) {
 
 function createFileOperations(onTerminal: TerminalHandler) {
   const operations = ref<FileOperation[]>([])
-  const activeOperations = computed(() => operations.value.filter(operation => activeStates.includes(operation.state)))
+  const activeOperations = computed(() => operations.value.filter(isActiveOperation))
   const announcedTerminalStates = new Set<string>()
   let historyRevision = 0
   let reconciliationTimer: ReturnType<typeof setInterval> | undefined
@@ -82,7 +83,7 @@ function createFileOperations(onTerminal: TerminalHandler) {
       ])
       for (const operation of operations.value) {
         const previous = current.get(operation.id)
-        if (previous && activeStates.includes(previous.state)) announceTerminal(operation, previous)
+        if (previous && isActiveOperation(previous)) announceTerminal(operation, previous)
       }
     } catch {
       // Operation history is supplementary; realtime updates can still populate it.
@@ -108,15 +109,15 @@ function createFileOperations(onTerminal: TerminalHandler) {
 
   function acceptUpdate(operation: FileOperation, previous: FileOperation) {
     if (updatedAfter(previous, operation)) return false
-    if (previous.client_failure && previous.attempt_id === operation.attempt_id && activeStates.includes(operation.state)) return false
+    if (previous.client_failure && previous.attempt_id === operation.attempt_id && isActiveOperation(operation)) return false
     if (terminalStates.includes(previous.state) && !terminalStates.includes(operation.state)) {
-      return previous.kind === 'upload' && operation.kind === 'upload' && activeStates.includes(operation.state) && updatedAfter(operation, previous)
+      return previous.kind === 'upload' && operation.kind === 'upload' && isActiveOperation(operation) && updatedAfter(operation, previous)
     }
     return true
   }
 
   function resetAnnouncements(operation: FileOperation, previous?: FileOperation) {
-    if (previous && terminalStates.includes(previous.state) && activeStates.includes(operation.state)) {
+    if (previous && terminalStates.includes(previous.state) && isActiveOperation(operation)) {
       for (const state of terminalStates) announcedTerminalStates.delete(`${operation.id}:${state}`)
     }
   }
@@ -156,7 +157,7 @@ function createFileOperations(onTerminal: TerminalHandler) {
   async function clearHistory() {
     const result = await api.clearOperationHistory()
     historyRevision++
-    operations.value = operations.value.filter(operation => activeStates.includes(operation.state))
+    operations.value = operations.value.filter(operation => isActiveOperation(operation) || isBackgroundOperation(operation))
     return result.removed
   }
 

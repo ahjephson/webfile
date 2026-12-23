@@ -236,8 +236,18 @@ export interface VideoThumbnailJob {
   state: VideoThumbnailState
   queue_position?: number
   error?: string
+  failure_phase?: string
   cancellable: boolean
   started_at?: string
   updated_at: string
   finished_at?: string
+}
+
+export interface ThumbnailFailure {
+  id: string
+  path: string
+  phase: string
+  error: string
+  updated_at: string
+  occurrences: number
 }

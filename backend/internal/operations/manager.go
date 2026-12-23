@@ -1053,16 +1053,27 @@ func (m *Manager) removeFromQueueLocked(id string) {
 }
 
 func (m *Manager) ClearHistory() (int, error) {
+	return m.clearHistory(false)
+}
+
+func (m *Manager) ClearFileTaskHistory() (int, error) {
+	return m.clearHistory(true)
+}
+
+func (m *Manager) clearHistory(fileTasksOnly bool) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if owner := m.records[m.undoOwner]; owner != nil && terminalState(owner.op.State) {
+	remove := func(rec *record) bool {
+		return terminalState(rec.op.State) && (!fileTasksOnly || rec.op.Kind != "calculate_size")
+	}
+	if owner := m.records[m.undoOwner]; owner != nil && remove(owner) {
 		if err := m.advanceUndoLocked(""); err != nil {
 			return 0, err
 		}
 	}
 	if m.historyCleanup != nil {
 		for _, rec := range m.records {
-			if terminalState(rec.op.State) {
+			if remove(rec) {
 				if err := m.historyCleanup(cloneOperation(rec.op)); err != nil {
 					return 0, err
 				}
@@ -1071,13 +1082,13 @@ func (m *Manager) ClearHistory() (int, error) {
 	}
 
 	if m.store != nil {
-		if _, err := m.store.ClearHistory(); err != nil {
+		if _, err := m.store.clearHistory(fileTasksOnly); err != nil {
 			return 0, err
 		}
 	}
 	removed := 0
 	for id, rec := range m.records {
-		if terminalState(rec.op.State) {
+		if remove(rec) {
 			delete(m.records, id)
 			removed++
 		}

@@ -1,3 +1,4 @@
+import { openJobs, openTaskHistory, selectTask, taskRow } from './task-views'
 import { expect, test, type Download, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
@@ -2024,7 +2025,7 @@ test('deferred folder sizes arrive after the directory is visible', async ({ pag
   await expect(entry.getByText('7 B', { exact: true })).toBeVisible()
 })
 
-test('Calculate size runs as a task and caches totals for child folders', async ({ page }) => {
+test('Calculate size runs as a job and caches totals for child folders', async ({ page }) => {
   const fixture = await featureFixture(page, 'calculate-size')
   const name = fixture.path.split('/').at(-1)!
   const folder = `${fixture.path}/${name}`
@@ -2059,8 +2060,7 @@ test('Calculate size runs as a task and caches totals for child folders', async 
   await expect(actionsMenu.locator('li:last-child')).toHaveText('Details')
   await actionsMenu.getByRole('menuitem', { name: 'Calculate size', exact: true }).click()
   await expect(total).toBeVisible()
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  const task = page.getByRole('article').filter({ hasText: `Calculate size ${name}` })
+  const task = await selectTask(await openJobs(page), `Calculate size ${name}`)
   await expect(task.locator('[data-task-status]')).toHaveText('completed')
   await task.getByText('Details', { exact: true }).click()
   await expect(task.getByText('1.5 KiB', { exact: true })).toBeVisible()
@@ -3060,7 +3060,7 @@ test('task drawer separates active work from persistent history', async ({ page 
     },
   ]
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
-  await page.route('**/api/fs/operations/history', route => {
+  await page.route('**/api/fs/operations/history?scope=file_tasks', route => {
     clearHistoryCalled = true
     return route.fulfill({ json: { removed: 1 } })
   })
@@ -3075,14 +3075,7 @@ test('task drawer separates active work from persistent history', async ({ page 
 
   const drawer = page.getByRole('complementary')
   await expect(drawer.getByText('Active', { exact: true })).toBeVisible()
-  await expect(drawer.getByText('History', { exact: true })).toBeVisible()
   await expect(drawer.getByRole('button', { name: 'Collapse Active (1)' })).toBeVisible()
-  const historyToggle = drawer.getByRole('button', { name: 'Collapse History (2)' })
-  await expect(historyToggle).toBeVisible()
-  await historyToggle.click()
-  await expect(drawer.getByText('Extract archive.zip')).toHaveCount(0)
-  await drawer.getByRole('button', { name: 'Expand History (2)' }).click()
-  await expect(drawer.getByText('Extract archive.zip')).toBeVisible()
   await expect(drawer.getByText('Copying photos')).toBeVisible()
   await expect(drawer.getByRole('progressbar', { name: 'Copy photos progress' })).toHaveAttribute('aria-valuenow', '25')
   await expect(drawer.getByText(/86\.3 MiB\/s/)).toBeVisible()
@@ -3094,13 +3087,11 @@ test('task drawer separates active work from persistent history', async ({ page 
   await cancelConfirmation.getByRole('button', { name: 'Continue running' }).click()
   await expect(cancelConfirmation).toHaveCount(0)
   await expect(activeTask).toBeVisible()
-  await expect(drawer.getByText('interrupted', { exact: true })).toBeVisible()
+  await expect(drawer.getByText('interrupted', { exact: true })).toHaveCount(0)
 
   await page.reload()
-  await page.getByRole('button', { name: 'Open tasks' }).click()
-  const reloadedDrawer = page.getByRole('complementary')
-  await expect(reloadedDrawer.getByText('interrupted', { exact: true })).toBeVisible()
-  const interruptedTask = reloadedDrawer.getByRole('article').filter({ hasText: 'Extract archive.zip' })
+  const history = await openTaskHistory(page)
+  const interruptedTask = await selectTask(history, 'Extract archive.zip')
   await interruptedTask.getByText('Details', { exact: true }).click()
   await expect(interruptedTask.getByText('Interrupted by restart')).toBeVisible()
   await expect(interruptedTask.getByText('Remove files created by this task')).toHaveCount(0)
@@ -3112,18 +3103,18 @@ test('task drawer separates active work from persistent history', async ({ page 
   await removeConfirmation.getByRole('button', { name: 'Remove', exact: true }).click()
 
   await expect.poll(() => removedHistoryID).toBe('extract-interrupted')
-  await expect(reloadedDrawer.getByText('Extract archive.zip')).toHaveCount(0)
-  await expect(reloadedDrawer.getByText('Move document.txt')).toBeVisible()
-  await expect(reloadedDrawer.getByText('Copying photos')).toBeVisible()
+  await expect(taskRow(history, 'Extract archive.zip')).toHaveCount(0)
+  await expect(taskRow(history, 'Move document.txt')).toBeVisible()
 
-  await reloadedDrawer.getByRole('button', { name: 'Clear task history' }).click()
+  await history.getByRole('button', { name: 'Clear task history', exact: true }).click()
   const confirmation = page.getByRole('alertdialog', { name: 'Clear task history' })
-  await expect(confirmation).toContainText('Active tasks will be kept')
+  await expect(confirmation).toContainText('Active tasks and job history will be kept')
   await confirmation.getByRole('button', { name: 'Clear history' }).click()
 
   await expect.poll(() => clearHistoryCalled).toBe(true)
-  await expect(reloadedDrawer.getByText('History', { exact: true })).toHaveCount(0)
-  await expect(reloadedDrawer.getByText('Copying photos')).toBeVisible()
+  await expect(history.getByText('No file task history yet.')).toBeVisible()
+  await history.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByRole('complementary').getByText('Copying photos')).toBeVisible()
 })
 
 for (const menu of ['Actions', 'context menu'] as const) {
@@ -3309,45 +3300,20 @@ test('downloaded folder archive history shows that its artifact is no longer ava
   }] } }))
 
   await page.goto('/')
-  await page.getByRole('button', { name: 'Open tasks' }).click()
-  const drawer = page.getByRole('complementary')
-  await expect.poll(async () => {
-    const box = await drawer.boundingBox()
-    const viewportWidth = await page.evaluate(() => window.innerWidth)
-    return box ? Math.abs(box.x + box.width - viewportWidth) : Number.MAX_SAFE_INTEGER
-  }).toBeLessThanOrEqual(1)
-  await expect(drawer.getByText('downloaded', { exact: true })).toBeVisible()
-  await expect(drawer.getByRole('button', { name: 'Download Archive photos' })).toHaveCount(0)
-  const downloadedCard = drawer.locator('article').filter({ hasText: 'Archive photos' })
-  const readyCard = drawer.locator('article').filter({ hasText: 'Archive videos' })
-  const downloadedStatus = await downloadedCard.locator('[data-task-status]').boundingBox()
-  const downloadedClose = await downloadedCard.getByRole('button', { name: 'Remove Archive photos from history' }).boundingBox()
-  const readyStatus = await readyCard.locator('[data-task-status]').boundingBox()
-  const readyDownload = await readyCard.getByRole('button', { name: 'Download Archive videos' }).boundingBox()
-  const readyClose = await readyCard.getByRole('button', { name: 'Remove Archive videos from history' }).boundingBox()
-  expect(downloadedStatus).not.toBeNull()
-  expect(downloadedClose).not.toBeNull()
-  expect(readyStatus).not.toBeNull()
-  expect(readyDownload).not.toBeNull()
-  expect(readyClose).not.toBeNull()
-  expect(Math.abs(downloadedStatus!.x + downloadedStatus!.width - downloadedClose!.x - downloadedClose!.width)).toBeLessThanOrEqual(1)
-  expect(downloadedStatus!.y).toBeGreaterThan(downloadedClose!.y + downloadedClose!.height)
-  expect(Math.abs(readyStatus!.x + readyStatus!.width - readyClose!.x - readyClose!.width)).toBeLessThanOrEqual(1)
-  expect(readyStatus!.y).toBeGreaterThan(readyClose!.y + readyClose!.height)
-  expect(Math.abs(readyDownload!.y - readyClose!.y)).toBeLessThanOrEqual(1)
-  await expect(downloadedCard.locator('[data-task-status]')).toHaveCSS('background-color', 'rgb(209, 250, 229)')
-  await expect(downloadedCard.locator('[data-task-status]')).toHaveCSS('color', 'rgb(6, 95, 70)')
-
-  await downloadedCard.locator('summary', { hasText: 'Details' }).click()
-  const expandedStatus = await downloadedCard.locator('[data-task-status]').boundingBox()
-  const expandedClose = await downloadedCard.getByRole('button', { name: 'Remove Archive photos from history' }).boundingBox()
-  expect(expandedStatus).not.toBeNull()
-  expect(expandedClose).not.toBeNull()
-  expect(Math.abs(expandedStatus!.y - downloadedStatus!.y)).toBeLessThanOrEqual(1)
-  expect(Math.abs(expandedClose!.y - downloadedClose!.y)).toBeLessThanOrEqual(1)
+  const history = await openTaskHistory(page)
+  const downloaded = await selectTask(history, 'Archive photos')
+  await expect(downloaded.locator('[data-task-status]')).toHaveText('downloaded')
+  await expect(downloaded.getByRole('button', { name: 'Download Archive photos' })).toHaveCount(0)
+  await expect(downloaded.locator('[data-task-status]')).toHaveCSS('background-color', 'rgb(209, 250, 229)')
+  await expect(downloaded.locator('[data-task-status]')).toHaveCSS('color', 'rgb(6, 95, 70)')
+  await downloaded.getByText('Details', { exact: true }).click()
+  await expect(downloaded.getByText('Downloaded · temporary archive removed')).toBeVisible()
+  const ready = await selectTask(history, 'Archive videos')
+  await expect(ready.getByRole('button', { name: 'Download Archive videos' })).toBeVisible()
 })
 
-test('task drawer surfaces the transient video thumbnail queue separately', async ({ page }) => {
+
+test('Jobs shows the thumbnail queue separately from active file tasks', async ({ page }) => {
   let cancelled = ''
   const queuedJobs = Array.from({ length: 11 }, (_, index) => ({
     id: `queued-${index + 1}`,
@@ -3377,69 +3343,62 @@ test('task drawer surfaces the transient video thumbnail queue separately', asyn
   })
 
   await page.goto('/')
-  await expect(page.getByRole('button', { name: 'Open tasks' })).toHaveText('13')
-  await page.getByRole('button', { name: 'Open tasks' }).click()
-
-  const drawer = page.getByRole('complementary')
-  await expect(drawer.getByText('Video thumbnails', { exact: true })).toBeVisible()
-  await expect(drawer.getByText('settling-hidden.mp4', { exact: true })).toHaveCount(0)
-  await expect(drawer.getByText('2 generating, 11 queued', { exact: true })).toBeVisible()
-  await expect(drawer.getByRole('button', { name: 'Collapse Video thumbnails (13)' })).toBeVisible()
-  const visibleJobIDs = await drawer.locator('[data-thumbnail-job]').evaluateAll(elements => elements.map(element => element.getAttribute('data-thumbnail-job')))
-  expect(visibleJobIDs).toEqual([
-    'processing-1', 'processing-2',
-    'queued-1', 'queued-2', 'queued-3', 'queued-4', 'queued-5', 'queued-6', 'queued-7', 'queued-8',
-  ])
-  await expect(drawer.getByText('and 3 more', { exact: true })).toBeVisible()
-  const processingThumbnail = drawer.locator('[data-thumbnail-job="processing-1"]')
-  const queuedThumbnail = drawer.locator('[data-thumbnail-job="queued-1"]')
-  await expect(processingThumbnail).toHaveAttribute('data-thumbnail-processing', 'true')
-  await expect(processingThumbnail).toHaveClass(/webfile-task-processing/)
-  await expect(queuedThumbnail).not.toHaveAttribute('data-thumbnail-processing', 'true')
-  await expect(queuedThumbnail).toHaveClass(/webfile-task-queued/)
-  const thumbnailSpinners = drawer.locator('[data-thumbnail-job] [data-task-spinner]')
-  await expect(thumbnailSpinners).toHaveCount(10)
-  await expect(drawer.getByRole('progressbar')).toHaveCount(0)
-  await expect(drawer.getByRole('status', { name: 'processing-1.mp4 thumbnail task probing' })).toBeVisible()
-
-  await drawer.getByRole('button', { name: 'Collapse Video thumbnails (13)' }).click()
-  await expect(drawer.locator('[data-thumbnail-job]')).toHaveCount(0)
-  await drawer.getByRole('button', { name: 'Expand Video thumbnails (13)' }).click()
-  await drawer.locator('[data-thumbnail-job="queued-1"]').getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByRole('button', { name: 'Open tasks' })).not.toContainText(/\d/)
+  await expect(page.getByRole('button', { name: 'Jobs (14 active or queued)', exact: true })).toBeVisible()
+  const modal = await openJobs(page)
+  await expect(modal.getByRole('region', { name: 'Job results' }).getByRole('button')).toHaveCount(14)
+  const processing = await selectTask(modal, 'Video thumbnail · processing-1.mp4')
+  await expect(processing.getByText('Checking source')).toBeVisible()
+  const queued = await selectTask(modal, 'Video thumbnail · queued-1.mp4')
+  await expect(queued.getByText('Queue position 1', { exact: true })).toBeVisible()
+  await queued.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect.poll(() => cancelled).toBe('queued-1')
 })
 
-test('failed video thumbnail tasks can be dismissed', async ({ page }) => {
-  const failedJob = {
-    id: 'failed-thumbnail',
-    path: '/media/copying.mp4',
-    name: 'copying.mp4',
-    state: 'failed',
-    error: 'video is incomplete',
-    cancellable: false,
-    updated_at: '2000-01-01T00:00:00Z',
-  }
+
+test('thumbnail failure history restores its tab, filter and selected result', async ({ page }) => {
   let dismissed = false
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
-  await page.route('**/api/fs/thumbnails/jobs**', route => {
-    if (route.request().method() === 'DELETE') {
-      dismissed = true
-      return route.fulfill({ json: { ok: true } })
-    }
-    return route.fulfill({ json: { jobs: dismissed ? [] : [failedJob] } })
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
+  await page.route('**/api/fs/thumbnails/failures', route => route.fulfill({ json: { failures: dismissed ? [] : [{
+    id: 'failed-thumbnail', path: '/media/copying.mp4', phase: 'generating', error: 'Could not read the video duration.',
+    updated_at: '2026-12-20T12:00:00Z', occurrences: 3,
+  }] } }))
+  await page.route('**/api/fs/thumbnails/failures/failed-thumbnail?**', route => {
+    expect(route.request().method()).toBe('DELETE')
+    expect(new URL(route.request().url()).searchParams.get('updated_at')).toBe('2026-12-20T12:00:00Z')
+    dismissed = true
+    return route.fulfill({ status: 204 })
   })
-
   await page.goto('/')
-  await page.getByRole('button', { name: 'Open tasks' }).click()
+  await expect(page).toHaveURL(/#path=%2F$/)
+  const originalURL = page.url()
+  let modal = await openJobs(page)
+  await modal.getByRole('searchbox', { name: 'Search tasks and jobs' }).fill('copying')
+  await modal.getByLabel('Filter by status').selectOption('attention')
+  await modal.getByLabel('Sort by date').selectOption({ label: 'Oldest first' })
+  const failure = await selectTask(modal, 'Video thumbnail · copying.mp4')
+  await expect(failure.getByText('/media/copying.mp4')).toBeVisible()
+  await expect(failure.getByText('Generating video thumbnail')).toBeVisible()
+  await expect(failure.getByText('Could not read the video duration.')).toBeVisible()
+  await expect(failure.getByText('Failures recorded for this file: 3')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Jobs (0 active or queued)' })).toBeFocused()
+  expect(page.url()).toBe(originalURL)
 
-  const drawer = page.getByRole('complementary')
-  const failedCard = drawer.locator('[data-thumbnail-job="failed-thumbnail"]')
-  await expect(failedCard).toContainText('video is incomplete')
-  await failedCard.getByRole('button', { name: 'Dismiss' }).click()
-  await expect.poll(() => dismissed).toBe(true)
-  await expect(failedCard).toHaveCount(0)
-  await expect(drawer.getByText('No tasks yet.')).toBeVisible()
+  await page.reload()
+  modal = await openTaskHistory(page)
+  await expect(modal.getByRole('button', { name: 'Jobs', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(modal.getByRole('searchbox', { name: 'Search tasks and jobs' })).toHaveValue('copying')
+  await expect(modal.getByLabel('Filter by status')).toHaveValue('attention')
+  await expect(modal.getByLabel('Sort by date').locator('option:checked')).toHaveText('Oldest first')
+  await expect(modal.getByRole('heading', { name: 'Video thumbnail · copying.mp4', exact: true })).toBeVisible()
+  await modal.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(taskRow(modal, 'Video thumbnail · copying.mp4')).toHaveCount(0)
+  await modal.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Task history and jobs' })).toBeFocused()
 })
 
 for (const archiveName of ['archive.zip', 'archive.7z.001', 'archive.7z.002', 'archive.zip.002']) {

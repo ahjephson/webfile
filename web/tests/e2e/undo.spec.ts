@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { openTaskHistory, selectTask, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
 for (const kind of ['copy', 'move'] as const) {
@@ -14,13 +15,13 @@ for (const kind of ['copy', 'move'] as const) {
     await expect.poll(async () => (await current())?.undo_available).toBe(true)
     await page.goto(`/#path=${encodeURIComponent(destination)}`)
     await page.reload()
-    await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-    const original = page.getByRole('complementary').getByRole('article').filter({ has: page.getByRole('button', { name: `Undo ${kind[0].toUpperCase()}${kind.slice(1)} ${name}`, exact: true }) })
+    const history = await openTaskHistory(page)
+    const original = await selectTask(history, `${kind[0].toUpperCase()}${kind.slice(1)} ${name}`)
     await original.getByRole('button', { name: /^Undo / }).click()
     const dialog = page.getByRole('alertdialog', { name: `Undo ${kind}?`, exact: true })
     await expect(dialog).toContainText('can only be attempted once')
     await dialog.getByRole('button', { name: 'Undo', exact: true }).click()
-    const undo = page.getByRole('complementary').getByRole('article').filter({ hasText: `Undo ${kind} ${name}` })
+    const undo = taskRow(history, `Undo ${kind} ${name}`)
     await expect(undo.locator('[data-task-status]')).toHaveText('completed')
     await expect.poll(() => fixture.exists(`${destination}/${name}`)).toBe(false)
     expect(await fixture.read(source)).toBe('keep this content')
@@ -40,10 +41,11 @@ test('saving a file clears the previous undo set across tabs', async ({ page }) 
   const started = await fixture.start('copy', [`${fixture.path}/${name}`], destination)
   await expect.poll(async () => (await (await page.request.get('/api/fs/operations')).json()).operations.find((op: { id: string }) => op.id === started.id)?.undo_available).toBe(true)
   await page.goto(`/#path=${encodeURIComponent(destination)}`)
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  await selectTask(await openTaskHistory(page), `Copy ${name}`)
+  await expect(page.getByRole('button', { name: `Undo Copy ${name}`, exact: true })).toBeVisible()
   const other = await page.context().newPage()
   await other.goto(`/#path=${encodeURIComponent(destination)}`)
-  await other.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  await selectTask(await openTaskHistory(other), `Copy ${name}`)
   await expect(other.getByRole('button', { name: `Undo Copy ${name}`, exact: true })).toBeVisible()
   await fixture.write(`${destination}/${name}`, 'edited after copy')
   await expect(page.getByRole('button', { name: `Undo Copy ${name}`, exact: true })).toHaveCount(0)
@@ -86,8 +88,8 @@ test('the undo button expires locally even if a history response is stale', asyn
     cancellable: false, progress_done: 1, progress_total: 1, bytes_done: 0, bytes_total: 0, items_done: 1, items_total: 1,
   }] } }))
   await page.goto('/')
-  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const selected = await selectTask(await openTaskHistory(page), 'Copy file.txt')
   await expect(page.getByRole('button', { name: 'Undo Copy file.txt', exact: true })).toBeVisible()
-  await expect(page.getByRole('complementary')).toContainText('Undo available until')
+  await expect(selected).toContainText('Undo available until')
   await expect(page.getByRole('button', { name: 'Undo Copy file.txt', exact: true })).toHaveCount(0, { timeout: 12000 })
 })
