@@ -243,6 +243,7 @@ const pendingVideoThumbnailPaths = ref<Set<string>>(new Set())
 const detailsVisible = ref(restoredExplorerState.detailsVisible)
 const detailsPath = ref(restoredStateMatchesPath ? restoredExplorerState.detailsPath : currentPath.value)
 const detailsChangedPath = ref('')
+const detailsSizeRevision = ref(0)
 const detailsSizeStaleReason = computed(() => detailsChangedPath.value === detailsPath.value ? 'changed' :
   viewEntries.value.find(entry => entry.path === detailsPath.value)?.size_stale_reason)
 watch(detailsPath, () => { detailsChangedPath.value = '' })
@@ -1093,6 +1094,9 @@ function onOperationTerminal(operation: FileOperation) {
     if (operation.state !== 'completed') return
     const source = operation.sources?.[0]
     if (!source) return
+    if (detailsVisible.value && (detailsPath.value === source || detailsPath.value.startsWith(`${source}/`))) {
+      detailsSizeRevision.value++
+    }
     if (viewingSearch.value) {
       if (searchResults.value.some(entry => entry.path === source)) void updateSearchFolderSize(source)
     } else if (source === currentPath.value || folder(source) === currentPath.value || currentPath.value.startsWith(`${source}/`)) {
@@ -2401,7 +2405,8 @@ function operationLabel(value: string) {
         </div>
       </div>
       <DetailsDialog :visible="detailsVisible && paneVisible && (!detailsOverlay || isActive)" :overlay="detailsOverlay"
-        :path="detailsPath" :size-stale-reason="detailsSizeStaleReason" @update:visible="detailsVisible = $event" @error="showError($event, 'Could not load details')" @size-ready="applyCachedFolderSize" />
+        :path="detailsPath" :size-revision="detailsSizeRevision" :size-stale-reason="detailsSizeStaleReason"
+        @update:visible="detailsVisible = $event" @error="showError($event, 'Could not load details')" @size-ready="applyCachedFolderSize" />
     </div>
 
     <ContextMenu ref="contextMenu" :model="contextItems" :base-z-index="1100" :pt="{ transition: { css: false } }" @hide="onContextMenuHide" />

@@ -43,6 +43,7 @@ type folderSizeState struct {
 	SizeCalculatedAt *time.Time `json:"size_calculated_at,omitempty"`
 	SizeStaleAt      *time.Time `json:"size_stale_at,omitempty"`
 	SizeExpiresAt    *time.Time `json:"size_expires_at,omitempty"`
+	SizeRetryAt      *time.Time `json:"size_retry_at,omitempty"`
 
 	SizeCacheLimitReached bool `json:"-"`
 }
@@ -51,10 +52,11 @@ const folderSizeLeaseTTL = 3 * time.Second
 const maxFolderSizeJobs = 32
 
 type folderSizeJob struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	leases map[string]folderSizeLease
-	timer  *time.Timer
+	ctx              context.Context
+	cancel           context.CancelFunc
+	leases           map[string]folderSizeLease
+	timer            *time.Timer
+	cacheDescendants bool
 }
 
 type folderSizeLease struct {
@@ -164,6 +166,10 @@ func (s *Service) withFolderSizeFailure(path string, entry foldersizecache.Entry
 }
 
 func (s *Service) folderSizeView(cached foldersizecache.Entry, found, refreshing bool, modified, now time.Time) (int64, folderSizeState) {
+	var retryAt *time.Time
+	if found && !cached.RetryAfter.IsZero() {
+		retryAt = &cached.RetryAfter
+	}
 	if found && cached.Successful {
 		staleAt := cached.CalculatedAt.Add(s.folderSizeCache.Policy.FreshFor)
 		expiresAt := cached.CalculatedAt.Add(s.folderSizeCache.Policy.RetainFor)
@@ -181,12 +187,12 @@ func (s *Service) folderSizeView(cached foldersizecache.Entry, found, refreshing
 		return cached.Size, folderSizeState{SizeStatus: "ready", SizeError: cached.Error, SizeRefreshing: refreshing,
 			SizeIncomplete: cached.Incomplete, SizeStaleReason: reason,
 			SizeCalculatedAt: &cached.CalculatedAt, SizeStaleAt: &staleAt, SizeExpiresAt: &expiresAt,
-			SizeCacheLimitReached: cached.CacheLimitReached}
+			SizeRetryAt: retryAt, SizeCacheLimitReached: cached.CacheLimitReached}
 	}
 	if refreshing {
 		return 0, folderSizeState{SizeStatus: "calculating", SizeRefreshing: true}
 	}
-	return 0, folderSizeState{SizeStatus: "error", SizeError: cached.Error}
+	return 0, folderSizeState{SizeStatus: "error", SizeError: cached.Error, SizeRetryAt: retryAt}
 }
 
 func (s *Service) Details(ctx context.Context, virtualPath string) (Details, error) {
@@ -300,11 +306,12 @@ func (s *Service) folderSize(ctx context.Context, abs string, modified time.Time
 	} else {
 		entry, cached = s.folderSizeCache.Get(abs, now)
 	}
-	stale := entry.Dirty || entry.Restored || now.Sub(entry.CalculatedAt) >= s.folderSizeCache.Policy.FreshFor ||
+	stale := !entry.Successful || entry.Dirty || entry.Restored || now.Sub(entry.CalculatedAt) >= s.folderSizeCache.Policy.FreshFor ||
 		(!entry.DirectoryModified.IsZero() && !entry.DirectoryModified.Equal(modified))
 	job := s.folderSizePending[abs]
-	if job == nil && (!cached || options.Refresh || stale && !now.Before(entry.RetryAfter)) {
-		if len(s.folderSizePending) >= maxFolderSizeJobs {
+	promote := job != nil && options.cacheDescendants && !job.cacheDescendants
+	if promote || job == nil && (!cached || options.Refresh || stale && !now.Before(entry.RetryAfter)) {
+		if !promote && len(s.folderSizePending) >= maxFolderSizeJobs {
 			s.folderSizeMu.Unlock()
 			if !cached || options.Refresh {
 				return 0, folderSizeState{SizeStatus: "error", SizeError: "folder-size queue is busy; try again"}
@@ -316,7 +323,13 @@ func (s *Service) folderSize(ctx context.Context, abs string, modified time.Time
 			parent = s.folderSizeContext
 		}
 		jobCtx, cancel := context.WithCancel(parent)
-		job = &folderSizeJob{ctx: jobCtx, cancel: cancel, leases: make(map[string]folderSizeLease)}
+		leases := make(map[string]folderSizeLease)
+		if promote {
+			// Restart from the beginning so the manual scan can collect every subtree.
+			job.cancel()
+			leases = job.leases
+		}
+		job = &folderSizeJob{ctx: jobCtx, cancel: cancel, leases: leases, cacheDescendants: options.cacheDescendants}
 		s.folderSizePending[abs] = job
 		s.folderSizeWait.Add(1)
 		go s.calculateAndCacheFolderSize(abs, job)
@@ -346,7 +359,7 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	select {
 	case s.folderSizeSlots <- struct{}{}:
 		started = time.Now()
-		sizes, err = s.scanFolderSizes(job.ctx, abs)
+		sizes, err = s.scanFolderSizes(job.ctx, abs, job.cacheDescendants)
 		<-s.folderSizeSlots
 	case <-job.ctx.Done():
 		err = job.ctx.Err()
@@ -356,9 +369,17 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	if job.timer != nil {
 		job.timer.Stop()
 	}
+	defer func() {
+		if s.folderSizePending[abs] == job {
+			delete(s.folderSizePending, abs)
+		}
+		s.folderSizeMu.Unlock()
+	}()
+	if s.folderSizePending[abs] != job {
+		return
+	}
 	if s.folderSizeCache.Direct() {
 		s.finishDirectFolderSize(abs, job, sizes, started, err)
-		s.folderSizeMu.Unlock()
 		return
 	}
 	if job.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
@@ -406,13 +427,10 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 		}
 		s.folderSizeMu.Lock()
 	}
-	delete(s.folderSizePending, abs)
-	s.folderSizeMu.Unlock()
 }
 
 // Called with folderSizeMu held. The job stays pending while SQLite publishes the results.
 func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes map[string]foldersizecache.Entry, started time.Time, scanErr error) {
-	defer delete(s.folderSizePending, abs)
 	if job.ctx.Err() != nil {
 		return
 	}
@@ -454,6 +472,9 @@ func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes m
 		}
 		err := s.folderSizeCache.Persist(job.ctx, updates)
 		s.folderSizeMu.Lock()
+		if s.folderSizePending[abs] != job {
+			return
+		}
 		if err == nil {
 			s.folderSizeFailures.Remove(abs)
 			return
@@ -470,14 +491,13 @@ func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes m
 	})
 }
 
-func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]foldersizecache.Entry, error) {
+func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool) (map[string]foldersizecache.Entry, error) {
 	type directory struct {
 		path      string
 		size      foldersizecache.Entry
 		cacheable bool
 	}
 	// Keep the cache candidates bounded while aggregating every file into its ancestors.
-	// Collect candidates even for Details because a manual request can join the scan.
 	sizes := make(map[string]foldersizecache.Entry)
 	limit := s.folderSizeCache.Policy.MaxEntries
 	limitReached := false
@@ -493,7 +513,11 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]f
 			parent.Size += finished.size.Size
 			parent.Incomplete = parent.Incomplete || finished.size.Incomplete
 		}
-		if !finished.cacheable {
+		if !finished.cacheable || !cacheDescendants && depth != 0 {
+			return
+		}
+		if !cacheDescendants {
+			sizes[finished.path] = finished.size
 			return
 		}
 		// Prefer the selected folder and its nearest descendants. A deep branch
@@ -539,9 +563,11 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string) (map[string]f
 		}
 		if entry.IsDir() {
 			opened := directory{path: path}
-			if info, err := entry.Info(); err == nil {
-				opened.size.DirectoryModified = info.ModTime()
-				opened.cacheable = true
+			if cacheDescendants || path == abs {
+				if info, err := entry.Info(); err == nil {
+					opened.size.DirectoryModified = info.ModTime()
+					opened.cacheable = true
+				}
 			}
 			stack = append(stack, opened)
 			return nil

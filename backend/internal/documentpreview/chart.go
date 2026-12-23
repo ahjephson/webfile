@@ -266,9 +266,8 @@ func (p *Preview) readChart(pkg officePackage, lookup *chartLookup, name string)
 			if len(legend) > 0 {
 				seriesName = p.clip(legend[0], 128)
 			}
-			categories, labelsPartial := lookup.strings(series.Categories)
-			values, valuesPartial := lookup.numbers(series.Values)
-			partial = partial || legendPartial || labelsPartial || valuesPartial
+			categories, values, dataPartial := lookup.seriesPoints(series.Categories, series.Values)
+			partial = partial || legendPartial || dataPartial
 			if len(values) == 0 {
 				partial = true
 				continue
@@ -440,10 +439,39 @@ func (l *chartLookup) strings(data chartData) ([]string, bool) {
 	return values, cachePartial || len(values) == 0 && partial
 }
 
-func (l *chartLookup) numbers(data chartData) ([]*float64, bool) {
-	values, partial := chartCache(data.Numbers.Numbers, data.NumLit)
+func (l *chartLookup) seriesPoints(categories, data chartData) ([]string, []*float64, bool) {
+	categoryFormula := firstNonBlank(categories.Strings.Formula, categories.Numbers.Formula)
+	cachedLabels, labelsPartial := chartCache(categories.Strings.Strings, categories.Numbers.Numbers, categories.StrLit, categories.NumLit)
+	if categories.Value != "" {
+		cachedLabels = []string{categories.Value}
+	}
+	cachedNumbers, numbersPartial := chartCache(data.Numbers.Numbers, data.NumLit)
+	cachedValues := parseChartNumbers(cachedNumbers)
+	if len(cachedValues) > 0 && (len(cachedLabels) > 0 || categoryFormula == "") {
+		return cachedLabels, cachedValues, labelsPartial || numbersPartial
+	}
+	// Chart literals are authoritative. Formula caches and worksheet cells can
+	// represent different snapshots, so keep their labels and values together.
+	labels, liveLabelsPartial := l.readRange(categoryFormula, false)
+	if categoryFormula == "" {
+		labels, liveLabelsPartial = cachedLabels, labelsPartial
+	}
+	values, liveNumbersPartial := cachedValues, numbersPartial
+	if data.Numbers.Formula != "" {
+		numbers, partial := l.readRange(data.Numbers.Formula, true)
+		values, liveNumbersPartial = parseChartNumbers(numbers), partial
+	}
+	if len(values) > 0 && (len(labels) > 0 || len(cachedValues) == 0) {
+		return labels, values, liveLabelsPartial || liveNumbersPartial || categoryFormula != "" && len(labels) == 0
+	}
+	// Keep saved values when their worksheet range is unavailable. Generic
+	// labels are safer than labeling older cached values with current cells.
+	return cachedLabels, cachedValues, true
+}
+
+func parseChartNumbers(values []string) []*float64 {
 	if len(values) == 0 {
-		values, partial = l.readRange(data.Numbers.Formula, true)
+		return nil
 	}
 	parsed := make([]*float64, len(values))
 	var hasNumbers bool
@@ -454,9 +482,9 @@ func (l *chartLookup) numbers(data chartData) ([]*float64, bool) {
 		}
 	}
 	if !hasNumbers {
-		return nil, true
+		return nil
 	}
-	return parsed, partial
+	return parsed
 }
 
 func chartCache(caches ...[]chartPoint) ([]string, bool) {

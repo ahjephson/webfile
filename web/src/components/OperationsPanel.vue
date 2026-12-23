@@ -43,6 +43,11 @@ const maxQueuePosition = computed(() => Math.max(0, ...activeTasks.value.map(ope
 const queueMenuId = useId()
 const queueMenu = ref<InstanceType<typeof Menu> | null>(null)
 const queueMenuOperationId = ref<string | null>(null)
+
+function supportsPause(operation: FileOperation) {
+  return operation.cancellable && ['copy', 'move', 'delete', 'extract', 'archive', 'compress', 'upload', 'undo_copy', 'undo_move'].includes(operation.kind)
+}
+
 const queueActions = computed<MenuItem[]>(() => {
   const operation = props.operations.find(item => item.id === queueMenuOperationId.value)
   if (operation?.state !== 'queued') return []
@@ -51,7 +56,7 @@ const queueActions = computed<MenuItem[]>(() => {
   if (operation.kind !== 'upload' && !operation.paused) {
     actions.push({ label: 'Start now', icon: 'pi pi-play', command: () => emit('start-task', operation) })
   }
-  if (operation.cancellable) {
+  if (supportsPause(operation)) {
     actions.push({
       label: operation.paused ? 'Release hold' : 'Hold',
       icon: operation.paused ? 'pi pi-lock-open' : 'pi pi-lock',
@@ -328,7 +333,7 @@ function formatDate(value?: string) {
                   <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move down'" icon="pi pi-arrow-down" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) >= maxQueuePosition" :aria-label="`Move ${label(operation)} down`" @click="emit('reorder', operation.id, 'down')" />
                   <Button label="Cancel" size="small" severity="secondary" text @click="emit('cancel', operation)" />
                   <Button
-                    v-if="operation.cancellable || (operation.kind !== 'upload' && !operation.paused)" v-tooltip.top="'More actions'"
+                    v-if="supportsPause(operation) || (operation.kind !== 'upload' && !operation.paused)" v-tooltip.top="'More actions'"
                     icon="pi pi-ellipsis-v" size="small" severity="secondary" text aria-haspopup="menu" :aria-controls="queueMenuId"
                     :aria-label="`More actions for ${label(operation)}`" :aria-expanded="queueMenuOperationId === operation.id"
                     @click="toggleQueueMenu($event, operation)"
@@ -349,7 +354,7 @@ function formatDate(value?: string) {
                 <Button v-if="operation.kind === 'extract' && operation.state === 'awaiting_input' && operation.phase === 'awaiting_password'" label="Enter password" icon="pi pi-key" size="small" severity="secondary" outlined @click="emit('password', operation)" />
                 <span v-else-if="operation.progress_total > 0 || (['delete', 'compress'].includes(operation.kind) && operation.progress_unit === 'items')">{{ formatProgress(operation) }}</span>
                 <span v-else />
-                <Button v-if="operation.cancellable && ['preparing', 'running', 'awaiting_input'].includes(operation.state)" :label="operation.paused ? 'Resume' : 'Pause'" :icon="operation.paused ? 'pi pi-play' : 'pi pi-pause'" :aria-label="`${operation.paused ? 'Resume' : 'Pause'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
+                <Button v-if="supportsPause(operation) && ['preparing', 'running', 'awaiting_input'].includes(operation.state)" :label="operation.paused ? 'Resume' : 'Pause'" :icon="operation.paused ? 'pi pi-play' : 'pi pi-pause'" :aria-label="`${operation.paused ? 'Resume' : 'Pause'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />
                 <Button v-if="operation.cancellable" label="Cancel" size="small" severity="secondary" text @click="emit('cancel', operation)" />
               </div>
               <p v-if="transferNotice(operation)" class="mt-1 text-xs text-zinc-400" role="status">{{ transferNotice(operation) }}</p>

@@ -8,6 +8,7 @@ interface FolderSizeState {
   size_calculated_at?: string
   size_stale_at?: string
   size_expires_at?: string
+  size_retry_at?: string
 }
 
 export interface FileEntry extends FolderSizeState {

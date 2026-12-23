@@ -144,6 +144,40 @@ func TestWorkbookChartReadsSheetReferences(t *testing.T) {
 	}
 }
 
+func TestWorkbookChartKeepsCategoriesAndValuesFromTheSameSnapshot(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	if err := book.SetSheetRow("Sheet1", "A1", &[]any{"Current category", 42}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, valueFormula, cachedLabel, wantLabel string
+		wantValue                                  float64
+		partial                                    bool
+	}{
+		{"complete chart cache", "Sheet1!B1", "Saved category", "Saved category", 7, false},
+		{"incomplete chart cache uses worksheet", "Sheet1!B1", "", "Current category", 42, false},
+		{"unavailable worksheet keeps unlabeled saved values", "Missing!B1", "", "", 7, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := chartLookup{ctx: t.Context(), book: book, rowsLeft: maxChartLookupRows}
+			categories := chartData{Strings: chartRef{Formula: "Sheet1!A1"}}
+			if tc.cachedLabel != "" {
+				categories.Strings.Strings = []chartPoint{{Value: tc.cachedLabel}}
+			}
+			values := chartData{Numbers: chartRef{Formula: tc.valueFormula, Numbers: []chartPoint{{Value: "7"}}}}
+			labels, points, partial := lookup.seriesPoints(categories, values)
+			var label string
+			if len(labels) > 0 {
+				label = labels[0]
+			}
+			if label != tc.wantLabel || len(points) != 1 || points[0] == nil || *points[0] != tc.wantValue || partial != tc.partial {
+				t.Fatalf("labels = %v, points = %v, partial = %v", labels, points, partial)
+			}
+		})
+	}
+}
+
 func TestChartValueFormatsPreserveCurrency(t *testing.T) {
 	for _, tc := range []struct {
 		format, kind, currency string

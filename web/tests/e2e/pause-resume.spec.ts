@@ -91,6 +91,30 @@ test('queued task actions stay in More actions while another task runs', async (
   await expect(task.getByRole('button', { name: 'Pause Move report.txt', exact: true })).toBeVisible()
 })
 
+test('folder-size tasks can be cancelled but do not offer pause or hold', async ({ page }) => {
+  const task = {
+    kind: 'calculate_size', cancellable: true, paused: false, progress_done: 0, progress_total: 0,
+    bytes_done: 0, bytes_total: 0, items_done: 0, items_total: 0,
+    started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+  }
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [
+    { ...task, id: 'running-size', sources: ['/scanning'], state: 'running', phase: 'scanning' },
+    { ...task, id: 'queued-size', sources: ['/waiting'], state: 'queued', phase: 'queued', queue_position: 1 },
+  ] } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const drawer = page.getByRole('complementary')
+  const running = drawer.getByRole('article').filter({ hasText: 'Calculate size scanning' })
+  await expect(running.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+  await expect(running.getByRole('button', { name: /^Pause/ })).toHaveCount(0)
+  const queued = drawer.getByRole('article').filter({ hasText: 'Calculate size waiting' })
+  await expect(queued.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+  await queued.getByRole('button', { name: 'More actions for Calculate size waiting', exact: true }).click()
+  const menu = page.getByRole('menu', { name: 'More task actions' })
+  await expect(menu.getByRole('menuitem', { name: 'Start now', exact: true })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Hold', exact: true })).toHaveCount(0)
+})
+
 test('queued holds and running pauses persist after reload', async ({ page }) => {
   let revision = 0
   const kinds = ['copy', 'move', 'delete', 'extract', 'archive', 'upload']

@@ -2070,6 +2070,26 @@ test('Calculate size runs as a task and caches totals for child folders', async 
   await expect(page.locator('[data-file-entry]').filter({ hasText: 'nested' }).getByText('1.00 KiB', { exact: true })).toBeVisible()
 })
 
+test('Calculate size updates a total in the open Details pane', async ({ page }) => {
+  const fixture = await featureFixture(page, 'recalculate-details')
+  const folder = `${fixture.path}/child`
+  await fixture.mkdir(folder)
+  await fixture.write(`${folder}/file.txt`, 'old')
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  const row = page.locator(`[data-drop-directory="${folder}"]`)
+  const menu = page.getByRole('menubar')
+  await row.click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: 'Details', exact: true }).click()
+  const details = page.getByRole('complementary', { name: 'Details' })
+  await expect(details.getByText('3 B', { exact: true })).toBeVisible()
+
+  await fixture.write(`${folder}/file.txt`, 'updated')
+  await row.click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: 'Calculate size', exact: true }).click()
+  await expect(details.getByText('7 B', { exact: true })).toBeVisible()
+  await expect(details.getByText('3 B', { exact: true })).toHaveCount(0)
+})
+
 test('details follows row focus and falls back to the current folder during navigation', async ({ page }) => {
   await page.route('**/api/fs/dir**', async route => {
     const path = new URL(route.request().url()).searchParams.get('path') ?? '/'

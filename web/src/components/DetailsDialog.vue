@@ -7,7 +7,7 @@ import { api } from '@/api/client'
 import type { FileDetails, FolderSizeStaleReason } from '@/types/files'
 import FolderSize from './FolderSize.vue'
 
-const props = defineProps<{ visible: boolean; path: string; overlay: boolean; sizeStaleReason?: FolderSizeStaleReason }>()
+const props = defineProps<{ visible: boolean; path: string; overlay: boolean; sizeRevision: number; sizeStaleReason?: FolderSizeStaleReason }>()
 const emit = defineEmits<{
   'update:visible': [value: boolean]
   error: [message: string]
@@ -44,6 +44,10 @@ watch([() => props.visible, () => props.path], ([visible], _previous, onCleanup)
   }
 }, { immediate: true })
 
+watch(() => props.sizeRevision, () => {
+  if (props.visible && props.path) void load(false)
+})
+
 onBeforeUnmount(() => { loadRequest++; stopSizePoll() })
 
 watch(() => props.overlay, async overlay => {
@@ -65,8 +69,8 @@ async function load(refresh: boolean) {
     if (result.is_dir && result.size_status === 'ready') emit('size-ready', result)
     if (result.is_dir && (result.size_status === 'calculating' || result.size_refreshing)) {
       sizePoll = window.setTimeout(() => void load(false), 500)
-    } else if (result.is_dir && result.size_status === 'ready') {
-      const deadline = Date.parse((result.size_stale_reason ? result.size_expires_at : result.size_stale_at) ?? '')
+    } else if (result.is_dir) {
+      const deadline = Date.parse((result.size_retry_at ?? (result.size_stale_reason ? result.size_expires_at : result.size_stale_at)) ?? '')
       if (Number.isFinite(deadline)) {
         sizePoll = window.setTimeout(() => void load(false), Math.min(2_147_483_647, Math.max(1000, deadline - Date.now())))
       }
