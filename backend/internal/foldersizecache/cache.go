@@ -95,12 +95,28 @@ func (c *Cache) Get(path string, now time.Time) (Entry, bool) {
 
 func (c *Cache) Set(path string, entry Entry) {
 	c.expire(entry.CalculatedAt)
-	if element := c.entries[path]; element != nil {
+	element := c.entries[path]
+	// Checkpoints use their scan's start time, so they can arrive after an
+	// unrelated scan with a newer total. Keep eviction and expiration ordered.
+	after := c.order.Back()
+	for after != nil && (after == element || after.Value.(*record).entry.CalculatedAt.After(entry.CalculatedAt)) {
+		after = after.Prev()
+	}
+	if element != nil {
 		element.Value.(*record).entry = entry
-		c.order.MoveToBack(element)
+		if after == nil {
+			c.order.MoveToFront(element)
+		} else {
+			c.order.MoveAfter(element, after)
+		}
 		return
 	}
-	c.entries[path] = c.order.PushBack(&record{path: path, entry: entry})
+	value := &record{path: path, entry: entry}
+	if after == nil {
+		c.entries[path] = c.order.PushFront(value)
+	} else {
+		c.entries[path] = c.order.InsertAfter(value, after)
+	}
 	if len(c.entries) > c.Policy.MaxEntries {
 		c.removeOldest()
 	}

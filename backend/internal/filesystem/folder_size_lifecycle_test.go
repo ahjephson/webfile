@@ -31,7 +31,7 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
-	sizes, err := s.scanFolderSizes(context.Background(), folder, true)
+	sizes, err := s.scanFolderSizes(context.Background(), folder, true, nil)
 	if size := sizes[folder]; err != nil || size.Size != 8 || !size.Incomplete {
 		t.Fatalf("size = %+v, error = %v; want 8 and incomplete", size, err)
 	}
@@ -46,12 +46,12 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 	if err != nil || len(entries) != 1 || !entries[0].SizeIncomplete || entries[0].Size != 8 || entries[0].SizeStatus != "ready" {
 		t.Fatalf("cached listing = %+v, error = %v", entries, err)
 	}
-	if _, err := s.scanFolderSizes(context.Background(), blocked, true); err == nil {
+	if _, err := s.scanFolderSizes(context.Background(), blocked, true, nil); err == nil {
 		t.Fatalf("unreadable scan root should fail: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.scanFolderSizes(ctx, folder, true); !errors.Is(err, context.Canceled) {
+	if _, err := s.scanFolderSizes(ctx, folder, true, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled scan should fail: %v", err)
 	}
 	if err := os.Chmod(blocked, 0700); err != nil {
@@ -82,7 +82,7 @@ func TestFolderSizeRejectsSubstitutedParentSymlink(t *testing.T) {
 	if err := os.Symlink(outside, parent); err != nil {
 		t.Fatal(err)
 	}
-	if sizes, err := s.scanFolderSizes(context.Background(), folder, true); len(sizes) != 0 || err == nil {
+	if sizes, err := s.scanFolderSizes(context.Background(), folder, true, nil); len(sizes) != 0 || err == nil {
 		t.Fatalf("substituted parent scan = %+v, %v; want unavailable without outside sizes", sizes, err)
 	}
 }
@@ -238,7 +238,7 @@ func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
 	}
 	ctx := context.Background()
 	parentPath := filepath.Join(root, "parent")
-	candidates, err := s.scanFolderSizes(ctx, parentPath, false)
+	candidates, err := s.scanFolderSizes(ctx, parentPath, false, nil)
 	if err != nil || len(candidates) != 1 || candidates[parentPath].Size != 10 {
 		t.Fatalf("automatic scan should collect only the complete root total: %+v, %v", candidates, err)
 	}
@@ -348,6 +348,112 @@ func TestManualFolderSizeScanPrefersImmediateChildrenWhenCacheIsFull(t *testing.
 	nested, err := s.List(ctx, "/Files/parent/a")
 	if err != nil || len(nested) != 1 || nested[0].Name != "nested" || nested[0].SizeStatus != "" {
 		t.Fatalf("expected the deeper folder to remain uncached: %+v, %v", nested, err)
+	}
+}
+
+func TestManualFolderSizeCheckpointsSurviveInterruption(t *testing.T) {
+	for _, backend := range []string{"memory", "preload", "direct"} {
+		t.Run(backend, func(t *testing.T) {
+			root := t.TempDir()
+			parent := filepath.Join(root, "parent")
+			first := filepath.Join(parent, "a-complete")
+			second := filepath.Join(parent, "b-complete")
+			remaining := filepath.Join(parent, "z-remaining")
+			for path, content := range map[string]string{first: "done", second: "also done", remaining: "not reached"} {
+				if err := os.MkdirAll(path, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(path, "file"), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, _ := foldersizecache.DefaultOptions().Policy()
+			policy.DirectSQLite = backend == "direct"
+			database := filepath.Join(t.TempDir(), "sizes.db")
+			cache := foldersizecache.New(policy)
+			if backend != "memory" {
+				cache, err = foldersizecache.OpenSQLite(t.Context(), database, policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
+			t.Cleanup(s.Close)
+			ctx, cancel := context.WithCancel(t.Context())
+			started := time.Now()
+			job := &folderSizeJob{ctx: ctx, cancel: cancel, cacheDescendants: true, leases: map[string]folderSizeLease{
+				"manual": {until: started.Add(time.Minute), cacheDescendants: true},
+			}}
+			s.folderSizePending[parent] = job
+			checkpoint, flush := s.folderSizeCheckpoints(parent, job, started)
+			scanDone := make(chan struct{})
+			scanErr := make(chan error, 1)
+			go func() {
+				defer close(scanDone)
+				_, err := s.scanFolderSizes(ctx, parent, true, func(path string, entry foldersizecache.Entry) {
+					checkpoint(path, entry)
+					if path == second {
+						<-ctx.Done()
+					}
+				})
+				flush()
+				scanErr <- err
+			}()
+			defer func() { cancel(); <-scanDone }()
+
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				listing, err := s.List(t.Context(), "/Files/parent")
+				if err != nil || len(listing) != 3 {
+					t.Fatalf("unexpected listing while scan is running: %+v, %v", listing, err)
+				}
+				if listing[2].SizeStatus == "ready" {
+					t.Fatal("published an unfinished folder")
+				}
+				if listing[0].SizeStatus == "ready" && listing[0].Size == 4 &&
+					listing[1].SizeStatus == "ready" && listing[1].Size == 9 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("completed subtree did not appear before the scan finished")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			if err := <-scanErr; !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected an interrupted scan, got %v", err)
+			}
+			if backend != "memory" {
+				restored, err := foldersizecache.OpenSQLite(t.Context(), database, policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer restored.Close()
+				now := time.Now()
+				paths := []string{first, second, remaining, parent}
+				entries := make(map[string]foldersizecache.Entry)
+				if restored.Direct() {
+					entries, err = restored.Lookup(t.Context(), paths, now)
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					for _, path := range paths {
+						if entry, ok := restored.Get(path, now); ok {
+							entries[path] = entry
+						}
+					}
+				}
+				if len(entries) != 2 || entries[first].Size != 4 || !entries[first].Restored ||
+					entries[second].Size != 9 || !entries[second].Restored {
+					t.Fatalf("expected only the completed subtrees after reopening SQLite: %+v", entries)
+				}
+			}
+		})
 	}
 }
 

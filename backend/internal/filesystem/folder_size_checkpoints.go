@@ -1,0 +1,129 @@
+package filesystem
+
+import (
+	"log/slog"
+	"time"
+
+	"webfile/internal/foldersizecache"
+)
+
+const folderSizeCheckpointBatch = 512
+const folderSizeCheckpointInterval = time.Second
+
+// folderSizeCheckpoints publishes completed subtrees only. The final scan still
+// writes the root and refreshes its nearest descendants in cache priority order.
+func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started time.Time) (func(string, foldersizecache.Entry), func()) {
+	updates := make(chan foldersizecache.Update, folderSizeCheckpointBatch)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		batch := make([]foldersizecache.Update, 0, folderSizeCheckpointBatch)
+		timer := time.NewTicker(folderSizeCheckpointInterval)
+		defer timer.Stop()
+		first := true
+		flush := func() {
+			if len(batch) == 0 {
+				return
+			}
+			s.publishFolderSizeCheckpoints(root, job, started, batch)
+			clear(batch)
+			batch = batch[:0]
+		}
+		for {
+			select {
+			case <-job.ctx.Done():
+				return
+			case update, ok := <-updates:
+				if !ok {
+					flush()
+					return
+				}
+				batch = append(batch, update)
+				if first || !s.folderSizeCache.Persistent() || len(batch) == cap(batch) {
+					first = false
+					flush()
+				}
+			case <-timer.C:
+				flush()
+			}
+		}
+	}()
+	checkpoint := func(path string, entry foldersizecache.Entry) {
+		// An invalidation or another scan after this scan began must win over
+		// its partial results, regardless of when a batch reaches SQLite.
+		entry.CalculatedAt, entry.Successful = started, true
+		select {
+		case updates <- foldersizecache.Update{Path: path, Entry: entry, NotAfter: started}:
+		case <-job.ctx.Done():
+		}
+	}
+	finish := func() {
+		close(updates)
+		<-done
+	}
+	return checkpoint, finish
+}
+
+func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, started time.Time, batch []foldersizecache.Update) {
+	now := time.Now()
+	s.folderSizeMu.Lock()
+	if s.folderSizePending[root] != job || job.ctx.Err() != nil {
+		s.folderSizeMu.Unlock()
+		return
+	}
+	manual := false
+	for _, lease := range job.leases {
+		if lease.cacheDescendants && now.Before(lease.until) {
+			manual = true
+			break
+		}
+	}
+	if !manual {
+		s.folderSizeMu.Unlock()
+		return
+	}
+	cache := s.folderSizeCache
+	persisted := batch[:0]
+	for _, update := range batch {
+		if s.folderSizePending[update.Path] != nil {
+			continue
+		}
+		if !cache.Direct() {
+			existing, _ := cache.Get(update.Path, now)
+			if existing.CalculatedAt.After(started) {
+				continue
+			}
+		}
+		if cache.Persistent() {
+			persisted = append(persisted, update)
+		} else {
+			cache.Set(update.Path, update.Entry)
+		}
+	}
+	s.folderSizeMu.Unlock()
+	if len(persisted) == 0 {
+		return
+	}
+	if err := cache.Persist(job.ctx, persisted); err != nil {
+		if job.ctx.Err() == nil {
+			slog.Warn("persist folder-size checkpoints", "err", err)
+		}
+		return
+	}
+	if cache.Direct() {
+		return
+	}
+	// Preload mode only advertises a checkpoint after the disk commit.
+	s.folderSizeMu.Lock()
+	defer s.folderSizeMu.Unlock()
+	if s.folderSizePending[root] != job || job.ctx.Err() != nil {
+		return
+	}
+	now = time.Now()
+	for _, update := range persisted {
+		existing, _ := cache.Get(update.Path, now)
+		if s.folderSizePending[update.Path] == nil && !existing.CalculatedAt.After(started) {
+			cache.Set(update.Path, update.Entry)
+		}
+	}
+}

@@ -359,7 +359,15 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	select {
 	case s.folderSizeSlots <- struct{}{}:
 		started = time.Now()
-		sizes, err = s.scanFolderSizes(job.ctx, abs, job.cacheDescendants)
+		var checkpoint func(string, foldersizecache.Entry)
+		var finishCheckpoints func()
+		if job.cacheDescendants {
+			checkpoint, finishCheckpoints = s.folderSizeCheckpoints(abs, job, started)
+		}
+		sizes, err = s.scanFolderSizes(job.ctx, abs, job.cacheDescendants, checkpoint)
+		if finishCheckpoints != nil {
+			finishCheckpoints()
+		}
 		<-s.folderSizeSlots
 	case <-job.ctx.Done():
 		err = job.ctx.Err()
@@ -491,7 +499,7 @@ func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes m
 	})
 }
 
-func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool) (map[string]foldersizecache.Entry, error) {
+func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool, checkpoint func(string, foldersizecache.Entry)) (map[string]foldersizecache.Entry, error) {
 	type directory struct {
 		path      string
 		size      foldersizecache.Entry
@@ -542,6 +550,9 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 		pathsByDepth[depth] = append(pathsByDepth[depth], finished.path)
 		deepest = max(deepest, depth)
 		sizes[finished.path] = finished.size
+		if depth > 0 && checkpoint != nil {
+			checkpoint(finished.path, finished.size)
+		}
 	}
 	err := s.resolver.disk.WalkDir(abs, func(path string, entry fs.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {

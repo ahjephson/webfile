@@ -5,6 +5,20 @@ import (
 	"time"
 )
 
+func TestOutOfOrderCheckpointDoesNotEvictNewerTotals(t *testing.T) {
+	now := time.Now()
+	cache := New(Policy{MaxEntries: 2, FreshFor: time.Hour, RetainFor: 2 * time.Hour})
+	cache.Set("newest", Entry{CalculatedAt: now})
+	cache.Set("checkpoint", Entry{CalculatedAt: now.Add(-time.Hour)})
+	cache.Set("recent", Entry{CalculatedAt: now.Add(-time.Minute)})
+	if _, ok := cache.Get("checkpoint", now); ok {
+		t.Fatal("the oldest checkpoint should have been evicted")
+	}
+	if _, ok := cache.Get("newest", now); !ok {
+		t.Fatal("a checkpoint evicted a newer total")
+	}
+}
+
 func TestCacheRetainsStaleTotalsAndEvictsOldest(t *testing.T) {
 	now := time.Now()
 	cache := New(Policy{MaxEntries: 2, FreshFor: time.Minute, RetainFor: time.Hour})

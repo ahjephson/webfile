@@ -42,6 +42,8 @@ Keep the broker unprivileged. Do not solve file-access errors by running it as r
 
 Each worker retains folder totals in memory. The **Calculate size** task caches totals for the selected directory and its descendants, within the configured capacity. Opening **Details** calculates a recursive total for the viewed folder. Browsing can show cached totals without starting a scan.
 
+During **Calculate size**, finished subfolder totals enter the cache while the rest of the scan continues. SQLite writes these totals in batches. If the scan stops, you can browse the totals already saved and calculate any remaining folders individually. The folder being scanned gets its new total only after the scan finishes.
+
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `folder_sizes.backend` | `memory` | Set to `sqlite` to retain recent totals across upgrades and restarts. |

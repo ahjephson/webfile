@@ -129,7 +129,7 @@ func (c *Cache) Close() error {
 	return c.sqlite.Close()
 }
 
-// Persist commits one completed scan at a time. It never touches the in-memory index.
+// Persist commits a batch of completed folder totals without changing the in-memory index.
 func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 	if c.sqlite == nil || len(updates) == 0 {
 		return nil
