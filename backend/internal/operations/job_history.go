@@ -2,6 +2,8 @@ package operations
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -15,6 +17,7 @@ type JobHistoryRef struct {
 	Kind      string    `json:"kind"`
 	ID        string    `json:"id"`
 	UpdatedAt time.Time `json:"updated_at"`
+	Path      string    `json:"path,omitempty"`
 }
 
 func (m *Manager) RemoveJobHistory(ctx context.Context, targets []JobHistoryRef) ([]JobHistoryRef, error) {
@@ -66,18 +69,25 @@ AND state IN ('completed', 'failed', 'cancelled', 'interrupted')`)
 	}
 	defer folderSizes.Close()
 	thumbnails, err := tx.PrepareContext(ctx, `
-DELETE FROM thumbnail_failures WHERE id = ? AND updated_at = ?`)
+DELETE FROM thumbnail_failures WHERE id = ? AND updated_at = ? RETURNING path`)
 	if err != nil {
 		return nil, err
 	}
 	defer thumbnails.Close()
 	removed := make([]JobHistoryRef, 0, len(targets))
 	for _, target := range targets {
-		statement, timestamp := thumbnails, any(target.UpdatedAt.UnixNano())
-		if target.Kind == FolderSizeJobKind {
-			statement, timestamp = folderSizes, formatTime(target.UpdatedAt)
+		if target.Kind == VideoThumbnailJobKind {
+			err := thumbnails.QueryRowContext(ctx, target.ID, target.UpdatedAt.UnixNano()).Scan(&target.Path)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			removed = append(removed, target)
+			continue
 		}
-		result, err := statement.ExecContext(ctx, target.ID, timestamp)
+		result, err := folderSizes.ExecContext(ctx, target.ID, formatTime(target.UpdatedAt))
 		if err != nil {
 			return nil, err
 		}

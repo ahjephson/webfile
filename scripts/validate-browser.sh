@@ -161,6 +161,7 @@ if [[ -z "$binary" ]]; then
 fi
 export WEBFILE_E2E_BASE_URL="http://127.0.0.1:$port"
 export WEBFILE_E2E_FIXTURE_PARENT=/Files
+export WEBFILE_DEV_WORKER_STATE_DIR="$runtime_dir/worker-state"
 unset WEBFILE_E2E_PREFIX
 wait_for_server() {
   local prefix="$1" log_file="$2"

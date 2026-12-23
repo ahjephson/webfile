@@ -43,6 +43,7 @@ type Manager struct {
 	executable     string
 	configPath     string
 	workerDir      string
+	localStateDir  string
 	launcherSocket string
 	cacheSocket    string
 	cacheAuth      *thumbnailcache.Authorizer
@@ -61,6 +62,11 @@ func NewManager(executable, configPath, workerDir, launcherSocket, cacheSocket s
 		cacheSocket:    cacheSocket,
 		cacheAuth:      cacheAuth,
 	}
+}
+
+// SetLocalStateDir configures an isolated development state directory before serving requests.
+func (m *Manager) SetLocalStateDir(path string) {
+	m.localStateDir = path
 }
 
 func (m *Manager) Ensure(ctx context.Context, id identity.Identity) (*Process, error) {
@@ -288,7 +294,7 @@ func (m *Manager) startLocal(ctx context.Context, id identity.Identity, cacheTok
 	socket := filepath.Join(userDir, "worker.sock")
 	_ = os.Remove(socket)
 
-	cmd := exec.Command(m.executable,
+	args := []string{
 		"worker",
 		"-config", m.configPath,
 		"-socket", socket,
@@ -296,7 +302,11 @@ func (m *Manager) startLocal(ctx context.Context, id identity.Identity, cacheTok
 		"-home", id.Home,
 		"-thumbnail-cache-socket", m.cacheSocket,
 		"-thumbnail-cache-token", cacheToken,
-	)
+	}
+	if m.localStateDir != "" {
+		args = append(args, "-state-dir", m.localStateDir)
+	}
+	cmd := exec.Command(m.executable, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Dir = id.Home

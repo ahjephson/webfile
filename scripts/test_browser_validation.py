@@ -48,7 +48,8 @@ output.chmod(0o755)
 project = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--project='))
 record = {'args': sys.argv[1:], 'report': os.environ['PLAYWRIGHT_JSON_OUTPUT_FILE'],
           'prefix': os.environ.get('WEBFILE_E2E_PREFIX', ''),
-          'url': os.environ['WEBFILE_E2E_BASE_URL'], 'project': project}
+          'url': os.environ['WEBFILE_E2E_BASE_URL'], 'project': project,
+          'worker_state': os.environ['WEBFILE_DEV_WORKER_STATE_DIR']}
 with open(os.environ['TEST_BROWSER_CALLS'], 'a') as log:
     log.write(json.dumps(record) + '\\n')
 output = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--output=')), 'test-results')
@@ -94,12 +95,15 @@ sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
         calls = self.calls()
         self.assertEqual(len(calls), 4)
         configs = []
+        states = []
         for project in ('chromium-touch', 'webkit-ipad'):
             main, prefix = [call for call in calls if call['project'] == project]
             self.assertFalse(any(a.startswith('--shard') for a in main['args'] + prefix['args']))
             self.assertEqual(main['prefix'], '')
             self.assertEqual(prefix['prefix'], '/tools/webfile')
             self.assertEqual(main['url'], prefix['url'])
+            self.assertEqual(main['worker_state'], prefix['worker_state'])
+            states.append(main['worker_state'])
             work = Path(main['report']).parent
             self.assertEqual(work.name, project)
             self.assertEqual(Path(prefix['report']).parent, work)
@@ -108,6 +112,7 @@ sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
             configs.append(json.loads((work / 'config.json').read_text()))
         for key in ('listen', 'roots', 'runtime', 'thumbnails'):
             self.assertNotEqual(configs[0][key], configs[1][key])
+        self.assertNotEqual(states[0], states[1])
 
     def test_local_propagates_a_browser_failure_and_waits_for_the_other_suite(self):
         result = self.run_local(TEST_BROWSER_FAIL='webkit-ipad:prefix')

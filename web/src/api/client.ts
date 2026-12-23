@@ -11,6 +11,7 @@ import type {
   UploadSession,
   VideoThumbnailJob,
   ThumbnailFailure,
+  ThumbnailFailureCursor,
   JobHistoryRef,
   SearchRequest,
   SearchUpdate,
@@ -620,8 +621,18 @@ export const api = {
     return { jobs: arrayOrEmpty(response.jobs) }
   },
 
-  thumbnailFailures(signal: AbortSignal) {
-    return request<{ failures: ThumbnailFailure[] }>('/api/fs/thumbnails/failures', { signal })
+  thumbnailFailures(options: { query: string; oldestFirst: boolean; cursor?: ThumbnailFailureCursor; asOf?: string }, signal: AbortSignal) {
+    const search = new URLSearchParams()
+    if (options.query) search.set('search', options.query)
+    if (options.oldestFirst) search.set('oldest_first', 'true')
+    if (options.cursor) {
+      search.set('cursor_at', options.cursor.updated_at)
+      search.set('cursor_path', options.cursor.path)
+    }
+    if (options.asOf) search.set('as_of', options.asOf)
+    return request<{ failures: ThumbnailFailure[]; next?: ThumbnailFailureCursor; as_of: string }>(
+      `/api/fs/thumbnails/failures${search.size ? `?${search}` : ''}`, { signal },
+    )
   },
 
   dismissThumbnailFailure(failure: ThumbnailFailure, signal: AbortSignal) {

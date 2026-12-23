@@ -384,8 +384,10 @@ func TestManualFolderSizeCheckpointsSurviveInterruption(t *testing.T) {
 			s := NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
 			t.Cleanup(s.Close)
 			ctx, cancel := context.WithCancel(t.Context())
+			checkpointCtx, stopCheckpoints := context.WithCancel(t.Context())
+			defer stopCheckpoints()
 			started := time.Now()
-			job := &folderSizeJob{ctx: ctx, cancel: cancel, cacheDescendants: true, leases: map[string]folderSizeLease{
+			job := &folderSizeJob{ctx: ctx, cancel: cancel, checkpointCtx: checkpointCtx, stopCheckpoints: stopCheckpoints, cacheDescendants: true, leases: map[string]folderSizeLease{
 				"manual": {until: started.Add(time.Minute), cacheDescendants: true},
 			}}
 			s.folderSizePending[parent] = job
@@ -452,6 +454,65 @@ func TestManualFolderSizeCheckpointsSurviveInterruption(t *testing.T) {
 					entries[second].Size != 9 || !entries[second].Restored {
 					t.Fatalf("expected only the completed subtrees after reopening SQLite: %+v", entries)
 				}
+			}
+		})
+	}
+}
+
+func TestBufferedFolderSizeCheckpointsDistinguishCancellationFromInvalidation(t *testing.T) {
+	for _, invalidate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalidate=%t", invalidate), func(t *testing.T) {
+			root := t.TempDir()
+			parent := filepath.Join(root, "parent")
+			first, buffered := filepath.Join(parent, "first"), filepath.Join(parent, "buffered")
+			for _, dir := range []string{first, buffered} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, _ := foldersizecache.DefaultOptions().Policy()
+			policy.DirectSQLite = true
+			cache, err := foldersizecache.OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "sizes.db"), policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
+			defer s.Close()
+			scanCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			checkpointCtx, stop := context.WithCancel(s.folderSizeContext)
+			defer stop()
+			now := time.Now()
+			job := &folderSizeJob{ctx: scanCtx, cancel: cancel, cacheDescendants: true, checkpointCtx: checkpointCtx, stopCheckpoints: stop,
+				leases: map[string]folderSizeLease{"manual": {until: now.Add(time.Minute), cacheDescendants: true}}}
+			s.folderSizeMu.Lock()
+			s.folderSizePending[parent] = job
+			s.folderSizeMu.Unlock()
+			checkpoint, finish := s.folderSizeCheckpoints(parent, job, now)
+			checkpoint(first, foldersizecache.Entry{Size: 4})
+			checkpoint(buffered, foldersizecache.Entry{Size: 8})
+			if invalidate {
+				s.InvalidateFolderSizes("/Files/parent/buffered")
+			} else {
+				s.CancelFolderSizeLease("manual")
+			}
+			finish()
+			totals, err := cache.Lookup(t.Context(), []string{parent, buffered}, time.Now())
+			_, rootSaved := totals[parent]
+			partial, saved := totals[buffered]
+			if err != nil || rootSaved {
+				t.Fatalf("totals=%+v, err=%v", totals, err)
+			}
+			if invalidate {
+				if saved && !partial.Dirty {
+					t.Fatalf("invalidation left a fresh checkpoint: %+v", partial)
+				}
+			} else if !saved || partial.Size != 8 {
+				t.Fatalf("cancellation dropped a completed checkpoint: %+v", totals)
 			}
 		})
 	}

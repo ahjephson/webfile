@@ -63,7 +63,7 @@ func TestRemoveJobHistoryOnlyRemovesConfirmedFinishedVersions(t *testing.T) {
 	server := NewWorker(target.files, nil, nil, nil, manager, t.TempDir())
 	expected := []operations.JobHistoryRef{
 		{Kind: "calculate_size", ID: "scan", UpdatedAt: now},
-		{Kind: "video_thumbnail", ID: "video", UpdatedAt: now},
+		{Kind: "video_thumbnail", ID: "video", UpdatedAt: now, Path: "/Files/video.mp4"},
 		{Kind: "calculate_size", ID: "completed-scan", UpdatedAt: now},
 		{Kind: "calculate_size", ID: "interrupted-scan", UpdatedAt: now},
 		{Kind: "calculate_size", ID: "cancelled-scan", UpdatedAt: now},
@@ -112,7 +112,8 @@ func TestRemoveJobHistoryOnlyRemovesConfirmedFinishedVersions(t *testing.T) {
 			t.Errorf("unexpected removal of %q", id)
 		}
 	}
-	failures, err := reopened.ListThumbnailFailures(t.Context())
+	page, err := reopened.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures := page.Failures
 	if err != nil || len(failures) != 1 || failures[0].ID != "retried-video" {
 		t.Fatalf("remaining thumbnail failures: %+v, err=%v", failures, err)
 	}

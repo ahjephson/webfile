@@ -3361,7 +3361,7 @@ test('thumbnail failure history restores its tab, filter and selected result', a
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
   await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
-  await page.route('**/api/fs/thumbnails/failures', route => route.fulfill({ json: { failures: dismissed ? [] : [{
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => route.fulfill({ json: { failures: dismissed ? [] : [{
     id: 'failed-thumbnail', path: '/media/copying.mp4', phase: 'generating', error: 'Could not read the video duration.',
     updated_at: '2026-12-20T12:00:00Z', occurrences: 3,
   }] } }))

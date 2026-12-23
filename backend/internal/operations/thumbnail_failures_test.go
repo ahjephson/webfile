@@ -22,7 +22,8 @@ func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing
 	if err := manager.RecordThumbnailFailure(failure); err != nil {
 		t.Fatal(err)
 	}
-	failures, err := manager.ListThumbnailFailures(t.Context())
+	page, err := manager.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures := page.Failures
 	if err != nil || len(failures) != 1 || failures[0].Error != string(clienterror.Unknown) {
 		t.Fatalf("failures=%+v err=%v", failures, err)
 	}
@@ -39,22 +40,25 @@ func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing
 		t.Fatal(err)
 	}
 	defer manager.Close(t.Context())
-	failures, err = manager.ListThumbnailFailures(t.Context())
+	page, err = manager.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures = page.Failures
 	failure.Occurrences = 2
 	if err != nil || len(failures) != 1 || failures[0] != failure {
 		t.Fatalf("failures=%+v err=%v want=%+v", failures, err, failure)
 	}
-	if err := manager.DismissThumbnailFailure(t.Context(), failure.ID, failure.UpdatedAt.Add(-time.Millisecond)); err != nil {
+	if _, err := manager.DismissThumbnailFailure(t.Context(), failure.ID, failure.UpdatedAt.Add(-time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	failures, err = manager.ListThumbnailFailures(t.Context())
+	page, err = manager.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures = page.Failures
 	if err != nil || len(failures) != 1 {
 		t.Fatalf("an older dismissal removed a newer failure: %v, err=%v", failures, err)
 	}
-	if err := manager.DismissThumbnailFailure(t.Context(), failure.ID, failure.UpdatedAt); err != nil {
-		t.Fatal(err)
+	if path, err := manager.DismissThumbnailFailure(t.Context(), failure.ID, failure.UpdatedAt); err != nil || path != failure.Path {
+		t.Fatalf("dismissed path = %q, err = %v", path, err)
 	}
-	failures, err = manager.ListThumbnailFailures(t.Context())
+	page, err = manager.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures = page.Failures
 	if err != nil || len(failures) != 0 {
 		t.Fatalf("dismissed failure remained: %v, err=%v", failures, err)
 	}
@@ -66,7 +70,7 @@ func TestThumbnailFailureHistoryRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close(t.Context())
-	now := time.Now()
+	now := time.Now().Add(-time.Minute)
 	const recentFailures = 201
 	for index := 0; index < recentFailures; index++ {
 		failure := ThumbnailFailure{Path: fmt.Sprintf("/Files/%d.mp4", index), UpdatedAt: now.Add(time.Duration(index) * time.Millisecond)}
@@ -74,14 +78,26 @@ func TestThumbnailFailureHistoryRetention(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	failures, err := manager.ListThumbnailFailures(t.Context())
-	if err != nil || len(failures) != recentFailures || failures[0].Path != "/Files/200.mp4" || failures[len(failures)-1].Path != "/Files/0.mp4" {
+	page, err := manager.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures := page.Failures
+	if err != nil || len(failures) != thumbnailFailurePageSize || page.Next == nil || failures[0].Path != "/Files/200.mp4" {
+		t.Fatalf("unexpected first page of %d failures, err=%v", len(failures), err)
+	}
+	for cursor := page.Next; cursor != nil; cursor = page.Next {
+		page, err = manager.ListThumbnailFailures(t.Context(), "", false, cursor, page.AsOf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failures = append(failures, page.Failures...)
+	}
+	if len(failures) != recentFailures || failures[len(failures)-1].Path != "/Files/0.mp4" {
 		t.Fatalf("retained %d failures, err=%v", len(failures), err)
 	}
 	if _, err := manager.store.db.Exec(`UPDATE thumbnail_failures SET updated_at = ?`, now.Add(-31*24*time.Hour).UnixNano()); err != nil {
 		t.Fatal(err)
 	}
-	failures, err = manager.ListThumbnailFailures(t.Context())
+	page, err = manager.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	failures = page.Failures
 	if err != nil || len(failures) != 0 {
 		t.Fatalf("expired failures=%+v err=%v", failures, err)
 	}
@@ -91,5 +107,30 @@ func TestThumbnailFailureHistoryRetention(t *testing.T) {
 	var stored int
 	if err := manager.store.db.QueryRow(`SELECT COUNT(*) FROM thumbnail_failures`).Scan(&stored); err != nil || stored != 1 {
 		t.Fatalf("stored %d failures after expiry cleanup, err=%v", stored, err)
+	}
+}
+
+func TestThumbnailFailurePageSearchAndStableCursor(t *testing.T) {
+	manager, err := Open(filepath.Join(t.TempDir(), "tasks.db"), 100, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	now := time.Now().Add(-time.Minute)
+	for index := range thumbnailFailurePageSize + 1 {
+		failure := ThumbnailFailure{Path: fmt.Sprintf("/Files/Épisode-%03d.mp4", index), UpdatedAt: now}
+		if err := manager.RecordThumbnailFailure(failure); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, oldest := range []bool{false, true} {
+		page, err := manager.ListThumbnailFailures(t.Context(), "ÉPISODE", oldest, nil, time.Time{})
+		if err != nil || page.Next == nil || len(page.Failures) != thumbnailFailurePageSize {
+			t.Fatalf("first page: %d results, next=%v, err=%v", len(page.Failures), page.Next, err)
+		}
+		last, err := manager.ListThumbnailFailures(t.Context(), "épisode", oldest, page.Next, page.AsOf)
+		if err != nil || last.Next != nil || len(last.Failures) != 1 || last.Failures[0].Path == page.Next.Path {
+			t.Fatalf("last page: %+v, err=%v", last, err)
+		}
 	}
 }

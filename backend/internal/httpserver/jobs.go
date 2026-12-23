@@ -24,6 +24,7 @@ func (s *Server) removeJobHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		job.UpdatedAt = job.UpdatedAt.UTC()
+		job.Path = ""
 		if _, duplicate := seen[job]; !duplicate {
 			seen[job] = struct{}{}
 			targets = append(targets, job)
@@ -37,7 +38,7 @@ func (s *Server) removeJobHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, job := range removed {
 		if job.Kind == operations.VideoThumbnailJobKind {
-			s.files.DismissVideoThumbnailFailure(job.ID, job.UpdatedAt)
+			s.files.DismissVideoThumbnailFailures(job.Path, job.UpdatedAt)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})

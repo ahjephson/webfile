@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ func TestStartingWorkerDoesNotBlockReadyWorker(t *testing.T) {
 	}
 	id.Home = t.TempDir()
 	wrapper := filepath.Join(id.Home, "slow-worker")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\ntouch starting\nexec sleep 30\n"), 0o700); err != nil {
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > worker-args\ntouch starting\nexec sleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	configuration := filepath.Join(id.Home, "config.json")
@@ -37,6 +38,8 @@ func TestStartingWorkerDoesNotBlockReadyWorker(t *testing.T) {
 	}
 	defer listener.Close()
 	manager := NewManager(wrapper, configuration, t.TempDir(), "", "", thumbnailcache.NewAuthorizer())
+	stateDir := t.TempDir()
+	manager.SetLocalStateDir(stateDir)
 	defer manager.Close()
 	readyID := identity.Identity{UID: id.UID + 1}
 	ready := &Process{Socket: listener.Addr().String()}
@@ -61,6 +64,10 @@ func TestStartingWorkerDoesNotBlockReadyWorker(t *testing.T) {
 		}
 	}
 	request, stopRequest := context.WithTimeout(context.Background(), time.Second)
+	args, err := os.ReadFile(filepath.Join(id.Home, "worker-args"))
+	if err != nil || !strings.Contains(string(args), "-state-dir\n"+stateDir+"\n") {
+		t.Errorf("development state directory was not forwarded: %q, %v", args, err)
+	}
 	defer stopRequest()
 	got, err := manager.Ensure(request, readyID)
 	if err != nil || got != ready || request.Err() != nil {

@@ -81,14 +81,15 @@ func (s *Service) SetVideoThumbnailFailureRecorder(record func(VideoThumbnailJob
 	s.videoQueue.recordFailure = record
 }
 
-func (s *Service) DismissVideoThumbnailFailure(id string, updatedAt time.Time) {
+func (s *Service) DismissVideoThumbnailFailures(path string, updatedAt time.Time) {
 	q := s.videoQueue
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	job := q.ids[id]
-	if job != nil && job.view.State == "failed" && !job.view.UpdatedAt.After(updatedAt) {
-		delete(q.jobs, job.logicalKey)
-		delete(q.ids, id)
+	for key, job := range q.jobs {
+		if job.view.Path == path && job.view.State == "failed" && !job.view.UpdatedAt.After(updatedAt) {
+			delete(q.jobs, key)
+			delete(q.ids, job.view.ID)
+		}
 	}
 }
 

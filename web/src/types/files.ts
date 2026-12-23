@@ -256,4 +256,7 @@ export interface JobHistoryRef {
   kind: 'calculate_size' | 'video_thumbnail'
   id: string
   updated_at: string
+  path?: string
 }
+
+export type ThumbnailFailureCursor = Pick<ThumbnailFailure, 'path' | 'updated_at'>

@@ -178,6 +178,28 @@ func TestWorkbookChartKeepsCategoriesAndValuesFromTheSameSnapshot(t *testing.T) 
 	}
 }
 
+func TestWorkbookChartFallsBackWhenSavedCategoriesAreIncomplete(t *testing.T) {
+	book := excelize.NewFile()
+	defer book.Close()
+	for index, row := range [][]any{{"January", 10}, {"February", 20}} {
+		if err := book.SetSheetRow("Sheet1", fmt.Sprintf("A%d", index+1), &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	categories := chartData{Strings: chartRef{
+		Formula: "Sheet1!A1:A2", Strings: []chartPoint{{Value: "Saved January"}},
+	}}
+	values := chartData{Numbers: chartRef{
+		Formula: "Sheet1!B1:B2", Numbers: []chartPoint{{Value: "70"}, {Index: 1, Value: "80"}},
+	}}
+	lookup := chartLookup{ctx: t.Context(), book: book, rowsLeft: maxChartLookupRows}
+	labels, points, partial := lookup.seriesPoints(categories, values)
+	if partial || len(labels) != 2 || labels[0] != "January" || labels[1] != "February" ||
+		len(points) != 2 || points[0] == nil || points[1] == nil || *points[0] != 10 || *points[1] != 20 {
+		t.Fatalf("labels=%v, points=%v, partial=%v", labels, points, partial)
+	}
+}
+
 func TestChartValueFormatsPreserveCurrency(t *testing.T) {
 	for _, tc := range []struct {
 		format, kind, currency string

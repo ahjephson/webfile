@@ -447,7 +447,7 @@ func (l *chartLookup) seriesPoints(categories, data chartData) ([]string, []*flo
 	}
 	cachedNumbers, numbersPartial := chartCache(data.Numbers.Numbers, data.NumLit)
 	cachedValues := parseChartNumbers(cachedNumbers)
-	if len(cachedValues) > 0 && (len(cachedLabels) > 0 || categoryFormula == "") {
+	if len(cachedValues) > 0 && (categoryFormula == "" || chartLabelsCoverValues(cachedLabels, cachedValues)) {
 		return cachedLabels, cachedValues, labelsPartial || numbersPartial
 	}
 	// Chart literals are authoritative. Formula caches and worksheet cells can
@@ -467,6 +467,15 @@ func (l *chartLookup) seriesPoints(categories, data chartData) ([]string, []*flo
 	// Keep saved values when their worksheet range is unavailable. Generic
 	// labels are safer than labeling older cached values with current cells.
 	return cachedLabels, cachedValues, true
+}
+
+func chartLabelsCoverValues(labels []string, values []*float64) bool {
+	for index, value := range values {
+		if value != nil && (index >= len(labels) || labels[index] == "") {
+			return false
+		}
+	}
+	return true
 }
 
 func parseChartNumbers(values []string) []*float64 {

@@ -411,13 +411,32 @@ func (s *Server) listThumbnailJobs(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) listThumbnailFailures(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	failures, err := s.ops.ListThumbnailFailures(r.Context())
+	query := r.URL.Query()
+	var cursor *operations.ThumbnailFailureCursor
+	var asOf time.Time
+	var err error
+	if raw := query.Get("as_of"); raw != "" {
+		asOf, err = time.Parse(time.RFC3339Nano, raw)
+		if err != nil || asOf.After(time.Now()) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid thumbnail history timestamp."})
+			return
+		}
+	}
+	if raw := query.Get("cursor_at"); raw != "" {
+		at, parseErr := time.Parse(time.RFC3339Nano, raw)
+		if parseErr != nil || query.Get("cursor_path") == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid thumbnail history cursor."})
+			return
+		}
+		cursor = &operations.ThumbnailFailureCursor{UpdatedAt: at, Path: query.Get("cursor_path")}
+	}
+	page, err := s.ops.ListThumbnailFailures(r.Context(), query.Get("search"), query.Get("oldest_first") == "true", cursor, asOf)
 	if err != nil {
 		slog.Error("list thumbnail failures", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not load thumbnail failures."})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"failures": failures})
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) dismissThumbnailFailure(w http.ResponseWriter, r *http.Request) {
@@ -427,12 +446,15 @@ func (s *Server) dismissThumbnailFailure(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.ops.DismissThumbnailFailure(r.Context(), id, updatedAt); err != nil {
+	path, err := s.ops.DismissThumbnailFailure(r.Context(), id, updatedAt)
+	if err != nil {
 		slog.Error("dismiss thumbnail failure", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not dismiss thumbnail failure."})
 		return
 	}
-	s.files.DismissVideoThumbnailFailure(id, updatedAt)
+	if path != "" {
+		s.files.DismissVideoThumbnailFailures(path, updatedAt)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

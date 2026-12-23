@@ -1,5 +1,5 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test'
-import { openJobs, selectTask, taskRow } from './task-views'
+import { openJobs, openTaskHistory, selectTask, taskRow } from './task-views'
 
 const queued = {
   id: 'video-job', path: '/Files/movie.mp4', name: 'movie.mp4', state: 'queued',
@@ -25,7 +25,10 @@ test('bulk removal confirms the count and clears matching finished jobs', async 
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/Files', entries: [] } }))
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations } }))
   await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
-  await page.route('**/api/fs/thumbnails/failures', route => route.fulfill({ json: { failures } }))
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => {
+    const query = new URL(route.request().url()).searchParams.get('search')?.toLowerCase() ?? ''
+    return route.fulfill({ json: { failures: failures.filter(item => item.path.toLowerCase().includes(query)) } })
+  })
   await page.route('**/api/fs/jobs/remove-history', route => {
     removals++
     expect(route.request().method()).toBe('POST')
@@ -104,6 +107,38 @@ test('cancelling a stale queued thumbnail refreshes a job that has already finis
   await detail.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(taskRow(jobs, 'Video thumbnail · movie.mp4')).toHaveCount(0)
   await expect(page.getByText('Could not cancel thumbnail', { exact: true })).toHaveCount(0)
+})
+
+test('thumbnail history loads only on Jobs and clears matches across pages', async ({ page }) => {
+  const timestamp = '2026-12-20T00:00:00Z'
+  const first = { id: 'first', path: '/Files/Media/first.mp4', updated_at: timestamp, occurrences: 1, phase: 'probing', error: 'Probe failed' }
+  const second = { ...first, id: 'second', path: '/Files/Media/second.mp4' }
+  let reads = 0
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => {
+    reads++
+    const cursor = new URL(route.request().url()).searchParams.get('cursor_path')
+    return route.fulfill({ json: { failures: [cursor ? second : first], next: cursor ? undefined : first, as_of: timestamp } })
+  })
+  await page.goto('/')
+  const dialog = await openTaskHistory(page)
+  await expect(dialog.getByText('No file task history yet.')).toBeVisible()
+  expect(reads).toBe(0)
+  await dialog.getByRole('button', { name: 'Jobs', exact: true }).click()
+  await expect(taskRow(dialog, 'first.mp4')).toBeVisible()
+  await expect(taskRow(dialog, 'second.mp4')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(taskRow(dialog, 'second.mp4')).toBeVisible()
+  await expect(taskRow(dialog, 'first.mp4')).toHaveCount(0)
+  const clearHistory = dialog.getByRole('button', { name: 'Clear history', exact: true })
+  await clearHistory.click()
+  const confirm = page.getByRole('alertdialog', { name: 'Clear matching job history' })
+  await expect(confirm).toContainText('Remove 2 finished jobs')
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(clearHistory).toBeFocused()
+  await expect(taskRow(dialog, 'second.mp4')).toBeVisible()
 })
 
 test('thumbnail jobs reconcile a lost terminal event while the modal stays open', async ({ page }) => {

@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 const taskSchema = `
@@ -55,7 +53,7 @@ CREATE TABLE IF NOT EXISTS thumbnail_failures (
     updated_at INTEGER NOT NULL,
     occurrences INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS thumbnail_failures_updated_at_idx ON thumbnail_failures(updated_at DESC);
+CREATE INDEX IF NOT EXISTS thumbnail_failures_page_idx ON thumbnail_failures(updated_at DESC, path DESC);
 CREATE INDEX IF NOT EXISTS thumbnail_failures_id_idx ON thumbnail_failures(id);
 
 CREATE TABLE IF NOT EXISTS task_events (

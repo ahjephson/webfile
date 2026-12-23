@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import { useToast } from 'primevue/usetoast'
@@ -8,13 +8,13 @@ import OperationDetails from './OperationDetails.vue'
 import { api } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
-import type { JobHistoryRef, FileOperation, ThumbnailFailure, VideoThumbnailJob } from '@/types/files'
+import type { JobHistoryRef, FileOperation, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, operationLabel, operationStateLabel } from '@/utils/workItems'
 
 type Tab = 'history' | 'jobs'
 type Filter = 'all' | 'active' | 'attention' | 'completed'
 type View = { query: string; filter: Filter; oldestFirst: boolean; selection: string; detail: boolean; scroll: number }
-type State = { tab: Tab; history: View; jobs: View }
+type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[] }
 type Row = {
   key: string
   label: string
@@ -61,39 +61,93 @@ function loadState(): State {
   }
   try {
     const saved = JSON.parse(localStorage.getItem(props.storageKey) ?? 'null')
-    return { tab: saved?.tab === 'jobs' ? 'jobs' : 'history', history: view(saved?.history), jobs: view(saved?.jobs) }
+    const failureCursors = Array.isArray(saved?.failureCursors) ? saved.failureCursors.filter(
+      (item: Partial<ThumbnailFailureCursor> | null) => typeof item?.path === 'string' && typeof item?.updated_at === 'string',
+    ) : []
+    return { tab: saved?.tab === 'jobs' ? 'jobs' : 'history', history: view(saved?.history), jobs: view(saved?.jobs), failureCursors }
   } catch {
-    return { tab: 'history', history: view(), jobs: view() }
+    return { tab: 'history', history: view(), jobs: view(), failureCursors: [] }
   }
 }
 
 const state = ref(loadState())
 const view = computed(() => state.value[state.value.tab])
 const failures = ref<ThumbnailFailure[]>([])
+const nextFailurePage = ref<ThumbnailFailureCursor>()
+const currentFailureCursor = computed(() => state.value.failureCursors.at(-1))
+const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && ['all', 'attention'].includes(state.value.jobs.filter))
 const loadingFailures = ref(false)
 const loadError = ref(false)
 const dismissError = ref('')
 let failuresRequest: AbortController | undefined
 let dismissRequest: AbortController | undefined
 let bulkRemoveRequest: AbortController | undefined
+const preparingBulkRemoval = ref(false)
 const dismissing = ref(false)
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
+let liveRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let undoTimer: ReturnType<typeof setInterval> | undefined
 const clock = ref(Date.now())
 
-function refreshFailures() {
+function scheduleFailureRefresh() {
+  clearTimeout(refreshTimer)
   failuresRequest?.abort()
+  if (!needsFailures.value) {
+    loadingFailures.value = false
+    loadError.value = false
+    return
+  }
+  loadingFailures.value = true
+  refreshTimer = setTimeout(refreshFailures, 150)
+}
+
+function refreshFailures() {
+  clearTimeout(refreshTimer)
+  clearTimeout(liveRefreshTimer)
+  liveRefreshTimer = undefined
+  failuresRequest?.abort()
+  if (!needsFailures.value) {
+    loadingFailures.value = false
+    loadError.value = false
+    return
+  }
   const request = new AbortController()
   failuresRequest = request
   loadingFailures.value = true
   loadError.value = false
-  void api.thumbnailFailures(request.signal).then(result => {
-    if (!request.signal.aborted) failures.value = result.failures
+  void api.thumbnailFailures({
+    query: state.value.jobs.query.trim(), oldestFirst: state.value.jobs.oldestFirst, cursor: currentFailureCursor.value,
+  }, request.signal).then(result => {
+    if (request.signal.aborted) return
+    failures.value = result.failures
+    nextFailurePage.value = result.next
   }).catch(() => {
     if (!request.signal.aborted) loadError.value = true
   }).finally(() => {
     if (!request.signal.aborted) loadingFailures.value = false
   })
+}
+
+function scheduleLiveFailureRefresh() {
+  if (!needsFailures.value || liveRefreshTimer !== undefined) return
+  liveRefreshTimer = setTimeout(() => {
+    liveRefreshTimer = undefined
+    if (loadingFailures.value) scheduleLiveFailureRefresh()
+    else refreshFailures()
+  }, 250)
+}
+
+function changeFailurePage(next: boolean) {
+  if (next) {
+    if (!nextFailurePage.value) return
+    state.value.failureCursors.push(nextFailurePage.value)
+  } else {
+    state.value.failureCursors.pop()
+  }
+  resetScroll()
+  failures.value = []
+  nextFailurePage.value = undefined
+  refreshFailures()
 }
 
 async function dismissFailure(failure: ThumbnailFailure) {
@@ -116,20 +170,10 @@ async function dismissFailure(failure: ThumbnailFailure) {
 }
 
 const history = computed(() => props.operations.filter(operation => !isBackgroundOperation(operation) && !isActiveOperation(operation)).map(operationRow))
-const jobs = computed<Row[]>(() => {
-  const failuresByPath = new Map<string, ThumbnailFailure | VideoThumbnailJob>(failures.value.map(failure => [failure.path, failure]))
-  for (const job of props.thumbnails) {
-    const stored = failuresByPath.get(job.path)
-    if (job.state === 'failed' && (!stored || Date.parse(job.updated_at) > Date.parse(stored.updated_at))) {
-      failuresByPath.set(job.path, job)
-    }
-  }
-  return [
-    ...props.operations.filter(isBackgroundOperation).map(operationRow),
-    ...props.thumbnails.filter(isActiveThumbnailJob).map(thumbnailRow),
-    ...Array.from(failuresByPath.values(), thumbnailRow),
-  ]
-})
+const localJobs = computed<Row[]>(() => [
+  ...props.operations.filter(isBackgroundOperation).map(operationRow),
+  ...props.thumbnails.filter(isActiveThumbnailJob).map(thumbnailRow),
+])
 
 function operationRow(operation: FileOperation): Row {
   const paths = new Set([...(operation.sources ?? []), operation.destination].filter(Boolean))
@@ -152,10 +196,10 @@ function thumbnailRow(thumbnail: VideoThumbnailJob | ThumbnailFailure): Row {
   }
 }
 
-const rows = computed(() => {
+function filteredRows(items: Row[]) {
   const { query, filter, oldestFirst } = view.value
   const match = query.trim().toLocaleLowerCase()
-  return (state.value.tab === 'history' ? history.value : jobs.value).filter(row =>
+  return items.filter(row =>
     (filter === 'all' || (filter === 'active' && row.active) || (filter === 'attention' && row.attention) || (filter === 'completed' && row.completed)) &&
     `${row.label} ${row.path}`.toLocaleLowerCase().includes(match),
   ).sort((left, right) => {
@@ -163,15 +207,62 @@ const rows = computed(() => {
     const difference = Date.parse(left.timestamp) - Date.parse(right.timestamp)
     return oldestFirst ? difference : -difference
   })
-})
-const matchingHistory = computed(() => state.value.tab === 'jobs' ? rows.value.filter(row => !row.active) : [])
+}
 
-function confirmClearMatchingJobHistory(event: MouseEvent) {
-  const jobs: JobHistoryRef[] = matchingHistory.value.map(row => 'operation' in row
-    ? { kind: 'calculate_size', id: row.operation.id, updated_at: row.operation.updated_at }
-    : { kind: 'video_thumbnail', id: row.thumbnail.id, updated_at: row.thumbnail.updated_at })
+const matchingLocalJobs = computed(() => state.value.tab === 'jobs' ? filteredRows(localJobs.value) : [])
+const matchingLocalHistory = computed(() => matchingLocalJobs.value.filter(row => !row.active))
+const rows = computed(() => {
+  if (state.value.tab === 'history') return filteredRows(history.value)
+  if (!needsFailures.value) return matchingLocalJobs.value
+  const direction = view.value.oldestFirst ? 1 : -1
+  const after = currentFailureCursor.value ? direction * Date.parse(currentFailureCursor.value.updated_at) : -Infinity
+  const through = nextFailurePage.value ? direction * Date.parse(nextFailurePage.value.updated_at) : Infinity
+  const localRows = matchingLocalJobs.value.filter(row => {
+    const date = direction * Date.parse(row.timestamp)
+    return row.active || date > after && date <= through
+  })
+  // The server applies the same search to thumbnail pages, including Unicode filenames.
+  return [...localRows, ...failures.value.map(thumbnailRow)].sort((left, right) =>
+    Number(right.active) - Number(left.active) || direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp)))
+})
+const matchingHistory = computed(() => matchingLocalHistory.value.length + (needsFailures.value ? failures.value.length : 0))
+
+async function confirmClearMatchingJobHistory(event: MouseEvent) {
+  if (preparingBulkRemoval.value) return
+  const trigger = event.currentTarget
+  if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+  const jobs: JobHistoryRef[] = matchingLocalHistory.value.flatMap(row => 'operation' in row
+    ? [{ kind: 'calculate_size', id: row.operation.id, updated_at: row.operation.updated_at }] : [])
+  if (needsFailures.value) {
+    if (!currentFailureCursor.value && !nextFailurePage.value) {
+      jobs.push(...failures.value.map(failureRef))
+    } else {
+      const controller = new AbortController()
+      bulkRemoveRequest = controller
+      preparingBulkRemoval.value = true
+      const options = { query: view.value.query.trim(), oldestFirst: view.value.oldestFirst }
+      try {
+        let cursor: ThumbnailFailureCursor | undefined
+        let asOf: string | undefined
+        do {
+          const page = await api.thumbnailFailures({ ...options, cursor, asOf }, controller.signal)
+          if (controller.signal.aborted) return
+          jobs.push(...page.failures.map(failureRef))
+          cursor = page.next
+          asOf = page.as_of
+        } while (cursor)
+      } catch {
+        if (!controller.signal.aborted) toast.add({ severity: 'error', summary: 'Could not load the matching job history', life: 3500 })
+        return
+      } finally {
+        preparingBulkRemoval.value = false
+      }
+      await nextTick()
+      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+    }
+  }
   if (!jobs.length) return
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  jobs.sort((left, right) => (view.value.oldestFirst ? 1 : -1) * (Date.parse(left.updated_at) - Date.parse(right.updated_at)))
   let offset = 0
   let removedCount = 0
   confirm.require({
@@ -197,6 +288,10 @@ function confirmClearMatchingJobHistory(event: MouseEvent) {
           failures.value = failures.value.filter(failure => thumbnailVersions.get(failure.id) !== failure.updated_at)
           emit('removed-job-history', removed)
         }
+        if (state.value.failureCursors.length) {
+          state.value.failureCursors = []
+          resetScroll()
+        }
         toast.add({
           severity: removedCount ? 'success' : 'info',
           summary: removedCount === 1 ? '1 job removed from history' : `${removedCount.toLocaleString()} jobs removed from history`,
@@ -213,6 +308,10 @@ function confirmClearMatchingJobHistory(event: MouseEvent) {
       }
     },
   })
+}
+
+function failureRef(failure: ThumbnailFailure): JobHistoryRef {
+  return { kind: 'video_thumbnail', id: failure.id, updated_at: failure.updated_at }
 }
 
 const selected = computed(() => rows.value.find(row => row.key === view.value.selection))
@@ -247,20 +346,32 @@ watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
     restoreScroll.value = true
     clock.value = Date.now()
     undoTimer ??= setInterval(() => { clock.value = Date.now() }, 1000)
-    refreshFailures()
   } else {
     failuresRequest?.abort()
     bulkRemoveRequest?.abort()
     clearTimeout(refreshTimer)
+    clearTimeout(liveRefreshTimer)
+    liveRefreshTimer = undefined
     clearInterval(undoTimer)
     undoTimer = undefined
   }
 })
 
 watch(() => props.thumbnails.filter(job => job.state === 'failed').map(job => job.updated_at).join(), () => {
-  if (!props.visible) return
-  clearTimeout(refreshTimer)
-  refreshTimer = setTimeout(refreshFailures, 250)
+  scheduleLiveFailureRefresh()
+})
+
+watch([() => state.value.jobs.query, () => state.value.jobs.oldestFirst, () => state.value.jobs.filter], () => {
+  if (preparingBulkRemoval.value) bulkRemoveRequest?.abort()
+  state.value.failureCursors = []
+  failures.value = []
+  nextFailurePage.value = undefined
+  scheduleFailureRefresh()
+})
+
+watch(needsFailures, () => {
+  if (preparingBulkRemoval.value) bulkRemoveRequest?.abort()
+  refreshFailures()
 })
 
 watch(state, () => {
@@ -273,6 +384,7 @@ onBeforeUnmount(() => {
   dismissRequest?.abort()
   bulkRemoveRequest?.abort()
   clearTimeout(refreshTimer)
+  clearTimeout(liveRefreshTimer)
   clearInterval(undoTimer)
 })
 
@@ -336,9 +448,9 @@ function statusClass(row: Row) {
           <Button label="Jobs" icon="pi pi-cog" size="small" severity="secondary" :outlined="state.tab === 'jobs'"
             :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
         </div>
-        <Button v-if="state.tab === 'jobs' && matchingHistory.length" v-tooltip.top="'Clear matching job history'"
+        <Button v-if="state.tab === 'jobs' && (matchingHistory || needsFailures && currentFailureCursor)" v-tooltip.top="'Clear matching job history'"
           severity="secondary" text size="small" class="shrink-0" aria-label="Clear history"
-          :disabled="view.filter !== 'completed' && (loadingFailures || loadError)" @click="confirmClearMatchingJobHistory">
+          :disabled="preparingBulkRemoval || needsFailures && (loadingFailures || loadError)" @click="confirmClearMatchingJobHistory">
           <i class="pi pi-trash" aria-hidden="true" />
           <span class="hidden sm:inline">Clear history</span>
         </Button>
@@ -436,6 +548,13 @@ function statusClass(row: Row) {
           </article>
           <p v-else class="text-sm text-zinc-500">{{ state.tab === 'jobs' ? 'Select a job to see its progress or failure details.' : 'Select a task to see its result and available actions.' }}</p>
         </section>
+      </div>
+      <div v-if="needsFailures && (currentFailureCursor || nextFailurePage)" class="flex items-center justify-between gap-2 text-xs text-zinc-500" aria-label="Thumbnail failure pages">
+        <span>Thumbnail failures · Page {{ state.failureCursors.length + 1 }}</span>
+        <div class="flex gap-1">
+          <Button label="Previous" size="small" text :disabled="loadingFailures || !currentFailureCursor" @click="changeFailurePage(false)" />
+          <Button label="Next" size="small" text :disabled="loadingFailures || !nextFailurePage" @click="changeFailurePage(true)" />
+        </div>
       </div>
     </div>
   </Dialog>

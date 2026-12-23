@@ -142,6 +142,14 @@ func serve(args []string) {
 	}()
 
 	workerManager := worker.NewManager(executable, absConfig, cfg.Runtime.WorkerDir, cfg.Runtime.LauncherSocket, cfg.Thumbnails.CacheSocket, cacheAuthorizer)
+	if cfg.Auth.Mode == "none" {
+		if stateDir := os.Getenv("WEBFILE_DEV_WORKER_STATE_DIR"); stateDir != "" {
+			if !filepath.IsAbs(stateDir) {
+				fatalIf(errors.New("WEBFILE_DEV_WORKER_STATE_DIR must be absolute"), "configure development worker state")
+			}
+			workerManager.SetLocalStateDir(stateDir)
+		}
+	}
 	defer workerManager.Close()
 
 	currentIdentity, err := identity.Current()

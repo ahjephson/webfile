@@ -26,6 +26,22 @@ CREATE TABLE IF NOT EXISTS folder_sizes (
     incomplete INTEGER NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS folder_sizes_age ON folder_sizes(calculated_at DESC, path DESC);
+CREATE TABLE IF NOT EXISTS folder_size_count (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    total INTEGER NOT NULL
+);
+INSERT INTO folder_size_count (id, total)
+SELECT 1, (SELECT count(*) FROM folder_sizes)
+WHERE NOT EXISTS (SELECT 1 FROM folder_size_count WHERE id = 1)
+ON CONFLICT(id) DO NOTHING;
+CREATE TRIGGER IF NOT EXISTS folder_sizes_count_insert AFTER INSERT ON folder_sizes
+BEGIN
+    UPDATE folder_size_count SET total = total + 1 WHERE id = 1;
+END;
+CREATE TRIGGER IF NOT EXISTS folder_sizes_count_delete AFTER DELETE ON folder_sizes
+BEGIN
+    UPDATE folder_size_count SET total = total - 1 WHERE id = 1;
+END;
 `
 
 type Update struct {
@@ -193,7 +209,8 @@ func trimSQLite(ctx context.Context, db interface {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `DELETE FROM folder_sizes WHERE path IN (
-		SELECT path FROM folder_sizes ORDER BY calculated_at DESC, path DESC LIMIT -1 OFFSET ?
+		SELECT path FROM folder_sizes ORDER BY calculated_at, path
+		LIMIT (SELECT max(total - ?, 0) FROM folder_size_count WHERE id = 1)
 	)`, policy.MaxEntries)
 	return err
 }

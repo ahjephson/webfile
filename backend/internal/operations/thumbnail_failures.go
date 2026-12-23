@@ -2,8 +2,14 @@ package operations
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"path"
+	"strings"
 	"time"
 
+	"modernc.org/sqlite"
 	"webfile/internal/clienterror"
 )
 
@@ -16,6 +22,24 @@ type ThumbnailFailure struct {
 	Error       string    `json:"error"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Occurrences int       `json:"occurrences"`
+}
+
+type ThumbnailFailureCursor struct {
+	UpdatedAt time.Time `json:"updated_at"`
+	Path      string    `json:"path"`
+}
+
+type ThumbnailFailurePage struct {
+	Failures []ThumbnailFailure      `json:"failures"`
+	Next     *ThumbnailFailureCursor `json:"next,omitempty"`
+	AsOf     time.Time               `json:"as_of"`
+}
+
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("webfile_thumbnail_matches", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		name, search := args[0].(string), args[1].(string)
+		return strings.Contains(strings.ToLower("Video thumbnail · "+path.Base(name)+" "+name), search), nil
+	})
 }
 
 func (m *Manager) RecordThumbnailFailure(failure ThumbnailFailure) error {
@@ -43,35 +67,64 @@ WHERE excluded.updated_at > thumbnail_failures.updated_at`,
 	return tx.Commit()
 }
 
-func (m *Manager) ListThumbnailFailures(ctx context.Context) ([]ThumbnailFailure, error) {
-	failures := []ThumbnailFailure{}
-	if m.store == nil {
-		return failures, nil
+const thumbnailFailurePageSize = 100
+
+func (m *Manager) ListThumbnailFailures(ctx context.Context, search string, oldest bool, cursor *ThumbnailFailureCursor, asOf time.Time) (ThumbnailFailurePage, error) {
+	if asOf.IsZero() {
+		asOf = time.Now().UTC()
 	}
-	rows, err := m.store.db.QueryContext(ctx, `
+	page := ThumbnailFailurePage{Failures: []ThumbnailFailure{}, AsOf: asOf}
+	if m.store == nil {
+		return page, nil
+	}
+	comparison, order := "<", "DESC"
+	if oldest {
+		comparison, order = ">", "ASC"
+	}
+	query := `
 SELECT id, path, phase, error, updated_at, occurrences FROM thumbnail_failures
-WHERE updated_at >= ? ORDER BY updated_at DESC`, time.Now().Add(-thumbnailFailureLifetime).UnixNano())
+WHERE updated_at BETWEEN ? AND ?`
+	args := []any{time.Now().Add(-thumbnailFailureLifetime).UnixNano(), asOf.UnixNano()}
+	if cursor != nil {
+		query += " AND (updated_at, path) " + comparison + " (?, ?)"
+		args = append(args, cursor.UpdatedAt.UnixNano(), cursor.Path)
+	}
+	if search = strings.ToLower(strings.TrimSpace(search)); search != "" {
+		query += " AND webfile_thumbnail_matches(path, ?)"
+		args = append(args, search)
+	}
+	query += " ORDER BY updated_at " + order + ", path " + order + " LIMIT ?"
+	rows, err := m.store.db.QueryContext(ctx, query, append(args, thumbnailFailurePageSize+1)...)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var failure ThumbnailFailure
 		var timestamp int64
 		if err := rows.Scan(&failure.ID, &failure.Path, &failure.Phase, &failure.Error, &timestamp, &failure.Occurrences); err != nil {
-			return nil, err
+			return page, err
 		}
 		failure.UpdatedAt = time.Unix(0, timestamp).UTC()
 		failure.Error = clienterror.Stored(failure.Error)
-		failures = append(failures, failure)
+		page.Failures = append(page.Failures, failure)
 	}
-	return failures, rows.Err()
+	if len(page.Failures) > thumbnailFailurePageSize {
+		page.Failures = page.Failures[:thumbnailFailurePageSize]
+		last := page.Failures[len(page.Failures)-1]
+		page.Next = &ThumbnailFailureCursor{UpdatedAt: last.UpdatedAt, Path: last.Path}
+	}
+	return page, rows.Err()
 }
 
-func (m *Manager) DismissThumbnailFailure(ctx context.Context, id string, updatedAt time.Time) error {
+func (m *Manager) DismissThumbnailFailure(ctx context.Context, id string, updatedAt time.Time) (string, error) {
 	if m.store == nil {
-		return nil
+		return "", nil
 	}
-	_, err := m.store.db.ExecContext(ctx, `DELETE FROM thumbnail_failures WHERE id = ? AND updated_at <= ?`, id, updatedAt.UnixNano())
-	return err
+	var path string
+	err := m.store.db.QueryRowContext(ctx, `DELETE FROM thumbnail_failures WHERE id = ? AND updated_at <= ? RETURNING path`, id, updatedAt.UnixNano()).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return path, err
 }

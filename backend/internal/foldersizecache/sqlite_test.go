@@ -2,12 +2,57 @@ package foldersizecache
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestSQLiteTrimCountsLegacyRowsAndEvictsOnlyExcess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sizes.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, err = db.Exec(`CREATE TABLE folder_sizes (
+path TEXT PRIMARY KEY, size INTEGER NOT NULL, calculated_at INTEGER NOT NULL,
+directory_modified INTEGER NOT NULL, incomplete INTEGER NOT NULL
+) WITHOUT ROWID;
+INSERT INTO folder_sizes VALUES ('/a', 1, ?, 0, 0), ('/b', 2, ?, 0, 0), ('/expired', 3, ?, 0, 0)`,
+		now.Add(-time.Hour).UnixNano(), now.UnixNano(), now.Add(-48*time.Hour).UnixNano())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	cache, err := OpenSQLite(ctx, path, Policy{MaxEntries: 2, FreshFor: time.Hour, RetainFor: 24 * time.Hour, DirectSQLite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	for _, updates := range [][]Update{
+		{{Path: "/b", Entry: Entry{Size: 20, CalculatedAt: now}}},
+		{{Path: "/c", Entry: Entry{Size: 30, CalculatedAt: now.Add(time.Second)}}},
+		{{Path: "/stale", Entry: Entry{Size: 99, CalculatedAt: now.Add(-2 * time.Hour)}}},
+	} {
+		if err := cache.Persist(ctx, updates); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := cache.Lookup(ctx, []string{"/a", "/b", "/c", "/expired", "/stale"}, now)
+	if err != nil || len(result) != 2 || result["/b"].Size != 20 || result["/c"].Size != 30 {
+		t.Fatalf("cached=%+v, err=%v", result, err)
+	}
+	var total int
+	if err := cache.sqlite.QueryRow("SELECT total FROM folder_size_count").Scan(&total); err != nil || total != 2 {
+		t.Fatalf("total=%d, err=%v", total, err)
+	}
+}
 
 func TestDirectSQLiteReadsExistingRowsInBatchesWithoutPreloading(t *testing.T) {
 	ctx := t.Context()

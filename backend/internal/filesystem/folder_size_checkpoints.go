@@ -31,7 +31,7 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 		}
 		for {
 			select {
-			case <-job.ctx.Done():
+			case <-job.checkpointCtx.Done():
 				return
 			case update, ok := <-updates:
 				if !ok {
@@ -49,12 +49,27 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 		}
 	}()
 	checkpoint := func(path string, entry foldersizecache.Entry) {
+		s.folderSizeMu.Lock()
+		manual := false
+		now := time.Now()
+		for _, lease := range job.leases {
+			if lease.cacheDescendants && now.Before(lease.until) {
+				manual = true
+				break
+			}
+		}
+		// A completed subtree may arrive at the callback as its manual lease is cancelled.
+		manual = manual || job.flushOnCancel
+		s.folderSizeMu.Unlock()
+		if !manual {
+			return
+		}
 		// An invalidation or another scan after this scan began must win over
 		// its partial results, regardless of when a batch reaches SQLite.
 		entry.CalculatedAt, entry.Successful = started, true
 		select {
 		case updates <- foldersizecache.Update{Path: path, Entry: entry, NotAfter: started}:
-		case <-job.ctx.Done():
+		case <-job.checkpointCtx.Done():
 		}
 	}
 	finish := func() {
@@ -67,18 +82,7 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, started time.Time, batch []foldersizecache.Update) {
 	now := time.Now()
 	s.folderSizeMu.Lock()
-	if s.folderSizePending[root] != job || job.ctx.Err() != nil {
-		s.folderSizeMu.Unlock()
-		return
-	}
-	manual := false
-	for _, lease := range job.leases {
-		if lease.cacheDescendants && now.Before(lease.until) {
-			manual = true
-			break
-		}
-	}
-	if !manual {
+	if s.folderSizePending[root] != job || job.checkpointCtx.Err() != nil {
 		s.folderSizeMu.Unlock()
 		return
 	}
@@ -104,8 +108,8 @@ func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, 
 	if len(persisted) == 0 {
 		return
 	}
-	if err := cache.Persist(job.ctx, persisted); err != nil {
-		if job.ctx.Err() == nil {
+	if err := cache.Persist(job.checkpointCtx, persisted); err != nil {
+		if job.checkpointCtx.Err() == nil {
 			slog.Warn("persist folder-size checkpoints", "err", err)
 		}
 		return
@@ -116,7 +120,7 @@ func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, 
 	// Preload mode only advertises a checkpoint after the disk commit.
 	s.folderSizeMu.Lock()
 	defer s.folderSizeMu.Unlock()
-	if s.folderSizePending[root] != job || job.ctx.Err() != nil {
+	if s.folderSizePending[root] != job || job.checkpointCtx.Err() != nil {
 		return
 	}
 	now = time.Now()

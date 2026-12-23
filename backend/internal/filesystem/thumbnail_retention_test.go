@@ -6,6 +6,25 @@ import (
 	"time"
 )
 
+func TestDismissingThumbnailFailureClearsOlderVariants(t *testing.T) {
+	now := time.Now()
+	q := &videoThumbnailQueue{jobs: map[string]*videoThumbnailJob{}, ids: map[string]*videoThumbnailJob{}}
+	add := func(id, path, state string, at time.Time) {
+		job := &videoThumbnailJob{view: VideoThumbnailJob{ID: id, Path: path, State: state, UpdatedAt: at}}
+		q.jobs[id], q.ids[id] = job, job
+	}
+	add("old", "/Files/video.mp4", "failed", now.Add(-time.Second))
+	add("selected", "/Files/video.mp4", "failed", now)
+	add("new", "/Files/video.mp4", "failed", now.Add(time.Second))
+	add("active", "/Files/video.mp4", "generating", now)
+	add("other", "/Files/other.mp4", "failed", now)
+	s := &Service{videoQueue: q}
+	s.DismissVideoThumbnailFailures("/Files/video.mp4", now)
+	if len(q.jobs) != 3 || len(q.ids) != 3 || q.ids["new"] == nil || q.ids["active"] == nil || q.ids["other"] == nil {
+		t.Fatalf("unexpected job IDs after dismissal: %v", q.ids)
+	}
+}
+
 func TestFailedThumbnailHistoryIsBoundedAndRetriesRespectCapacity(t *testing.T) {
 	q := newVideoThumbnailQueue(&Service{}, ThumbnailOptions{MaxQueued: 2, VideoTimeout: time.Minute})
 	t.Cleanup(q.close)

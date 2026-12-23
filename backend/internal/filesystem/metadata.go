@@ -57,6 +57,9 @@ type folderSizeJob struct {
 	leases           map[string]folderSizeLease
 	timer            *time.Timer
 	cacheDescendants bool
+	checkpointCtx    context.Context
+	stopCheckpoints  context.CancelFunc
+	flushOnCancel    bool
 }
 
 type folderSizeLease struct {
@@ -330,6 +333,9 @@ func (s *Service) folderSize(ctx context.Context, abs string, modified time.Time
 			leases = job.leases
 		}
 		job = &folderSizeJob{ctx: jobCtx, cancel: cancel, leases: leases, cacheDescendants: options.cacheDescendants}
+		if job.cacheDescendants {
+			job.checkpointCtx, job.stopCheckpoints = context.WithCancel(s.folderSizeContext)
+		}
 		s.folderSizePending[abs] = job
 		s.folderSizeWait.Add(1)
 		go s.calculateAndCacheFolderSize(abs, job)
@@ -353,6 +359,9 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	stop := context.AfterFunc(s.folderSizeContext, job.cancel)
 	defer stop()
 	defer job.cancel()
+	if job.stopCheckpoints != nil {
+		defer job.stopCheckpoints()
+	}
 	var sizes map[string]foldersizecache.Entry
 	var err error
 	var started time.Time
@@ -639,9 +648,10 @@ func (s *Service) CancelFolderSizeLease(lease string) {
 	s.folderSizeMu.Lock()
 	defer s.folderSizeMu.Unlock()
 	for _, job := range s.folderSizePending {
-		if _, exists := job.leases[lease]; exists {
+		if removed, exists := job.leases[lease]; exists {
 			delete(job.leases, lease)
 			if len(job.leases) == 0 {
+				job.flushOnCancel = removed.cacheDescendants
 				job.cancel()
 			}
 		}
@@ -685,6 +695,9 @@ func (s *Service) InvalidateFolderSizes(paths ...string) {
 	for cached, job := range s.folderSizePending {
 		for _, path := range changed {
 			if isSameOrDescendant(cached, path) || direct && isSameOrDescendant(path, cached) {
+				if job.stopCheckpoints != nil {
+					job.stopCheckpoints()
+				}
 				job.cancel()
 				break
 			}
