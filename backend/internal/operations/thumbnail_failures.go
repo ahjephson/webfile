@@ -7,7 +7,6 @@ import (
 	"webfile/internal/clienterror"
 )
 
-const thumbnailFailureLimit = 200
 const thumbnailFailureLifetime = 30 * 24 * time.Hour
 
 type ThumbnailFailure struct {
@@ -39,12 +38,6 @@ ON CONFLICT(path) DO UPDATE SET id = excluded.id, phase = excluded.phase, error 
     updated_at = excluded.updated_at, occurrences = thumbnail_failures.occurrences + 1
 WHERE excluded.updated_at > thumbnail_failures.updated_at`,
 		failure.Path, failure.ID, failure.Phase, clienterror.Stored(failure.Error), failure.UpdatedAt.UnixNano()); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`
-DELETE FROM thumbnail_failures WHERE path IN (
-    SELECT path FROM thumbnail_failures ORDER BY updated_at DESC LIMIT -1 OFFSET ?
-)`, thumbnailFailureLimit); err != nil {
 		return err
 	}
 	return tx.Commit()

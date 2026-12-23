@@ -67,14 +67,15 @@ func TestThumbnailFailureHistoryRetention(t *testing.T) {
 	}
 	defer manager.Close(t.Context())
 	now := time.Now()
-	for index := 0; index <= thumbnailFailureLimit; index++ {
+	const recentFailures = 201
+	for index := 0; index < recentFailures; index++ {
 		failure := ThumbnailFailure{Path: fmt.Sprintf("/Files/%d.mp4", index), UpdatedAt: now.Add(time.Duration(index) * time.Millisecond)}
 		if err := manager.RecordThumbnailFailure(failure); err != nil {
 			t.Fatal(err)
 		}
 	}
 	failures, err := manager.ListThumbnailFailures(t.Context())
-	if err != nil || len(failures) != thumbnailFailureLimit || failures[0].Path != "/Files/200.mp4" || failures[len(failures)-1].Path != "/Files/1.mp4" {
+	if err != nil || len(failures) != recentFailures || failures[0].Path != "/Files/200.mp4" || failures[len(failures)-1].Path != "/Files/0.mp4" {
 		t.Fatalf("retained %d failures, err=%v", len(failures), err)
 	}
 	if _, err := manager.store.db.Exec(`UPDATE thumbnail_failures SET updated_at = ?`, now.Add(-31*24*time.Hour).UnixNano()); err != nil {
@@ -83,5 +84,12 @@ func TestThumbnailFailureHistoryRetention(t *testing.T) {
 	failures, err = manager.ListThumbnailFailures(t.Context())
 	if err != nil || len(failures) != 0 {
 		t.Fatalf("expired failures=%+v err=%v", failures, err)
+	}
+	if err := manager.RecordThumbnailFailure(ThumbnailFailure{Path: "/Files/new.mp4", UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	var stored int
+	if err := manager.store.db.QueryRow(`SELECT COUNT(*) FROM thumbnail_failures`).Scan(&stored); err != nil || stored != 1 {
+		t.Fatalf("stored %d failures after expiry cleanup, err=%v", stored, err)
 	}
 }
