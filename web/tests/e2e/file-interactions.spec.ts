@@ -810,6 +810,8 @@ test('the bottom bar opens About and refreshes folder size diagnostics', async (
 })
 
 test('settings persist appearance, editor defaults, and copy chunk size', async ({ page }) => {
+  // This test exercises all three groups of settings in a single dialog.
+  test.setTimeout(60_000)
   let preferences: Record<string, unknown> = {
     view_mode: 'list',
     grid_size: 'medium',
@@ -1810,7 +1812,17 @@ test('misleading jpg content opens as detected text rather than an image', async
   await expect(page.getByLabel('File preview')).toHaveCount(0)
 })
 
+function stubCompactEditorPreferences(page: Page) {
+  // The editor tests share a worker, whose persisted preferences can differ from these defaults.
+  return page.route('**/api/preferences', route => route.fulfill({
+    json: route.request().method() === 'PUT'
+      ? route.request().postDataJSON()
+      : { view_mode: 'list', editor_toolbar: 'compact' },
+  }))
+}
+
 test('the detected editor language can be searched and overridden', async ({ page }) => {
+  await stubCompactEditorPreferences(page)
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {
       path: '/',
@@ -1852,6 +1864,7 @@ test('the detected editor language can be searched and overridden', async ({ pag
 })
 
 test('the text editor can switch between compact and rich toolbars', async ({ page }) => {
+  await stubCompactEditorPreferences(page)
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {
       path: '/',
@@ -1940,6 +1953,7 @@ test('the find and replace widget overlays the editor without moving file conten
 })
 
 test('Markdown preview renders a sanitized live split view with relative images', async ({ page }) => {
+  await stubCompactEditorPreferences(page)
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {
       path: '/docs',
