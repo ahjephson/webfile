@@ -329,11 +329,19 @@ function statusClass(row: Row) {
     :content-style="{ display: 'flex', flexDirection: 'column', flex: '1', minHeight: '0', overflow: 'hidden' }"
     @update:visible="emit('update:visible', $event)">
     <div class="flex min-h-0 flex-1 flex-col gap-3">
-      <div class="flex gap-2 border-b border-zinc-800 pb-2" role="group" aria-label="Tasks view">
-        <Button label="Task history" icon="pi pi-history" size="small" severity="secondary" :outlined="state.tab === 'history'"
-          :text="state.tab !== 'history'" :aria-pressed="state.tab === 'history'" @click="selectTab('history')" />
-        <Button label="Jobs" icon="pi pi-cog" size="small" severity="secondary" :outlined="state.tab === 'jobs'"
-          :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
+      <div class="flex items-center justify-between gap-2 border-b border-zinc-800 pb-2">
+        <div class="flex gap-2" role="group" aria-label="Tasks view">
+          <Button label="Task history" icon="pi pi-history" size="small" severity="secondary" :outlined="state.tab === 'history'"
+            :text="state.tab !== 'history'" :aria-pressed="state.tab === 'history'" @click="selectTab('history')" />
+          <Button label="Jobs" icon="pi pi-cog" size="small" severity="secondary" :outlined="state.tab === 'jobs'"
+            :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
+        </div>
+        <Button v-if="state.tab === 'jobs' && matchingFailures.length" v-tooltip.top="'Remove failed jobs'"
+          severity="secondary" text size="small" class="shrink-0" aria-label="Remove failed jobs"
+          :disabled="loadingFailures || loadError" @click="confirmRemoveFailedJobs">
+          <i class="pi pi-trash" aria-hidden="true" />
+          <span class="hidden sm:inline">Remove failed jobs</span>
+        </Button>
       </div>
 
       <div class="flex-wrap items-center gap-2" :class="selected && view.detail ? 'hidden sm:flex' : 'flex'">
@@ -350,9 +358,6 @@ function statusClass(row: Row) {
         </select>
         <Button v-if="state.tab === 'history' && history.length" v-tooltip.top="'Clear task history'" icon="pi pi-trash"
           severity="secondary" text size="small" aria-label="Clear task history" @click="emit('clear-history')" />
-        <Button v-if="state.tab === 'jobs' && matchingFailures.length" label="Remove failed jobs" icon="pi pi-trash"
-          severity="secondary" text size="small" aria-label="Remove failed jobs" :disabled="loadingFailures || loadError"
-          @click="confirmRemoveFailedJobs" />
       </div>
 
       <div v-if="state.tab === 'jobs' && loadError" class="flex items-center gap-2 text-sm" role="status">

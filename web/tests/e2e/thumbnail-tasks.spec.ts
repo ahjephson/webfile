@@ -42,9 +42,19 @@ test('bulk removal confirms the count and removes only failed jobs matching the 
   const jobs = await openJobs(page)
   const search = jobs.getByRole('searchbox', { name: 'Search tasks and jobs' })
   const status = jobs.getByLabel('Filter by status')
+  const sort = jobs.getByLabel('Sort by date')
   await search.fill('/Files/Media/')
-  await status.selectOption('attention')
   const action = jobs.getByRole('button', { name: 'Remove failed jobs', exact: true })
+  await expect(action).toBeVisible()
+  const filterLayout = () => Promise.all([search, status, sort].map(control => control.evaluate(element => {
+    const field = element as HTMLElement
+    return [field.offsetLeft, field.offsetTop, field.offsetWidth, field.offsetHeight]
+  })))
+  const filtersWithAction = await filterLayout()
+  await status.selectOption('active')
+  await expect(action).toHaveCount(0)
+  expect(await filterLayout()).toEqual(filtersWithAction)
+  await status.selectOption('attention')
   const confirmation = page.getByRole('alertdialog', { name: 'Remove failed jobs', exact: true })
   await action.click()
   await expect(confirmation).toContainText('2 failed jobs matching the current filters')
