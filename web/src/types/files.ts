@@ -251,3 +251,9 @@ export interface ThumbnailFailure {
   updated_at: string
   occurrences: number
 }
+
+export interface FailedJobRef {
+  kind: 'calculate_size' | 'video_thumbnail'
+  id: string
+  updated_at: string
+}

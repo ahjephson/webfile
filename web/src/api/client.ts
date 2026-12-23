@@ -11,6 +11,7 @@ import type {
   UploadSession,
   VideoThumbnailJob,
   ThumbnailFailure,
+  FailedJobRef,
   SearchRequest,
   SearchUpdate,
   ConflictDecision,
@@ -543,6 +544,15 @@ export const api = {
   removeOperationHistory(id: string) {
     return request<{ removed: boolean }>(`/api/fs/operations/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    })
+  },
+
+  removeFailedJobs(jobs: FailedJobRef[], signal: AbortSignal) {
+    return request<{ removed: FailedJobRef[] }>('/api/fs/jobs/remove-failures', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jobs }),
+      signal,
     })
   },
 

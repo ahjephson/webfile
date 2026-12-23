@@ -2,11 +2,13 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
+import { useToast } from 'primevue/usetoast'
 import Dialog from './AppDialog.vue'
 import OperationDetails from './OperationDetails.vue'
 import { api } from '@/api/client'
+import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
-import type { FileOperation, ThumbnailFailure, VideoThumbnailJob } from '@/types/files'
+import type { FailedJobRef, FileOperation, ThumbnailFailure, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, operationLabel, operationStateLabel } from '@/utils/workItems'
 
 type Tab = 'history' | 'jobs'
@@ -41,7 +43,10 @@ const emit = defineEmits<{
   'cancel-job': [operation: FileOperation]
   'cancel-thumbnail': [id: string]
   'refresh-thumbnails': []
+  'removed-failed-jobs': [jobs: FailedJobRef[]]
 }>()
+const confirm = useAppConfirm()
+const toast = useToast()
 
 function loadState(): State {
   function view(saved?: Partial<View>): View {
@@ -70,6 +75,7 @@ const loadError = ref(false)
 const dismissError = ref('')
 let failuresRequest: AbortController | undefined
 let dismissRequest: AbortController | undefined
+let bulkRemoveRequest: AbortController | undefined
 const dismissing = ref(false)
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let undoTimer: ReturnType<typeof setInterval> | undefined
@@ -158,6 +164,57 @@ const rows = computed(() => {
     return oldestFirst ? difference : -difference
   })
 })
+const matchingFailures = computed(() => state.value.tab === 'jobs' ? rows.value.filter(row => row.status === 'failed') : [])
+
+function confirmRemoveFailedJobs(event: MouseEvent) {
+  const jobs: FailedJobRef[] = matchingFailures.value.map(row => 'operation' in row
+    ? { kind: 'calculate_size', id: row.operation.id, updated_at: row.operation.updated_at }
+    : { kind: 'video_thumbnail', id: row.thumbnail.id, updated_at: row.thumbnail.updated_at })
+  if (!jobs.length) return
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  let offset = 0
+  let removedCount = 0
+  confirm.require({
+    header: 'Remove failed jobs',
+    message: jobs.length === 1
+      ? 'Remove the 1 failed job matching the current filters from history?'
+      : `Remove the ${jobs.length.toLocaleString()} failed jobs matching the current filters from history?`,
+    icon: 'pi pi-exclamation-triangle',
+    rejectLabel: 'Cancel',
+    acceptLabel: 'Remove',
+    acceptProps: { severity: 'danger' },
+    accept: async () => {
+      if (!props.visible) return
+      const controller = new AbortController()
+      bulkRemoveRequest = controller
+      const batchSize = 1000
+      try {
+        for (; offset < jobs.length; offset += batchSize) {
+          const { removed } = await api.removeFailedJobs(jobs.slice(offset, offset + batchSize), controller.signal)
+          if (controller.signal.aborted) return
+          removedCount += removed.length
+          const thumbnailVersions = new Map(removed.filter(job => job.kind === 'video_thumbnail').map(job => [job.id, job.updated_at]))
+          failures.value = failures.value.filter(failure => thumbnailVersions.get(failure.id) !== failure.updated_at)
+          emit('removed-failed-jobs', removed)
+        }
+        toast.add({
+          severity: removedCount ? 'success' : 'info',
+          summary: removedCount === 1 ? '1 failed job removed' : `${removedCount.toLocaleString()} failed jobs removed`,
+          detail: removedCount < jobs.length ? 'Some selected failures were unavailable or had changed.' : undefined,
+          life: 3500,
+        })
+      } catch (err) {
+        if (!controller.signal.aborted) throw err
+      } finally {
+        if (!controller.signal.aborted) {
+          emit('refresh-thumbnails')
+          refreshFailures()
+        }
+      }
+    },
+  })
+}
+
 const selected = computed(() => rows.value.find(row => row.key === view.value.selection))
 const selectedOperation = computed(() => selected.value && 'operation' in selected.value ? selected.value.operation : undefined)
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
@@ -193,6 +250,7 @@ watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
     refreshFailures()
   } else {
     failuresRequest?.abort()
+    bulkRemoveRequest?.abort()
     clearTimeout(refreshTimer)
     clearInterval(undoTimer)
     undoTimer = undefined
@@ -213,6 +271,7 @@ watch(state, () => {
 onBeforeUnmount(() => {
   failuresRequest?.abort()
   dismissRequest?.abort()
+  bulkRemoveRequest?.abort()
   clearTimeout(refreshTimer)
   clearInterval(undoTimer)
 })
@@ -291,6 +350,9 @@ function statusClass(row: Row) {
         </select>
         <Button v-if="state.tab === 'history' && history.length" v-tooltip.top="'Clear task history'" icon="pi pi-trash"
           severity="secondary" text size="small" aria-label="Clear task history" @click="emit('clear-history')" />
+        <Button v-if="state.tab === 'jobs' && matchingFailures.length" label="Remove failed jobs" icon="pi pi-trash"
+          severity="secondary" text size="small" aria-label="Remove failed jobs" :disabled="loadingFailures || loadError"
+          @click="confirmRemoveFailedJobs" />
       </div>
 
       <div v-if="state.tab === 'jobs' && loadError" class="flex items-center gap-2 text-sm" role="status">

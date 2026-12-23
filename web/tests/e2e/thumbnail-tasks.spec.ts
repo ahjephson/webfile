@@ -6,6 +6,67 @@ const queued = {
   cancellable: true, queue_position: 2, updated_at: '2000-01-01T00:00:00.000000001Z',
 }
 
+test('bulk removal confirms the count and removes only failed jobs matching the filters', async ({ page }) => {
+  const timestamp = '2026-12-20T00:00:00.123456789Z'
+  const scan = (id: string, path: string, state: string) => ({
+    id, kind: 'calculate_size', sources: [path], destination: '', state, started_at: timestamp, updated_at: timestamp,
+    progress_done: 0, progress_total: 0, cancellable: state === 'running',
+  })
+  const failure = (id: string, path: string) => ({ id, path, phase: 'probing', error: 'Could not read the video duration.', updated_at: timestamp, occurrences: 1 })
+  let operations = [
+    scan('match-scan', '/Files/Media/folder', 'failed'),
+    scan('interrupted', '/Files/Media/interrupted folder', 'interrupted'),
+    scan('active', '/Files/Media/active folder', 'running'),
+    scan('completed', '/Files/Media/completed folder', 'completed'),
+  ]
+  let failures = [failure('match-video', '/Files/Media/video.mp4'), failure('other-video', '/Files/Other/video.mp4')]
+  let removals = 0
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/Files', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations } }))
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
+  await page.route('**/api/fs/thumbnails/failures', route => route.fulfill({ json: { failures } }))
+  await page.route('**/api/fs/jobs/remove-failures', route => {
+    removals++
+    expect(route.request().method()).toBe('POST')
+    const { jobs } = route.request().postDataJSON()
+    expect(jobs).toEqual([
+      { kind: 'calculate_size', id: 'match-scan', updated_at: timestamp },
+      { kind: 'video_thumbnail', id: 'match-video', updated_at: timestamp },
+    ])
+    operations = operations.filter(operation => operation.id !== 'match-scan')
+    failures = failures.filter(item => item.id !== 'match-video')
+    return route.fulfill({ json: { removed: jobs } })
+  })
+
+  await page.goto('/')
+  const jobs = await openJobs(page)
+  const search = jobs.getByRole('searchbox', { name: 'Search tasks and jobs' })
+  const status = jobs.getByLabel('Filter by status')
+  await search.fill('/Files/Media/')
+  await status.selectOption('attention')
+  const action = jobs.getByRole('button', { name: 'Remove failed jobs', exact: true })
+  const confirmation = page.getByRole('alertdialog', { name: 'Remove failed jobs', exact: true })
+  await action.click()
+  await expect(confirmation).toContainText('2 failed jobs matching the current filters')
+  await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(action).toBeFocused()
+  expect(removals).toBe(0)
+
+  await action.click()
+  await confirmation.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(confirmation).toBeHidden()
+  await expect(page.getByText('2 failed jobs removed', { exact: true })).toBeVisible()
+  await expect(taskRow(jobs, 'Calculate size interrupted folder')).toBeVisible()
+  await expect(action).toHaveCount(0)
+  await search.fill('')
+  await status.selectOption('all')
+  await expect(taskRow(jobs, '/Files/Other/video.mp4')).toBeVisible()
+  await expect(taskRow(jobs, '/Files/Media/video.mp4')).toHaveCount(0)
+  await expect(taskRow(jobs, '/Files/Media/folder')).toHaveCount(0)
+  await expect(taskRow(jobs, 'Calculate size active folder')).toBeVisible()
+  await expect(taskRow(jobs, 'Calculate size completed folder')).toBeVisible()
+})
+
 test('cancelling a stale queued thumbnail refreshes a job that has already finished', async ({ page }) => {
   let finished = false
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/Files', entries: [], single_root_path: '/Files' } }))

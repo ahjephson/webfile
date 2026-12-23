@@ -11,7 +11,7 @@ import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useToast } from 'primevue/usetoast'
 import { api, type PreparedUpload } from '@/api/client'
 import { appPath } from '@/base'
-import type { CompressionOptions, ConflictDecision, FileDetails, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
+import type { CompressionOptions, ConflictDecision, FailedJobRef, FileDetails, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
 import { defaultPreferences, normalizePreferences, type UserPreferences } from '@/preferences'
 import { isEntryVisible } from '@/utils/entryVisibility'
@@ -308,6 +308,7 @@ const {
   undo: undoFileOperation,
   clearHistory: clearFinishedOperations,
   removeHistory: removeFinishedOperation,
+  forgetFailedJobs,
 } = useFileOperations(onOperationTerminal)
 
 const conflictOperation = computed(() => operations.value.find(operation => operation.id === conflictOperationId.value && operation.state === 'awaiting_input' && operation.input)
@@ -412,6 +413,11 @@ async function loadThumbnailJobs() {
 
 function updateThumbnailJob(job: VideoThumbnailJob) {
   workspace.thumbnails.update(job)
+}
+
+function forgetRemovedJobs(removed: FailedJobRef[]) {
+  forgetFailedJobs(removed)
+  workspace.thumbnails.forgetFailedJobs(removed)
 }
 
 async function cancelThumbnailJob(id: string) {
@@ -2479,7 +2485,7 @@ function operationLabel(value: string) {
     <TasksDialog v-if="isPrimary" :key="taskViewStorageKey" v-model:visible="workspace.tasksVisible.value"
       :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
       @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
-      @refresh-thumbnails="loadThumbnailJobs"
+      @refresh-thumbnails="loadThumbnailJobs" @removed-failed-jobs="forgetRemovedJobs"
       @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
   </section>
 </template>

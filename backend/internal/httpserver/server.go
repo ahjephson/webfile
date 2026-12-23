@@ -105,6 +105,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fs/thumbnails/jobs", s.listThumbnailJobs)
 	s.mux.HandleFunc("GET /api/fs/thumbnails/failures", s.listThumbnailFailures)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/failures/{id}", s.dismissThumbnailFailure)
+	s.mux.HandleFunc("POST /api/fs/jobs/remove-failures", s.removeFailedJobs)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/jobs/{id}", s.cancelThumbnailJob)
 	s.mux.HandleFunc("GET /api/fs/details", s.details)
 	s.mux.HandleFunc("GET /api/fs/diagnostics/folder-sizes", func(w http.ResponseWriter, r *http.Request) {
