@@ -621,9 +621,12 @@ export const api = {
     return { jobs: arrayOrEmpty(response.jobs) }
   },
 
-  thumbnailFailures(options: { query: string; oldestFirst: boolean; cursor?: ThumbnailFailureCursor; asOf?: string }, signal: AbortSignal) {
+  thumbnailFailures(options: { query: string; locale: string; oldestFirst: boolean; cursor?: ThumbnailFailureCursor; asOf?: string }, signal: AbortSignal) {
     const search = new URLSearchParams()
-    if (options.query) search.set('search', options.query)
+    if (options.query) {
+      search.set('search', options.query)
+      search.set('locale', options.locale)
+    }
     if (options.oldestFirst) search.set('oldest_first', 'true')
     if (options.cursor) {
       search.set('cursor_at', options.cursor.updated_at)

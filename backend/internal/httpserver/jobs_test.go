@@ -112,7 +112,7 @@ func TestRemoveJobHistoryOnlyRemovesConfirmedFinishedVersions(t *testing.T) {
 			t.Errorf("unexpected removal of %q", id)
 		}
 	}
-	page, err := reopened.ListThumbnailFailures(t.Context(), "", false, nil, time.Time{})
+	page, err := reopened.ListThumbnailFailures(t.Context(), "", "", false, nil, time.Time{})
 	failures := page.Failures
 	if err != nil || len(failures) != 1 || failures[0].ID != "retried-video" {
 		t.Fatalf("remaining thumbnail failures: %+v, err=%v", failures, err)

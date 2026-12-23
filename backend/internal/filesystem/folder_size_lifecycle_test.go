@@ -518,6 +518,53 @@ func TestBufferedFolderSizeCheckpointsDistinguishCancellationFromInvalidation(t 
 	}
 }
 
+func TestCancelledPreloadCheckpointCannotPublishAfterChildInvalidation(t *testing.T) {
+	root := t.TempDir()
+	parent, child := filepath.Join(root, "parent"), filepath.Join(root, "parent", "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := foldersizecache.DefaultOptions().Policy()
+	database := filepath.Join(t.TempDir(), "sizes.db")
+	cache, err := foldersizecache.OpenSQLite(t.Context(), database, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
+	t.Cleanup(s.Close)
+	scanCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	checkpointCtx, stop := context.WithCancel(s.folderSizeContext)
+	defer stop()
+	now := time.Now()
+	job := &folderSizeJob{ctx: scanCtx, cancel: cancel, cacheDescendants: true, checkpointCtx: checkpointCtx, stopCheckpoints: stop,
+		leases: map[string]folderSizeLease{"manual": {until: now.Add(time.Minute), cacheDescendants: true}}}
+	s.folderSizeMu.Lock()
+	s.folderSizePending[parent] = job
+	s.folderSizeMu.Unlock()
+	s.CancelFolderSizeLease("manual")
+	s.InvalidateFolderSizes("/Files/parent/child")
+	// The writer may receive the already-buffered batch after both requests.
+	s.publishFolderSizeCheckpoints(parent, job, now, []foldersizecache.Update{
+		{Path: child, Entry: foldersizecache.Entry{Size: 8, CalculatedAt: now, Successful: true}},
+	})
+	if _, ok := cache.Get(child, time.Now()); ok {
+		t.Fatal("invalidated checkpoint appeared in the memory index")
+	}
+	reopened, err := foldersizecache.OpenSQLite(t.Context(), database, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, ok := reopened.Get(child, time.Now()); ok {
+		t.Fatal("invalidated checkpoint was written to SQLite")
+	}
+}
+
 func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
 	s, root := testService(t)
 	folder := filepath.Join(root, "folder")

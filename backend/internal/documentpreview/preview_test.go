@@ -200,6 +200,38 @@ func TestWorkbookChartFallsBackWhenSavedCategoriesAreIncomplete(t *testing.T) {
 	}
 }
 
+func TestWorkbookChartKeepsSavedPointsWhenWorksheetFallbackIsIncomplete(t *testing.T) {
+	categories := chartData{Strings: chartRef{
+		Formula: "Sheet1!A1:A2", Strings: []chartPoint{{Value: "Saved January"}},
+	}}
+	values := chartData{Numbers: chartRef{
+		Formula: "Sheet1!B1:B2", Numbers: []chartPoint{{Value: "70"}, {Index: 1, Value: "80"}},
+	}}
+	for _, test := range []struct {
+		name string
+		rows [][]any
+	}{
+		{name: "missing value", rows: [][]any{{"January", 10}, {"February", ""}}},
+		{name: "missing label", rows: [][]any{{"January", 10}, {"", 20}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			book := excelize.NewFile()
+			defer book.Close()
+			for index, row := range test.rows {
+				if err := book.SetSheetRow("Sheet1", fmt.Sprintf("A%d", index+1), &row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lookup := chartLookup{ctx: t.Context(), book: book, rowsLeft: maxChartLookupRows}
+			labels, points, partial := lookup.seriesPoints(categories, values)
+			if !partial || len(labels) != 1 || labels[0] != "Saved January" ||
+				len(points) != 2 || points[0] == nil || points[1] == nil || *points[0] != 70 || *points[1] != 80 {
+				t.Fatalf("labels=%v, points=%v, partial=%v", labels, points, partial)
+			}
+		})
+	}
+}
+
 func TestChartValueFormatsPreserveCurrency(t *testing.T) {
 	for _, tc := range []struct {
 		format, kind, currency string

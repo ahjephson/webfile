@@ -694,7 +694,7 @@ func (s *Service) InvalidateFolderSizes(paths ...string) {
 	}
 	for cached, job := range s.folderSizePending {
 		for _, path := range changed {
-			if isSameOrDescendant(cached, path) || direct && isSameOrDescendant(path, cached) {
+			if isSameOrDescendant(cached, path) || (direct || job.cacheDescendants) && isSameOrDescendant(path, cached) {
 				if job.stopCheckpoints != nil {
 					job.stopCheckpoints()
 				}

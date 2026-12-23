@@ -45,13 +45,14 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 	s := &Server{files: files, uploads: uploads, watch: watchManager, extractor: extractor, ops: opManager, passwords: newPasswordBroker(), archiveDir: archiveDir, archivePreviewSlots: make(chan struct{}, 2), documentPreviewSlots: make(chan struct{}, 2), mux: http.NewServeMux()}
 	s.deferredSizes.slots = make(chan struct{}, 4)
 	if files != nil {
-		files.SetVideoThumbnailFailureRecorder(func(job filesystem.VideoThumbnailJob) {
+		files.SetVideoThumbnailFailureRecorder(func(job filesystem.VideoThumbnailJob) error {
 			err := opManager.RecordThumbnailFailure(operations.ThumbnailFailure{
 				ID: job.ID, Path: job.Path, Phase: job.FailurePhase, Error: job.Error, UpdatedAt: job.UpdatedAt,
 			})
 			if err != nil {
 				slog.Error("store thumbnail failure", "err", err)
 			}
+			return err
 		})
 	}
 	opManager.SetHistoryCleanup(func(operation operations.Operation) error {
@@ -430,7 +431,7 @@ func (s *Server) listThumbnailFailures(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = &operations.ThumbnailFailureCursor{UpdatedAt: at, Path: query.Get("cursor_path")}
 	}
-	page, err := s.ops.ListThumbnailFailures(r.Context(), query.Get("search"), query.Get("oldest_first") == "true", cursor, asOf)
+	page, err := s.ops.ListThumbnailFailures(r.Context(), query.Get("search"), query.Get("locale"), query.Get("oldest_first") == "true", cursor, asOf)
 	if err != nil {
 		slog.Error("list thumbnail failures", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not load thumbnail failures."})

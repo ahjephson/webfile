@@ -152,6 +152,61 @@ test('thumbnail jobs reconcile a lost terminal event while the modal stays open'
   await expect(taskRow(jobs, 'Video thumbnail · movie.mp4')).toHaveCount(0, { timeout: 10000 })
 })
 
+test('Jobs shows a live thumbnail failure before and after its history write', async ({ page }) => {
+  let socket: WebSocketRoute | undefined
+  const timestamp = '2026-12-20T00:00:00.000000001Z'
+  const failure = { ...queued, state: 'failed', cancellable: false, updated_at: timestamp, failure_phase: 'probing', error: 'Could not read the video duration.' }
+  let historyReady = false
+  let historyReads = 0
+  await page.routeWebSocket('**/api/fs/ws', ws => { socket = ws })
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => {
+    historyReads++
+    return route.fulfill({ json: { failures: historyReady ? [{
+      id: failure.id, path: failure.path, phase: 'probing', error: failure.error, updated_at: timestamp, occurrences: 1,
+    }] : [] } })
+  })
+  await page.route('**/api/fs/thumbnails/failures/video-job?**', route => {
+    historyReady = false
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/')
+  await expect.poll(() => !!socket).toBe(true)
+  const jobs = await openJobs(page)
+  await expect.poll(() => historyReads).toBe(1)
+  socket!.send(JSON.stringify({ type: 'thumbnail-job-updated', thumbnail_job: { ...failure, failure_history: 'pending' } }))
+  const row = taskRow(jobs, 'Video thumbnail · movie.mp4')
+  await expect(row).toBeVisible()
+  const details = await selectTask(jobs, 'Video thumbnail · movie.mp4')
+  await expect(details).toContainText(failure.error)
+  await expect.poll(() => historyReads).toBeGreaterThan(1)
+  await expect(row).toBeVisible()
+  await expect(details.getByRole('button', { name: 'Dismiss' })).toHaveCount(0)
+
+  historyReady = true
+  socket!.send(JSON.stringify({ type: 'thumbnail-job-updated', thumbnail_job: { ...failure, failure_history: 'stored' } }))
+  await expect(details.getByRole('button', { name: 'Dismiss' })).toBeVisible()
+  await expect(row).toHaveCount(1)
+  await details.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(row).toHaveCount(0)
+  const readsBeforeLateUpdate = historyReads
+  socket!.send(JSON.stringify({ type: 'thumbnail-job-updated', thumbnail_job: { ...failure, failure_history: 'pending' } }))
+  socket!.send(JSON.stringify({ type: 'thumbnail-job-updated', thumbnail_job: {
+    ...failure, id: 'marker', name: 'marker.mp4', path: '/Files/marker.mp4', failure_history: 'unavailable',
+  } }))
+  await expect(taskRow(jobs, 'Video thumbnail · marker.mp4')).toBeVisible()
+  await expect(row).toHaveCount(0)
+
+  socket!.send(JSON.stringify({ type: 'thumbnail-job-updated', thumbnail_job: {
+    ...failure, id: 'new-variant', updated_at: '2026-12-20T00:00:00.000000002Z', failure_history: 'unavailable',
+  } }))
+  await expect(row).toHaveCount(1)
+  await expect(details).toContainText('Could not save this failure to history.')
+  await expect.poll(() => historyReads).toBeGreaterThan(readsBeforeLateUpdate)
+})
+
 test('a delayed thumbnail list cannot restore queued state over a newer terminal event', async ({ page }) => {
   let socket: WebSocketRoute | undefined
   await page.routeWebSocket('**/api/fs/ws', ws => { socket = ws })

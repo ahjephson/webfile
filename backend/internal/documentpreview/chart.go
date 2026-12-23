@@ -461,6 +461,10 @@ func (l *chartLookup) seriesPoints(categories, data chartData) ([]string, []*flo
 		numbers, partial := l.readRange(data.Numbers.Formula, true)
 		values, liveNumbersPartial = parseChartNumbers(numbers), partial
 	}
+	if len(cachedValues) > 0 && (liveLabelsPartial || liveNumbersPartial ||
+		!chartLabelsCoverValues(labels, values) || !chartValuesCoverCache(values, cachedValues)) {
+		return cachedLabels, cachedValues, true
+	}
 	if len(values) > 0 && (len(labels) > 0 || len(cachedValues) == 0) {
 		return labels, values, liveLabelsPartial || liveNumbersPartial || categoryFormula != "" && len(labels) == 0
 	}
@@ -472,6 +476,15 @@ func (l *chartLookup) seriesPoints(categories, data chartData) ([]string, []*flo
 func chartLabelsCoverValues(labels []string, values []*float64) bool {
 	for index, value := range values {
 		if value != nil && (index >= len(labels) || labels[index] == "") {
+			return false
+		}
+	}
+	return true
+}
+
+func chartValuesCoverCache(values, cached []*float64) bool {
+	for index, value := range cached {
+		if value != nil && (index >= len(values) || values[index] == nil) {
 			return false
 		}
 	}

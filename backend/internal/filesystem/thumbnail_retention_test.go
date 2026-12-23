@@ -1,10 +1,70 @@
 package filesystem
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 )
+
+func TestThumbnailFailureIsVisibleWhileHistoryIsBeingSaved(t *testing.T) {
+	for _, test := range []struct {
+		status string
+		err    error
+	}{
+		{status: "stored"},
+		{status: "unavailable", err: errors.New("history write failed")},
+	} {
+		t.Run(test.status, func(t *testing.T) {
+			job := &videoThumbnailJob{
+				view:       VideoThumbnailJob{ID: "job", Path: "/Files/video.mp4", State: "settling"},
+				logicalKey: "video",
+				done:       make(chan struct{}),
+			}
+			recording, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			q := &videoThumbnailQueue{
+				jobs:        map[string]*videoThumbnailJob{job.logicalKey: job},
+				ids:         map[string]*videoThumbnailJob{job.view.ID: job},
+				subscribers: make(map[chan VideoThumbnailJob]struct{}),
+				recordFailure: func(VideoThumbnailJob) error {
+					close(recording)
+					select {
+					case <-release:
+						return test.err
+					case <-t.Context().Done():
+						return t.Context().Err()
+					}
+				},
+			}
+			updates, unsubscribe := q.subscribe()
+			defer unsubscribe()
+			go func() {
+				defer close(finished)
+				q.discardSettling(job, errors.New("bad video"))
+			}()
+			<-recording
+			pending := <-updates
+			if got := q.snapshot(); pending.FailureHistory != "pending" || len(got) != 1 || got[0] != pending {
+				t.Fatalf("pending event=%+v, snapshot=%+v", pending, got)
+			}
+			close(release)
+			<-finished
+			select {
+			case result := <-updates:
+				if result.FailureHistory != test.status || !result.UpdatedAt.Equal(pending.UpdatedAt) {
+					t.Fatalf("final event=%+v, want status %s at %v", result, test.status, pending.UpdatedAt)
+				}
+				service := &Service{videoQueue: q}
+				service.DismissVideoThumbnailFailures(result.Path, result.UpdatedAt)
+				if got := q.snapshot(); len(got) != 0 {
+					t.Fatalf("dismissed failure remained: %+v", got)
+				}
+			default:
+				t.Fatal("history completion did not publish a second event")
+			}
+		})
+	}
+}
 
 func TestDismissingThumbnailFailureClearsOlderVariants(t *testing.T) {
 	now := time.Now()

@@ -22,17 +22,18 @@ const failedThumbnailLimit = 50
 const failedThumbnailLife = 5 * time.Minute
 
 type VideoThumbnailJob struct {
-	ID            string     `json:"id"`
-	Path          string     `json:"path"`
-	Name          string     `json:"name"`
-	State         string     `json:"state"`
-	QueuePosition int        `json:"queue_position,omitempty"`
-	Error         string     `json:"error,omitempty"`
-	FailurePhase  string     `json:"failure_phase,omitempty"`
-	Cancellable   bool       `json:"cancellable"`
-	StartedAt     *time.Time `json:"started_at,omitempty"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	ID             string     `json:"id"`
+	Path           string     `json:"path"`
+	Name           string     `json:"name"`
+	State          string     `json:"state"`
+	QueuePosition  int        `json:"queue_position,omitempty"`
+	Error          string     `json:"error,omitempty"`
+	FailurePhase   string     `json:"failure_phase,omitempty"`
+	FailureHistory string     `json:"failure_history,omitempty"`
+	Cancellable    bool       `json:"cancellable"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
 }
 
 type videoThumbnailJob struct {
@@ -49,33 +50,34 @@ type videoThumbnailJob struct {
 }
 
 type videoThumbnailQueue struct {
-	service       *Service
-	workers       int
-	spawned       int
-	active        int
-	preparing     bool
-	disabled      bool
-	maxQueued     int
-	timeout       time.Duration
-	mu            sync.Mutex
-	jobs          map[string]*videoThumbnailJob
-	ids           map[string]*videoThumbnailJob
-	settling      []*videoThumbnailJob
-	queued        []*videoThumbnailJob
-	background    *videoThumbnailJob
-	subscribers   map[chan VideoThumbnailJob]struct{}
-	settleWake    chan struct{}
-	wake          chan struct{}
-	stop          chan struct{}
-	closeOnce     sync.Once
-	workerWait    sync.WaitGroup
-	retryBackoff  time.Duration
-	completedLife time.Duration
-	settleDelay   time.Duration
-	recordFailure func(VideoThumbnailJob)
+	service        *Service
+	workers        int
+	spawned        int
+	active         int
+	preparing      bool
+	disabled       bool
+	maxQueued      int
+	timeout        time.Duration
+	mu             sync.Mutex
+	jobs           map[string]*videoThumbnailJob
+	ids            map[string]*videoThumbnailJob
+	settling       []*videoThumbnailJob
+	queued         []*videoThumbnailJob
+	background     *videoThumbnailJob
+	subscribers    map[chan VideoThumbnailJob]struct{}
+	settleWake     chan struct{}
+	wake           chan struct{}
+	stop           chan struct{}
+	closeOnce      sync.Once
+	workerWait     sync.WaitGroup
+	retryBackoff   time.Duration
+	completedLife  time.Duration
+	settleDelay    time.Duration
+	recordFailure  func(VideoThumbnailJob) error
+	recentFailures map[string]VideoThumbnailJob
 }
 
-func (s *Service) SetVideoThumbnailFailureRecorder(record func(VideoThumbnailJob)) {
+func (s *Service) SetVideoThumbnailFailureRecorder(record func(VideoThumbnailJob) error) {
 	s.videoQueue.mu.Lock()
 	defer s.videoQueue.mu.Unlock()
 	s.videoQueue.recordFailure = record
@@ -85,6 +87,9 @@ func (s *Service) DismissVideoThumbnailFailures(path string, updatedAt time.Time
 	q := s.videoQueue
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if failure, ok := q.recentFailures[path]; ok && !failure.UpdatedAt.After(updatedAt) {
+		delete(q.recentFailures, path)
+	}
 	for key, job := range q.jobs {
 		if job.view.Path == path && job.view.State == "failed" && !job.view.UpdatedAt.After(updatedAt) {
 			delete(q.jobs, key)
@@ -341,12 +346,9 @@ func (q *videoThumbnailQueue) discardSettling(job *videoThumbnailJob, err error)
 	delete(q.ids, job.view.ID)
 	q.clearBackgroundLocked(job)
 	close(job.done)
-	failure, record := q.snapshotLocked(job), q.recordFailure
-	q.publishLocked(failure)
+	failure, record := q.trackFailureLocked(q.snapshotLocked(job)), q.recordFailure
 	q.mu.Unlock()
-	if record != nil {
-		record(failure)
-	}
+	q.saveFailure(failure, record)
 }
 
 func videoThumbnailLogicalKey(source thumbnailSource) string {
@@ -570,17 +572,63 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 	}
 	close(job.done)
 	view, record := q.snapshotLocked(job), q.recordFailure
-	q.publishLocked(view)
 	if state == "failed" {
+		view = q.trackFailureLocked(view)
 		q.trimFailuresLocked()
+	} else {
+		q.publishLocked(view)
 	}
 	q.mu.Unlock()
 	q.signal()
-	if state == "failed" && record != nil {
-		record(view)
+	if state == "failed" {
+		q.saveFailure(view, record)
 	}
 	if state == "ready" || state == "cancelled" {
 		time.AfterFunc(q.completedLife, func() { q.remove(job, now) })
+	}
+}
+
+func (q *videoThumbnailQueue) trackFailureLocked(view VideoThumbnailJob) VideoThumbnailJob {
+	view.FailureHistory = "pending"
+	if q.recordFailure == nil {
+		view.FailureHistory = "unavailable"
+	}
+	if q.recentFailures == nil {
+		q.recentFailures = make(map[string]VideoThumbnailJob)
+	}
+	q.recentFailures[view.Path] = view
+	q.pruneRecentFailuresLocked()
+	q.publishLocked(view)
+	return view
+}
+
+func (q *videoThumbnailQueue) saveFailure(view VideoThumbnailJob, record func(VideoThumbnailJob) error) {
+	if record == nil {
+		return
+	}
+	view.FailureHistory = "stored"
+	if err := record(view); err != nil {
+		view.FailureHistory = "unavailable"
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if current, ok := q.recentFailures[view.Path]; ok && current.ID == view.ID && current.UpdatedAt.Equal(view.UpdatedAt) {
+		q.recentFailures[view.Path] = view
+		q.publishLocked(view)
+	}
+}
+
+func (q *videoThumbnailQueue) pruneRecentFailuresLocked() {
+	var oldest VideoThumbnailJob
+	for path, failure := range q.recentFailures {
+		if time.Since(failure.UpdatedAt) >= failedThumbnailLife {
+			delete(q.recentFailures, path)
+		} else if oldest.UpdatedAt.IsZero() || failure.UpdatedAt.Before(oldest.UpdatedAt) {
+			oldest = failure
+		}
+	}
+	if len(q.recentFailures) > failedThumbnailLimit {
+		delete(q.recentFailures, oldest.Path)
 	}
 }
 
@@ -721,12 +769,18 @@ func (q *videoThumbnailQueue) cancelPath(ctx context.Context, virtualPath string
 func (q *videoThumbnailQueue) snapshot() []VideoThumbnailJob {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	jobs := make([]VideoThumbnailJob, 0, len(q.jobs))
+	q.pruneRecentFailuresLocked()
+	jobs := make([]VideoThumbnailJob, 0, len(q.jobs)+len(q.recentFailures))
 	for _, job := range q.jobs {
-		if job.view.State == "settling" {
+		if job.view.State == "settling" || job.view.State == "failed" {
 			continue
 		}
 		jobs = append(jobs, q.snapshotLocked(job))
+	}
+	for _, failure := range q.recentFailures {
+		if current := q.ids[failure.ID]; current == nil || isThumbnailTerminal(current.view.State) && !current.view.UpdatedAt.After(failure.UpdatedAt) {
+			jobs = append(jobs, failure)
+		}
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
 	return jobs

@@ -8,6 +8,7 @@ import OperationDetails from './OperationDetails.vue'
 import { api } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
+import { compareThumbnailTimestamps } from '@/composables/useThumbnailJobs'
 import type { JobHistoryRef, FileOperation, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, operationLabel, operationStateLabel } from '@/utils/workItems'
 
@@ -73,6 +74,7 @@ function loadState(): State {
 const state = ref(loadState())
 const view = computed(() => state.value[state.value.tab])
 const failures = ref<ThumbnailFailure[]>([])
+const checkedFailureVersions = ref(new Set<string>())
 const nextFailurePage = ref<ThumbnailFailureCursor>()
 const currentFailureCursor = computed(() => state.value.failureCursors.at(-1))
 const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && ['all', 'attention'].includes(state.value.jobs.filter))
@@ -88,6 +90,8 @@ let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let liveRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let undoTimer: ReturnType<typeof setInterval> | undefined
 const clock = ref(Date.now())
+const searchLocale = Intl.DateTimeFormat().resolvedOptions().locale
+const failureVersion = (job: VideoThumbnailJob) => `${job.id}:${job.updated_at}`
 
 function scheduleFailureRefresh() {
   clearTimeout(refreshTimer)
@@ -115,12 +119,14 @@ function refreshFailures() {
   failuresRequest = request
   loadingFailures.value = true
   loadError.value = false
+  const stored = new Set(props.thumbnails.filter(job => job.failure_history === 'stored').map(failureVersion))
   void api.thumbnailFailures({
-    query: state.value.jobs.query.trim(), oldestFirst: state.value.jobs.oldestFirst, cursor: currentFailureCursor.value,
+    query: state.value.jobs.query.trim(), locale: searchLocale, oldestFirst: state.value.jobs.oldestFirst, cursor: currentFailureCursor.value,
   }, request.signal).then(result => {
     if (request.signal.aborted) return
     failures.value = result.failures
     nextFailurePage.value = result.next
+    checkedFailureVersions.value = stored
   }).catch(() => {
     if (!request.signal.aborted) loadError.value = true
   }).finally(() => {
@@ -159,7 +165,7 @@ async function dismissFailure(failure: ThumbnailFailure) {
   try {
     await api.dismissThumbnailFailure(failure, request.signal)
     if (request.signal.aborted) return
-    // Keep the row in place until both sources of job data have refreshed.
+    emit('removed-job-history', [{ ...failureRef(failure), path: failure.path }])
     emit('refresh-thumbnails')
     refreshFailures()
   } catch {
@@ -198,10 +204,10 @@ function thumbnailRow(thumbnail: VideoThumbnailJob | ThumbnailFailure): Row {
 
 function filteredRows(items: Row[]) {
   const { query, filter, oldestFirst } = view.value
-  const match = query.trim().toLocaleLowerCase()
+  const match = query.trim().toLocaleLowerCase(searchLocale)
   return items.filter(row =>
     (filter === 'all' || (filter === 'active' && row.active) || (filter === 'attention' && row.attention) || (filter === 'completed' && row.completed)) &&
-    `${row.label} ${row.path}`.toLocaleLowerCase().includes(match),
+    `${row.label} ${row.path}`.toLocaleLowerCase(searchLocale).includes(match),
   ).sort((left, right) => {
     if (left.active !== right.active) return left.active ? -1 : 1
     const difference = Date.parse(left.timestamp) - Date.parse(right.timestamp)
@@ -211,6 +217,15 @@ function filteredRows(items: Row[]) {
 
 const matchingLocalJobs = computed(() => state.value.tab === 'jobs' ? filteredRows(localJobs.value) : [])
 const matchingLocalHistory = computed(() => matchingLocalJobs.value.filter(row => !row.active))
+const liveFailures = computed(() => {
+  const latest = new Map<string, VideoThumbnailJob>()
+  for (const job of props.thumbnails) {
+    if (job.state !== 'failed' || !job.failure_history) continue
+    const previous = latest.get(job.path)
+    if (!previous || compareThumbnailTimestamps(job.updated_at, previous.updated_at) > 0) latest.set(job.path, job)
+  }
+  return filteredRows([...latest.values()].filter(job => !checkedFailureVersions.value.has(failureVersion(job))).map(thumbnailRow))
+})
 const rows = computed(() => {
   if (state.value.tab === 'history') return filteredRows(history.value)
   if (!needsFailures.value) return matchingLocalJobs.value
@@ -221,8 +236,16 @@ const rows = computed(() => {
     const date = direction * Date.parse(row.timestamp)
     return row.active || date > after && date <= through
   })
-  // The server applies the same search to thumbnail pages, including Unicode filenames.
-  return [...localRows, ...failures.value.map(thumbnailRow)].sort((left, right) =>
+  const visibleFailures = new Map(failures.value.map(failure => [failure.path, thumbnailRow(failure)]))
+  for (const row of liveFailures.value) {
+    const stored = visibleFailures.get(row.path)
+    const pastCursor = !currentFailureCursor.value || direction * compareThumbnailTimestamps(row.timestamp, currentFailureCursor.value.updated_at) > 0
+    const withinPage = !nextFailurePage.value || direction * compareThumbnailTimestamps(row.timestamp, nextFailurePage.value.updated_at) <= 0
+    if (pastCursor && withinPage && (!stored || compareThumbnailTimestamps(row.timestamp, stored.timestamp) > 0)) {
+      visibleFailures.set(row.path, row)
+    }
+  }
+  return [...localRows, ...visibleFailures.values()].sort((left, right) =>
     Number(right.active) - Number(left.active) || direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp)))
 })
 const matchingHistory = computed(() => matchingLocalHistory.value.length + (needsFailures.value ? failures.value.length : 0))
@@ -240,7 +263,7 @@ async function confirmClearMatchingJobHistory(event: MouseEvent) {
       const controller = new AbortController()
       bulkRemoveRequest = controller
       preparingBulkRemoval.value = true
-      const options = { query: view.value.query.trim(), oldestFirst: view.value.oldestFirst }
+      const options = { query: view.value.query.trim(), locale: searchLocale, oldestFirst: view.value.oldestFirst }
       try {
         let cursor: ThumbnailFailureCursor | undefined
         let asOf: string | undefined
@@ -357,7 +380,7 @@ watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
   }
 })
 
-watch(() => props.thumbnails.filter(job => job.state === 'failed').map(job => job.updated_at).join(), () => {
+watch(() => props.thumbnails.filter(job => job.state === 'failed').map(job => `${failureVersion(job)}:${job.failure_history}`).join(), () => {
   scheduleLiveFailureRefresh()
 })
 
@@ -535,6 +558,7 @@ function statusClass(row: Row) {
             <template v-if="selectedThumbnail">
               <p v-if="thumbnailPhase" class="text-sm text-zinc-500">{{ thumbnailPhase }}</p>
               <p v-if="selectedThumbnail.error" class="webfile-text-error break-words text-sm">{{ selectedThumbnail.error }}</p>
+              <p v-if="'failure_history' in selectedThumbnail && selectedThumbnail.failure_history === 'unavailable'" class="text-sm text-zinc-500">Could not save this failure to history.</p>
               <p v-if="'occurrences' in selectedThumbnail && selectedThumbnail.occurrences > 1" class="text-sm text-zinc-500">Failures recorded for this file: {{ selectedThumbnail.occurrences }}</p>
               <template v-if="'occurrences' in selectedThumbnail">
                 <p v-if="dismissError === selectedThumbnail.path" role="status" class="webfile-text-error text-sm">Could not dismiss thumbnail failure.</p>

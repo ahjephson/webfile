@@ -237,6 +237,7 @@ export interface VideoThumbnailJob {
   queue_position?: number
   error?: string
   failure_phase?: string
+  failure_history?: 'pending' | 'stored' | 'unavailable'
   cancellable: boolean
   started_at?: string
   updated_at: string

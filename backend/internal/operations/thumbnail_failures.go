@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 	"modernc.org/sqlite"
 	"webfile/internal/clienterror"
 )
@@ -36,10 +38,24 @@ type ThumbnailFailurePage struct {
 }
 
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction("webfile_thumbnail_matches", 2, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		name, search := args[0].(string), args[1].(string)
-		return strings.Contains(strings.ToLower("Video thumbnail · "+path.Base(name)+" "+name), search), nil
+	sqlite.MustRegisterDeterministicScalarFunction("webfile_thumbnail_matches", 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		name, search, locale := args[0].(string), args[1].(string), args[2].(string)
+		return strings.Contains(thumbnailSearchLower(locale).String("Video thumbnail · "+path.Base(name)+" "+name), search), nil
 	})
+}
+
+func thumbnailSearchLower(locale string) cases.Caser {
+	base, _, _ := strings.Cut(locale, "-")
+	switch strings.ToLower(base) {
+	case "tr":
+		return cases.Lower(language.Turkish)
+	case "az":
+		return cases.Lower(language.Azerbaijani)
+	case "lt":
+		return cases.Lower(language.Lithuanian)
+	default:
+		return cases.Lower(language.Und)
+	}
 }
 
 func (m *Manager) RecordThumbnailFailure(failure ThumbnailFailure) error {
@@ -69,7 +85,7 @@ WHERE excluded.updated_at > thumbnail_failures.updated_at`,
 
 const thumbnailFailurePageSize = 100
 
-func (m *Manager) ListThumbnailFailures(ctx context.Context, search string, oldest bool, cursor *ThumbnailFailureCursor, asOf time.Time) (ThumbnailFailurePage, error) {
+func (m *Manager) ListThumbnailFailures(ctx context.Context, search, locale string, oldest bool, cursor *ThumbnailFailureCursor, asOf time.Time) (ThumbnailFailurePage, error) {
 	if asOf.IsZero() {
 		asOf = time.Now().UTC()
 	}
@@ -89,9 +105,9 @@ WHERE updated_at BETWEEN ? AND ?`
 		query += " AND (updated_at, path) " + comparison + " (?, ?)"
 		args = append(args, cursor.UpdatedAt.UnixNano(), cursor.Path)
 	}
-	if search = strings.ToLower(strings.TrimSpace(search)); search != "" {
-		query += " AND webfile_thumbnail_matches(path, ?)"
-		args = append(args, search)
+	if search = strings.TrimSpace(search); search != "" {
+		query += " AND webfile_thumbnail_matches(path, ?, ?)"
+		args = append(args, thumbnailSearchLower(locale).String(search), locale)
 	}
 	query += " ORDER BY updated_at " + order + ", path " + order + " LIMIT ?"
 	rows, err := m.store.db.QueryContext(ctx, query, append(args, thumbnailFailurePageSize+1)...)
