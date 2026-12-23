@@ -3,11 +3,12 @@ name: Prepare Linux release draft
 on:
   push:
     tags:
-      - '[0-9]*.[0-9]*.[0-9]*'
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - '[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
   workflow_dispatch:
     inputs:
       tag:
-        description: Validated bare semantic-version tag for the release draft
+        description: Validated stable or RC tag for the release draft
         required: true
         type: string
 
@@ -43,8 +44,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
-             [[ "$(cat releases/RELEASE_VERSION)" != "$RELEASE_TAG" ]]; then
+          python3 scripts/release-artifact.py check-version --version "$RELEASE_TAG"
+          if [[ "$(cat releases/RELEASE_VERSION)" != "$RELEASE_TAG" ]]; then
             echo 'Tag must match the version validated in releases/RELEASE_VERSION.' >&2
             exit 1
           fi

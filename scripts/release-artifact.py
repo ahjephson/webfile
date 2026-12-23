@@ -15,9 +15,15 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def is_release_candidate(version):
+    match = re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?', version)
+    if not match:
+        raise ValueError('version must be x.y.z or x.y.z-rc.N with a positive RC number')
+    return match.group(1) is not None
+
+
 def manifest(directory, version, commit):
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
-        raise ValueError('version must be a bare semantic version')
+    is_release_candidate(version)
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('commit must be a full Git SHA')
     archive = f'webfile-{version}-linux-amd64.tar.gz'
@@ -47,17 +53,19 @@ def select_run(payload, commit):
 
 def stage_draft(directory, manifest, repository):
     version, commit = manifest['version'], manifest['commit']
+    prerelease = is_release_candidate(version)
     response = subprocess.run(['gh', 'api', '--paginate', '--slurp',
                                f'repos/{repository}/releases?per_page=100'],
                               check=True, capture_output=True, text=True)
     releases = [release for page in json.loads(response.stdout) for release in page
                 if release['tag_name'] == version]
     if not releases:
+        prerelease_flags = ['--prerelease', '--latest=false'] if prerelease else []
         subprocess.run(['gh', 'release', 'create', version,
                         *(str(directory / name) for name in manifest['files']),
                         '--repo', repository, '--draft', '--verify-tag', '--target', commit,
                         '--notes-file', f'releases/RELEASE_NOTES_{version}.md',
-                        '--title', f'WebFile {version}'], check=True)
+                        '--title', f'WebFile {version}', *prerelease_flags], check=True)
         return
 
     if len(releases) != 1:
@@ -66,6 +74,8 @@ def stage_draft(directory, manifest, repository):
     if not release['draft']:
         print(f'WebFile {version} is already published. {release["html_url"]}')
         return
+    if release['prerelease'] != prerelease:
+        raise ValueError(f'existing draft {version} has the wrong prerelease status')
     # GitHub uses the existing tag as the target when a draft is published.
     if release['target_commitish'] not in (commit, 'main'):
         raise ValueError(f'existing draft {version} targets a different commit')
@@ -92,12 +102,19 @@ def stage_draft(directory, manifest, repository):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['create', 'verify', 'select-run', 'prepare-draft'])
+    parser.add_argument('operation', choices=['check-version', 'create', 'verify', 'select-run', 'prepare-draft'])
     parser.add_argument('--directory', type=Path)
     parser.add_argument('--version')
-    parser.add_argument('--commit', required=True)
+    parser.add_argument('--commit')
     parser.add_argument('--repository')
     args = parser.parse_args()
+    if args.operation == 'check-version':
+        if args.version is None:
+            parser.error('check-version requires --version')
+        is_release_candidate(args.version)
+        return
+    if args.commit is None:
+        parser.error(f'{args.operation} requires --commit')
     if args.operation == 'select-run':
         print(select_run(json.load(sys.stdin), args.commit))
         return

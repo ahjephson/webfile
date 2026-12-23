@@ -5,10 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export VERSION="${VERSION:-$(cat releases/RELEASE_VERSION)}"
 export COMMIT="${COMMIT:-$(git rev-parse HEAD)}"
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo 'VERSION must be a bare semantic version.' >&2
-  exit 1
-fi
+python3 scripts/release-artifact.py check-version --version "$VERSION"
 
 go -C backend test ./...
 go -C backend vet ./...

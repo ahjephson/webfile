@@ -19,9 +19,12 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
-        self.version = '1.2.3'
         self.commit = 'a' * 40
-        self.archive = self.directory / 'webfile-1.2.3-linux-amd64.tar.gz'
+        self.write_package('1.2.3')
+
+    def write_package(self, version):
+        self.version = version
+        self.archive = self.directory / f'webfile-{version}-linux-amd64.tar.gz'
         self.archive.write_bytes(b'tested package bytes')
         self.checksum = Path(str(self.archive) + '.sha256')
         self.write_checksum()
@@ -42,6 +45,30 @@ class ReleaseArtifactTests(unittest.TestCase):
         manifest = json.loads((self.directory / 'release-candidate.json').read_text())
         self.assertEqual(manifest['commit'], self.commit)
         self.assertEqual(manifest['version'], self.version)
+
+    def test_rc_provenance_requires_the_exact_version_and_commit(self):
+        self.write_package('1.20.0-rc.1')
+        self.assertEqual(self.command('create').returncode, 0)
+        self.assertEqual(self.command('verify').returncode, 0)
+        self.assertNotEqual(self.command('verify', 'b' * 40).returncode, 0)
+        for other in ('1.20.0', '1.20.0-rc.2'):
+            with self.subTest(version=other):
+                self.write_package(other)
+                result = self.command('verify')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('provenance', result.stderr)
+
+    def test_check_version_accepts_stable_and_numbered_rc_tags(self):
+        for version, allowed in [
+            ('1.20.0', True), ('1.20.0-rc.1', True), ('1.20.0-rc.12', True),
+            ('v1.20.0-rc.1', False), ('1.20.0-beta.1', False), ('1.20.0-rc', False),
+            ('1.20.0-rc.0', False), ('1.20.0-rc.01', False), ('1.20.0-rc.1+build', False),
+            ('1.20.0-rc.1/asset', False),
+        ]:
+            with self.subTest(version=version):
+                result = subprocess.run([sys.executable, str(SCRIPT), 'check-version', '--version', version],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
 
     def test_different_commit_cannot_be_published(self):
         self.assertEqual(self.command('create').returncode, 0)
@@ -94,7 +121,8 @@ class ReleaseArtifactTests(unittest.TestCase):
     def existing_release(self, *, draft=True, target=None):
         return {
             'tag_name': self.version, 'draft': draft, 'target_commitish': target or self.commit,
-            'html_url': 'https://github.com/example/webfile/releases/tag/1.2.3',
+            'prerelease': ARTIFACT.is_release_candidate(self.version),
+            'html_url': f'https://github.com/example/webfile/releases/tag/{self.version}',
             'assets': [{'name': file.name, 'state': 'uploaded',
                         'digest': 'sha256:' + ARTIFACT.digest(file)} for file in (self.archive, self.checksum)],
         }
@@ -105,6 +133,23 @@ class ReleaseArtifactTests(unittest.TestCase):
             '--repo', 'example/webfile', '--draft', '--verify-tag', '--target', self.commit,
             '--notes-file', 'releases/RELEASE_NOTES_1.2.3.md', '--title', 'WebFile 1.2.3',
         ]])
+
+    def test_creates_unpublished_rc_with_tested_assets_and_resumes_it(self):
+        self.write_package('1.20.0-rc.1')
+        self.assertEqual(self.stage_draft([]), [[
+            'gh', 'release', 'create', self.version, str(self.archive), str(self.checksum),
+            '--repo', 'example/webfile', '--draft', '--verify-tag', '--target', self.commit,
+            '--notes-file', 'releases/RELEASE_NOTES_1.20.0-rc.1.md', '--title', 'WebFile 1.20.0-rc.1',
+            '--prerelease', '--latest=false',
+        ]])
+        release = self.existing_release()
+        release['assets'].pop()
+        self.assertEqual(self.stage_draft([release]), [[
+            'gh', 'release', 'upload', self.version, str(self.checksum), '--repo', 'example/webfile',
+        ]])
+        release['prerelease'] = False
+        with self.assertRaisesRegex(ValueError, 'wrong prerelease status'):
+            self.stage_draft([release])
 
     def test_keeps_matching_assets_and_resumes_an_incomplete_draft(self):
         release = self.existing_release(target='main')

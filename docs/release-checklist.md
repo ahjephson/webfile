@@ -1,6 +1,6 @@
 # Release checklist
 
-Use this checklist for every stable WebFile release. A tagged release should be built from a clean `main` commit and use the same bare semantic version in the tag, package name and embedded binary metadata.
+Use this checklist for every stable WebFile release and release candidate. A tagged release should be built from a clean `main` commit and use the same version in the tag, package name and embedded binary metadata. Stable versions use `x.y.z`. Release candidates use `x.y.z-rc.N`, starting at `rc.1`.
 
 ## Local validation comes first
 
@@ -60,7 +60,7 @@ Local production validation includes development tests/vet, production/PAM tests
 
 The production job uploads the archive, checksum and `release-candidate.json` provenance manifest under `release-candidate-<full-commit-SHA>`, retained for 30 days. A package is publishable only after the entire validation run succeeds for a push or manual validation of `main` at that exact commit. A PR or feature-branch validation does not replace validation of the final merged `main` commit.
 
-Pushing a release tag starts **Prepare Linux release draft**. It verifies the tag and version, source commit, and hashes, then attaches the previously tested package and checksum to an unpublished GitHub draft. If a draft already exists, the workflow verifies matching assets and adds any missing ones. If the artifact has expired, rerun validation for the same `main` commit and retry draft preparation. Keep the same tag and version when retrying infrastructure.
+Pushing a release tag starts **Prepare Linux release draft**. It verifies the tag and version, source commit, and hashes, then attaches the previously tested package and checksum to an unpublished GitHub draft. For RC tags it marks the draft as a prerelease and leaves the latest stable release in place. If a draft already exists, the workflow verifies matching assets and adds any missing ones. If the artifact has expired, rerun validation for the same `main` commit and retry draft preparation. Keep the same tag and version when retrying infrastructure.
 
 ## Manual release checks
 
@@ -77,10 +77,12 @@ Pushing a release tag starts **Prepare Linux release draft**. It verifies the ta
 ## Release hygiene
 
 - Confirm the working trees are clean and the release commit is on `main`.
-- Set `releases/RELEASE_VERSION` to the intended bare version and create the matching release notes before final validation. Do not create a tag yet.
+- Set `releases/RELEASE_VERSION` to the intended stable or RC version and create the matching release notes before final validation. Do not create a tag yet.
 - Run the complete local release checks above and inspect `dist/webfile-<version>-linux-amd64.tar.gz`, its checksum and binary metadata.
 - Create and review `releases/RELEASE_NOTES_<version>.md`; commit it before tagging so the workflow can use it as the GitHub Release description.
 - Push the candidate commit to `main` only when the user authorizes a push. Wait for production and every browser shard to succeed at that exact commit. Inspect the candidate artifact and provenance before tagging. If checks fail, diagnose and fix them, validate locally, then validate the revised commit in CI.
-- Create an annotated bare semantic-version tag, without a `v` prefix, pointing to the validated commit. Push the tag separately from `main` from the authoritative Windows checkout. Check that the tagged commit contains the draft workflow because GitHub uses the workflow at that commit for tag pushes.
+- Create an annotated tag matching the validated version, without a `v` prefix, pointing to the validated commit. Push the tag separately from `main` from the authoritative Windows checkout. Check that the tagged commit contains the draft workflow because GitHub uses the workflow at that commit for tag pushes.
 - To retry staging a draft, manually run **Prepare Linux release draft** with the exact remote tag.
-- Confirm the GitHub release is a draft, both assets are present, and their hashes match the tested candidate manifest. Complete the manual release checks before publishing the draft in GitHub.
+- Confirm the GitHub release is a draft, both assets are present, and their hashes match the tested candidate manifest. For an RC, also verify the prerelease flag. Complete the manual release checks before publishing the draft in GitHub.
+
+When promoting an RC to stable, set the version to `x.y.z` and follow the same validation and tagging steps. The stable package must be built and verified with the stable version embedded in it.
