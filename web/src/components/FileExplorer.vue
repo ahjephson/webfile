@@ -236,8 +236,6 @@ const operationsVisible = workspace.operationsVisible
 const taskAttention = workspace.taskAttention
 const settingsVisible = workspace.settingsVisible
 const settingsSaving = ref(false)
-const focusFolderSizeSettings = ref(false)
-watch(settingsVisible, visible => { if (!visible) focusFolderSizeSettings.value = false })
 const conflictVisible = ref(false), conflictBusy = ref(false), conflictError = ref(''), conflictOperationId = ref('')
 const shownConflicts = new Set<string>()
 const userPreferences = ref<UserPreferences>({ ...defaultPreferences })
@@ -871,11 +869,6 @@ async function saveSettings(preferences: UserPreferences, managedSizeEnabled?: b
   } finally {
     settingsSaving.value = false
   }
-}
-
-function openFolderSizeSettings() {
-  focusFolderSizeSettings.value = true
-  settingsVisible.value = true
 }
 
 function chooseGridSize(size: GridSize) {
@@ -2495,8 +2488,7 @@ function operationLabel(value: string) {
       @submit="onNameDialogSubmit"
     />
     <ConflictDialog v-if="isPrimary" v-model:visible="conflictVisible" :operation="conflictOperation" :busy="conflictBusy" :error="conflictError" @submit="resolveConflict" @cancel="cancelConflictTask" />
-    <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving"
-      :focus-folder-sizes="focusFolderSizeSettings" @save="saveSettings" />
+    <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" @save="saveSettings" />
     <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible && !sessionExpired" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
     <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
     <ExtractDialog v-model:visible="extractVisible" :archive-name="extractTargets.length === 1 ? extractTargets[0].name : `${extractTargets.length} archives`" :archive-names="extractTargets.map(entry => entry.name)" :destination="extractDestination" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />
@@ -2516,7 +2508,6 @@ function operationLabel(value: string) {
       :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
       :current-path="currentPath" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible"
       @job-started="handleOperationUpdate" @management-changed="refreshInvalidatedDirectory"
-      @open-folder-size-settings="openFolderSizeSettings"
       @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
       @refresh-thumbnails="loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"
       @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />

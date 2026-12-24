@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { openJobs, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
-test('shares the Actions button position across tabs on a narrow screen', async ({ page }) => {
+test('aligns Actions on Jobs and Task history and hides it on Folder sizes', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 720 })
   await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: ['/Files/media'] } }))
   await page.goto('/')
@@ -25,14 +25,12 @@ test('shares the Actions button position across tabs on a narrow screen', async 
   await page.keyboard.press('Escape')
 
   await folderSizes.click()
-  expect(await actions.boundingBox()).toEqual(position)
-  await actions.click()
-  await page.getByRole('menuitem', { name: 'Folder size settings…', exact: true }).click()
-  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
-  await expect(settings.getByRole('heading', { name: 'Folder sizes', exact: true })).toBeFocused()
-  await settings.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(folderSizes).toHaveAttribute('aria-pressed', 'true')
-  await expect(actions).toBeFocused()
+  await expect(actions).toBeHidden()
+  await expect(dialog.getByRole('region', { name: 'Managed folder sizes' })).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Jobs', exact: true }).click()
+  expect(await actions.boundingBox()).toEqual(position)
 })
 
 test('queues a recursive thumbnail scan from the Jobs folder picker', async ({ page }) => {

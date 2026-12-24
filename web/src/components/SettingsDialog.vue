@@ -13,7 +13,6 @@ const props = defineProps<{
   visible: boolean
   preferences: UserPreferences
   saving: boolean
-  focusFolderSizes?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -160,8 +159,7 @@ function save() {
       </section>
 
       <section aria-labelledby="folder-size-settings-heading">
-        <h2 id="folder-size-settings-heading" class="mb-3 text-sm font-semibold text-zinc-100"
-          :tabindex="focusFolderSizes ? -1 : undefined" :data-dialog-autofocus="focusFolderSizes ? '' : undefined">Folder sizes</h2>
+        <h2 id="folder-size-settings-heading" class="mb-3 text-sm font-semibold text-zinc-100">Folder sizes</h2>
         <div class="webfile-section-list rounded-lg border border-zinc-800">
           <label class="settings-row">
             <span>

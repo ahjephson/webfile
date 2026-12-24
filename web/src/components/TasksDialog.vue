@@ -53,7 +53,6 @@ const emit = defineEmits<{
   'removed-job-history': [jobs: JobHistoryRef[]]
   'job-started': [operation: FileOperation]
   'management-changed': []
-  'open-folder-size-settings': []
 }>()
 const confirm = useAppConfirm()
 const toast = useToast()
@@ -308,13 +307,6 @@ const tabActions = computed(() => {
     command: () => {
       moreTrigger?.focus({ preventScroll: true })
       emit('clear-history')
-    },
-  }]
-  if (activeTab.value === 'sizes') return [{
-    label: 'Folder size settings…', icon: 'pi pi-cog',
-    command: () => {
-      moreTrigger?.focus({ preventScroll: true })
-      emit('open-folder-size-settings')
     },
   }]
   return [
@@ -587,7 +579,7 @@ function statusClass(row: Row) {
           <button type="button" class="tasks-tab" :aria-pressed="activeTab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
           <button v-if="managedSizesEnabled" type="button" class="tasks-tab" :aria-pressed="activeTab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
         </div>
-        <div class="ml-auto flex shrink-0 items-center">
+        <div v-show="activeTab !== 'sizes'" class="ml-auto flex shrink-0 items-center">
           <Button label="Actions" icon="pi pi-chevron-down" icon-pos="right" size="small" severity="secondary" outlined aria-haspopup="menu"
             :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleActions" />
           <Menu :id="moreMenuId" ref="moreMenu" popup :model="tabActions" :base-z-index="1100" aria-label="Actions"
