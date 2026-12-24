@@ -177,7 +177,6 @@ func serve(args []string) {
 		LoginMaxAttempts: cfg.Auth.LoginMaxAttempts,
 		LoginWindow:      loginWindow,
 		LoginBlock:       loginBlock,
-		ElevationTTL:     elevationTTL,
 		ElevationGroups:  cfg.Auth.ElevationGroups,
 	})
 
@@ -393,10 +392,17 @@ func workerMain(args []string) {
 	stateDir := flags.String("state-dir", "", "private worker state directory")
 	cacheSocket := flags.String("thumbnail-cache-socket", "", "broker thumbnail cache socket")
 	cacheToken := flags.String("thumbnail-cache-token", "", "broker thumbnail cache capability")
+	elevationExpiry := flags.String("elevation-expires-at", "", "launcher-assigned deadline for elevated access")
 	_ = flags.Parse(args)
 
 	if *socketPath == "" || *username == "" || *home == "" || *cacheSocket == "" || *cacheToken == "" {
 		fatalIf(errors.New("worker requires socket, identity and thumbnail cache capability arguments"), "worker configuration failed")
+	}
+	var expiresAt time.Time
+	if *elevationExpiry != "" {
+		var err error
+		expiresAt, err = time.Parse(time.RFC3339Nano, *elevationExpiry)
+		fatalIf(err, "invalid elevated worker deadline")
 	}
 	cfg, err := config.Load(*configPath)
 	fatalIf(err, "worker configuration failed")
@@ -459,6 +465,7 @@ func workerMain(args []string) {
 	taskDatabase := filepath.Join(workerStateDir, "tasks.db")
 	opManager, err := operations.Open(taskDatabase, 100, 2)
 	fatalIf(err, "open task database")
+	opManager.SetElevationDeadline(expiresAt)
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer closeCancel()
@@ -474,20 +481,58 @@ func workerMain(args []string) {
 	defer listener.Close()
 	_ = os.Chmod(*socketPath, 0o600)
 
-	httpServer := &http.Server{Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		<-ctx.Done()
+	slog.Info("filesystem worker ready", slog.String("user", *username), slog.Int("uid", os.Geteuid()))
+	fatalIf(serveFilesystemWorker(ctx, expiresAt, listener, app.Handler(), opManager), "worker stopped")
+}
+
+func serveFilesystemWorker(ctx context.Context, expiresAt time.Time, listener net.Listener, handler http.Handler, tasks *operations.Manager) error {
+	access := context.Background()
+	if !expiresAt.IsZero() {
+		deadlineCtx, cancel := context.WithDeadline(access, expiresAt)
+		defer cancel()
+		access = deadlineCtx
+	}
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !expiresAt.IsZero() && !time.Now().Before(expiresAt) {
+				http.Error(w, "Elevated access expired", http.StatusForbidden)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}),
+		BaseContext:       func(net.Listener) context.Context { return access },
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+	serving := make(chan error, 1)
+	go func() { serving <- server.Serve(listener) }()
+	select {
+	case err := <-serving:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+	case <-access.Done():
+	}
+
+	if expiresAt.IsZero() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpServer.Shutdown(shutdownCtx)
-	}()
-
-	slog.Info("filesystem worker ready", slog.String("user", *username), slog.Int("uid", os.Geteuid()))
-	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
-		fatalIf(err, "worker stopped")
+		_ = server.Shutdown(shutdownCtx)
+	} else {
+		// Shut down the request surface before waiting for detached transfers.
+		_ = server.Close()
 	}
+	<-serving
+	if errors.Is(access.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		slog.Info("filesystem elevation expired; finishing running transfers")
+		// SIGTERM (manual revocation or launcher shutdown) interrupts this wait.
+		_ = tasks.DrainElevatedTransfers(ctx)
+	}
+	return nil
 }
 
 func fatalIf(err error, message string) {

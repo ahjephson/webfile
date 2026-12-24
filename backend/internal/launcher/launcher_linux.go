@@ -34,9 +34,10 @@ type Request struct {
 }
 
 type Response struct {
-	OK     bool   `json:"ok"`
-	Socket string `json:"socket,omitempty"`
-	Error  string `json:"error,omitempty"`
+	OK        bool       `json:"ok"`
+	Socket    string     `json:"socket,omitempty"`
+	Error     string     `json:"error,omitempty"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 type Server struct {
@@ -169,13 +170,14 @@ func (s *Server) handle(conn net.Conn, brokerGID int) {
 			_ = json.NewEncoder(conn).Encode(Response{Error: "invalid credentials"})
 			return
 		}
-		socket, err := s.startElevatedWorker(id, brokerGID, req.ElevationToken, req.CacheToken)
+		expiresAt := time.Now().Add(s.ElevationTTL)
+		socket, err := s.startElevatedWorker(id, brokerGID, req.ElevationToken, req.CacheToken, expiresAt)
 		if err != nil {
 			_ = json.NewEncoder(conn).Encode(Response{Error: err.Error()})
 			return
 		}
 		slog.Info("filesystem elevation started", slog.String("user", id.Username), slog.Duration("ttl", s.ElevationTTL))
-		_ = json.NewEncoder(conn).Encode(Response{OK: true, Socket: socket})
+		_ = json.NewEncoder(conn).Encode(Response{OK: true, Socket: socket, ExpiresAt: &expiresAt})
 		return
 	}
 	if req.Action == "drop-elevation" {
@@ -278,7 +280,7 @@ func (s *Server) ensureWorker(id identity.Identity, brokerGID int, cacheSocket, 
 	return socket, nil
 }
 
-func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token, cacheToken string) (string, error) {
+func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token, cacheToken string, expiresAt time.Time) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.elevated[token]; exists {
@@ -306,7 +308,8 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 	if err := os.Chmod(userDir, 0o710); err != nil {
 		return "", err
 	}
-	cmd := exec.Command(s.Executable, "worker", "-config", s.ConfigPath, "-socket", socket, "-username", id.Username, "-home", id.Home, "-state-dir", stateDir, "-thumbnail-cache-socket", s.CacheSocket, "-thumbnail-cache-token", cacheToken)
+	cmd := exec.Command(s.Executable, "worker", "-config", s.ConfigPath, "-socket", socket, "-username", id.Username, "-home", id.Home, "-state-dir", stateDir, "-thumbnail-cache-socket", s.CacheSocket, "-thumbnail-cache-token", cacheToken,
+		"-elevation-expires-at", expiresAt.Format(time.RFC3339Nano))
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Dir = id.Home
@@ -342,15 +345,6 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 		s.mu.Unlock()
 		_ = os.RemoveAll(userDir)
 	}(cmd, done)
-	go func() {
-		timer := time.NewTimer(s.ElevationTTL)
-		defer timer.Stop()
-		select {
-		case <-timer.C:
-			s.stopElevated(token, "expired")
-		case <-done:
-		}
-	}()
 	return socket, nil
 }
 
@@ -449,28 +443,28 @@ func ClientAuthenticate(ctx context.Context, socketPath, username, password stri
 	return nil
 }
 
-func ClientElevate(ctx context.Context, socketPath, username, password, elevationToken, cacheToken string) (string, error) {
+func ClientElevate(ctx context.Context, socketPath, username, password, elevationToken, cacheToken string) (string, time.Time, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socketPath)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	if err := json.NewEncoder(conn).Encode(Request{Action: "elevate", Username: username, Password: password, ElevationToken: elevationToken, CacheToken: cacheToken}); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	var res Response
 	if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&res); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	if !res.OK || res.Socket == "" {
+	if !res.OK || res.Socket == "" || res.ExpiresAt == nil || !time.Now().Before(*res.ExpiresAt) {
 		if res.Error == "" {
 			res.Error = "launcher refused elevation"
 		}
-		return "", errors.New(res.Error)
+		return "", time.Time{}, errors.New(res.Error)
 	}
-	return res.Socket, nil
+	return res.Socket, *res.ExpiresAt, nil
 }
 
 func ClientDropElevation(ctx context.Context, socketPath, elevationToken string) error {

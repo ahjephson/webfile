@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,7 +47,6 @@ type MainOptions struct {
 	LoginMaxAttempts  int
 	LoginWindow       time.Duration
 	LoginBlock        time.Duration
-	ElevationTTL      time.Duration
 	ElevationGroups   []string
 }
 
@@ -55,14 +55,18 @@ type MainServer struct {
 	mux            *http.ServeMux
 	limiter        *loginLimiter
 	elevationMu    sync.Mutex
-	elevations     map[string]elevationState
+	elevations     map[string][]elevationState
 	trustedProxies []netip.Prefix
 }
 
 type elevationState struct {
-	token     string
-	process   *worker.Process
-	expiresAt time.Time
+	token   string
+	process *worker.Process
+	release func()
+}
+
+func (state elevationState) active() bool {
+	return state.process != nil && time.Now().Before(state.process.ElevationExpiresAt)
 }
 
 func NewMain(opts MainOptions) *MainServer {
@@ -74,11 +78,8 @@ func NewMain(opts MainOptions) *MainServer {
 		opts:           opts,
 		mux:            http.NewServeMux(),
 		limiter:        newLoginLimiter(opts.LoginMaxAttempts, opts.LoginWindow, opts.LoginBlock),
-		elevations:     make(map[string]elevationState),
+		elevations:     make(map[string][]elevationState),
 		trustedProxies: append([]netip.Prefix(nil), opts.TrustedProxies...),
-	}
-	if s.opts.ElevationTTL <= 0 {
-		s.opts.ElevationTTL = 5 * time.Minute
 	}
 	s.routes()
 	return s
@@ -148,7 +149,7 @@ func (s *MainServer) getSession(w http.ResponseWriter, r *http.Request) {
 			response["elevation_available"] = launcher.ElevationAllowed(id, s.opts.ElevationGroups)
 			if state, elevated := s.elevationForRequest(r); elevated {
 				response["elevated"] = true
-				response["elevation_expires_at"] = state.expiresAt
+				response["elevation_expires_at"] = state.process.ElevationExpiresAt
 			} else {
 				response["elevated"] = false
 			}
@@ -241,6 +242,9 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 	state, elevated := s.elevationForRequest(r)
 	if elevated {
 		process = state.process
+		ctx, cancel := context.WithDeadline(r.Context(), process.ElevationExpiresAt)
+		defer cancel()
+		r = r.WithContext(ctx)
 	}
 	var err error
 	if process == nil {
@@ -315,17 +319,22 @@ func (s *MainServer) elevate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.Success(r, id.Username)
+	s.elevationMu.Lock()
 	key, ok := s.opts.Sessions.Key(r)
-	if !ok {
+	sessionCtx, release, watching := s.opts.Sessions.Watch(r.WithContext(context.Background()))
+	if !ok || !watching {
+		s.elevationMu.Unlock()
 		_ = s.opts.Workers.DropElevation(context.Background(), token)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
-	s.dropElevationForKey(key)
-	state := elevationState{token: token, process: process, expiresAt: time.Now().Add(s.opts.ElevationTTL)}
-	s.elevationMu.Lock()
-	s.elevations[key] = state
+	previous := s.registerElevationLocked(key, elevationState{token: token, process: process, release: release})
 	s.elevationMu.Unlock()
+	go func() {
+		<-sessionCtx.Done()
+		s.dropElevationForKey(key, token)
+	}()
+	s.stopElevation(previous)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":        true,
 		"mode":                 s.opts.AuthMode,
@@ -333,8 +342,20 @@ func (s *MainServer) elevate(w http.ResponseWriter, r *http.Request) {
 		"csrf_token":           csrf,
 		"elevation_available":  true,
 		"elevated":             true,
-		"elevation_expires_at": state.expiresAt,
+		"elevation_expires_at": process.ElevationExpiresAt,
 	})
+}
+
+func (s *MainServer) registerElevationLocked(key string, state elevationState) elevationState {
+	grants := s.elevations[key]
+	var replaced elevationState
+	if last := len(grants) - 1; last >= 0 && grants[last].active() {
+		replaced = grants[last]
+		grants = grants[:last]
+	}
+	// An expired worker may still be finishing transfers when the user elevates again.
+	s.elevations[key] = append(grants, state)
+	return replaced
 }
 
 func (s *MainServer) dropElevation(w http.ResponseWriter, r *http.Request) {
@@ -355,34 +376,59 @@ func (s *MainServer) elevationForRequest(r *http.Request) (elevationState, bool)
 		return elevationState{}, false
 	}
 	s.elevationMu.Lock()
-	state, ok := s.elevations[key]
-	if ok && !time.Now().Before(state.expiresAt) {
-		delete(s.elevations, key)
-		ok = false
+	defer s.elevationMu.Unlock()
+	grants := s.elevations[key]
+	// Retain the grant for explicit revocation while its worker finishes transfers.
+	if last := len(grants) - 1; last >= 0 && grants[last].active() {
+		return grants[last], true
 	}
-	s.elevationMu.Unlock()
-	if !ok && state.token != "" {
-		go func() { _ = s.opts.Workers.DropElevation(context.Background(), state.token) }()
-	}
-	return state, ok
+	return elevationState{}, false
 }
 
 func (s *MainServer) dropElevationForRequest(r *http.Request) {
 	key, ok := s.opts.Sessions.Key(r)
 	if ok {
-		s.dropElevationForKey(key)
+		s.dropElevationForKey(key, "")
 	}
 }
 
-func (s *MainServer) dropElevationForKey(key string) {
+func (s *MainServer) dropElevationForKey(key, token string) {
 	s.elevationMu.Lock()
-	state, ok := s.elevations[key]
-	if ok {
+	grants := s.elevations[key]
+	if token == "" {
 		delete(s.elevations, key)
+		s.elevationMu.Unlock()
+		var revoked sync.WaitGroup
+		for _, state := range grants {
+			revoked.Go(func() { s.stopElevation(state) })
+		}
+		revoked.Wait()
+		return
+	}
+	var state elevationState
+	for index, grant := range grants {
+		if grant.token == token {
+			state = grant
+			grants = slices.Delete(grants, index, index+1)
+			if len(grants) == 0 {
+				delete(s.elevations, key)
+			} else {
+				s.elevations[key] = grants
+			}
+			break
+		}
 	}
 	s.elevationMu.Unlock()
-	if ok {
-		_ = s.opts.Workers.DropElevation(context.Background(), state.token)
+	s.stopElevation(state)
+}
+
+func (s *MainServer) stopElevation(state elevationState) {
+	if state.token == "" {
+		return
+	}
+	state.release()
+	if err := s.opts.Workers.DropElevation(context.Background(), state.token); err != nil {
+		slog.Warn("revoke elevated filesystem worker", "err", err)
 	}
 }
 

@@ -3,11 +3,47 @@
 package launcher
 
 import (
+	"encoding/json"
+	"net"
 	"os/exec"
 	"runtime"
 	"testing"
 	"time"
 )
+
+func TestDropElevationStopsWorkerByItsRetainedToken(t *testing.T) {
+	command := exec.Command("sleep", "60")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = command.Wait(); close(done) }()
+	t.Cleanup(func() {
+		_ = command.Process.Kill()
+		<-done
+	})
+	token, err := RandomElevationToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{elevated: map[string]workerProcess{token: {cmd: command, done: done}}}
+	client, launcher := net.Pipe()
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(6 * time.Second))
+	go server.handle(launcher, 0)
+	if err := json.NewEncoder(client).Encode(Request{Action: "drop-elevation", ElevationToken: token}); err != nil {
+		t.Fatal(err)
+	}
+	var response Response
+	if err := json.NewDecoder(client).Decode(&response); err != nil || !response.OK {
+		t.Fatalf("drop elevation: %+v %v", response, err)
+	}
+	select {
+	case <-done:
+	default:
+		t.Fatal("launcher acknowledged revocation while the worker was still running")
+	}
+}
 
 func TestWorkerLivenessDuringExitAndShutdown(t *testing.T) {
 	command := exec.Command("sh", "-c", "sleep 0.02")

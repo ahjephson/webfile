@@ -15,7 +15,51 @@ import (
 	"webfile/internal/identity"
 	"webfile/internal/persistence"
 	"webfile/internal/session"
+	"webfile/internal/worker"
 )
+
+func TestElevationExpiryDisablesBrokerRoutingAndKeepsGrantRevocable(t *testing.T) {
+	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := identity.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := session.New(time.Hour, false, state)
+	issued := httptest.NewRecorder()
+	if _, err := sessions.Create(issued, id); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/session", nil)
+	request.AddCookie(issued.Result().Cookies()[0])
+	key, ok := sessions.Key(request)
+	if !ok {
+		t.Fatal("missing session key")
+	}
+	server := NewMain(MainOptions{AuthMode: "pam", Sessions: sessions, State: state})
+	process := &worker.Process{ElevationExpiresAt: time.Now().Add(time.Minute)}
+	server.elevations[key] = []elevationState{{token: "grant", process: process}}
+	if _, ok := server.elevationForRequest(request); !ok {
+		t.Fatal("valid grant did not authorize the elevated worker")
+	}
+
+	process.ElevationExpiresAt = time.Now().Add(-time.Second)
+	if state, ok := server.elevationForRequest(request); ok || state.process != nil {
+		t.Fatal("an expired grant still routed elevated requests")
+	}
+	if grants := server.elevations[key]; len(grants) != 1 || grants[0].token != "grant" {
+		t.Fatal("expiry discarded the grant needed to revoke the draining worker")
+	}
+	next := elevationState{token: "next", process: &worker.Process{ElevationExpiresAt: time.Now().Add(time.Minute)}}
+	if replaced := server.registerElevationLocked(key, next); replaced.token != "" {
+		t.Fatal("renewing elevation revoked the worker that was finishing its transfers")
+	}
+	if active, ok := server.elevationForRequest(request); !ok || active.token != next.token {
+		t.Fatal("requests did not use the newly authorized worker")
+	}
+}
 
 func TestLogoutPersistenceFailureIsReportedAndCanBeRetried(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
@@ -98,7 +142,6 @@ func proxyAuthTestServer(t *testing.T) (*MainServer, identity.Identity) {
 		LogoutURL:       "/_auth/logout",
 		State:           state,
 		CurrentUser:     current,
-		ElevationTTL:    5 * time.Minute,
 	}), current
 }
 

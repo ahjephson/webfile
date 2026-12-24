@@ -33,6 +33,8 @@ type Process struct {
 	remote     bool
 	cacheToken string
 	done       <-chan struct{}
+
+	ElevationExpiresAt time.Time
 }
 
 type Manager struct {
@@ -159,7 +161,7 @@ func (m *Manager) Elevate(ctx context.Context, id identity.Identity, password st
 	if err != nil {
 		return nil, "", fmt.Errorf("issue elevated thumbnail cache capability: %w", err)
 	}
-	socket, err := launcher.ClientElevate(ctx, m.launcherSocket, id.Username, password, token, cacheToken)
+	socket, expiresAt, err := launcher.ClientElevate(ctx, m.launcherSocket, id.Username, password, token, cacheToken)
 	if err != nil {
 		m.cacheAuth.Revoke(cacheToken)
 		return nil, "", err
@@ -173,7 +175,7 @@ func (m *Manager) Elevate(ctx context.Context, id identity.Identity, password st
 	}
 	m.elevatedTokens[token] = cacheToken
 	m.mu.Unlock()
-	return &Process{Identity: id, Socket: socket, Proxy: proxyForSocket(socket), remote: true}, token, nil
+	return &Process{Identity: id, Socket: socket, Proxy: proxyForSocket(socket), ElevationExpiresAt: expiresAt, remote: true}, token, nil
 }
 
 func (m *Manager) DropElevation(ctx context.Context, token string) error {
@@ -235,7 +237,6 @@ func (p *Process) alive() bool {
 
 func (m *Manager) Close() error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.closed = true
 	var first error
 	for uid, p := range m.workers {
@@ -247,10 +248,20 @@ func (m *Manager) Close() error {
 		}
 		delete(m.workers, uid)
 	}
-	for token, cacheToken := range m.elevatedTokens {
+	elevated := m.elevatedTokens
+	m.elevatedTokens = nil
+	m.mu.Unlock()
+
+	var revocations sync.WaitGroup
+	for token, cacheToken := range elevated {
 		m.cacheAuth.Revoke(cacheToken)
-		delete(m.elevatedTokens, token)
+		revocations.Go(func() {
+			if err := launcher.ClientDropElevation(context.Background(), m.launcherSocket, token); err != nil {
+				slog.Warn("revoke elevated filesystem worker on shutdown", "err", err)
+			}
+		})
 	}
+	revocations.Wait()
 	return first
 }
 

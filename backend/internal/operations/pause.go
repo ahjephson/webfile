@@ -25,7 +25,7 @@ func (m *Manager) SetPaused(id string, paused bool) (Operation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec := m.records[id]
-	if m.closed || rec == nil || !rec.op.Cancellable ||
+	if !m.acceptsWorkLocked() || rec == nil || !rec.op.Cancellable ||
 		(rec.op.State != StateQueued && rec.op.State != StatePreparing && rec.op.State != StateRunning && rec.op.State != StateAwaitingInput) {
 		return Operation{}, errors.New("task cannot be paused or resumed")
 	}

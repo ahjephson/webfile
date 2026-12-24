@@ -58,7 +58,13 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	// coder/websocket recommends not carrying r.Context() beyond the HTTP
 	// upgrade. The read loop below owns this connection context and cancels it
 	// when either side goes away.
-	ctx, cancel := context.WithCancel(context.Background())
+	lifetime := context.Background()
+	if deadline, ok := r.Context().Deadline(); ok {
+		deadlineCtx, cancel := context.WithDeadline(lifetime, deadline)
+		defer cancel()
+		lifetime = deadlineCtx
+	}
+	ctx, cancel := context.WithCancel(lifetime)
 	defer cancel()
 
 	inbound := make(chan websocketClientMessage, 8)

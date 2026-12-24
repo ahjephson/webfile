@@ -285,6 +285,8 @@ type Manager struct {
 	earlyID        string
 	closed         bool
 	wg             sync.WaitGroup
+
+	elevationDeadline time.Time
 }
 
 func New(maxKeep int) *Manager {
@@ -366,6 +368,17 @@ func newManager(store *Store, maxKeep, maxConcurrent int) *Manager {
 	}
 }
 
+// SetElevationDeadline limits admission to the lifetime of the elevated worker.
+func (m *Manager) SetElevationDeadline(deadline time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.elevationDeadline = deadline
+}
+
+func (m *Manager) acceptsWorkLocked() bool {
+	return !m.closed && (m.elevationDeadline.IsZero() || time.Now().Before(m.elevationDeadline))
+}
+
 func (m *Manager) Start(kind string, sources []string, destination string, run RunFunc) Operation {
 	return m.StartTask(kind, sources, destination, TaskOptions{
 		Cancellable:   true,
@@ -391,7 +404,8 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 	}
 
 	m.mu.Lock()
-	if IsMaintenanceJob(kind) && !m.closed {
+	accepting := m.acceptsWorkLocked()
+	if IsMaintenanceJob(kind) && accepting {
 		for _, rec := range m.records {
 			if rec.op.Kind == kind && activeState(rec.op.State) && slices.Equal(rec.op.Sources, sources) {
 				result := cloneOperation(rec.op)
@@ -400,7 +414,7 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 			}
 		}
 	}
-	if m.closed {
+	if !accepting {
 		if options.OnFinish != nil {
 			options.OnFinish()
 		}
@@ -441,7 +455,7 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 }
 
 func (m *Manager) scheduleLocked() {
-	for !m.closed {
+	for m.acceptsWorkLocked() {
 		queueIndex := -1
 		var run RunFunc
 		early := false
@@ -467,7 +481,7 @@ func (m *Manager) scheduleLocked() {
 				break
 			}
 		}
-		if queueIndex < 0 {
+		if queueIndex < 0 || !m.acceptsWorkLocked() {
 			return
 		}
 		m.startQueuedLocked(m.records[m.queue[queueIndex]], run, early)
@@ -511,7 +525,7 @@ func (m *Manager) StartNow(id string) (Operation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec := m.records[id]
-	if m.closed || rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
+	if !m.acceptsWorkLocked() || rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
 		return Operation{}, errors.New("only an unpaused queued task can be started now")
 	}
 	if IsMaintenanceJob(rec.op.Kind) {
@@ -522,6 +536,9 @@ func (m *Manager) StartNow(id string) (Operation, error) {
 	}
 	if m.hasActivePathConflictLocked(rec, false) {
 		return Operation{}, errors.New("this task uses paths needed by an active task")
+	}
+	if !m.acceptsWorkLocked() {
+		return Operation{}, errors.New("the worker is no longer accepting tasks")
 	}
 	m.startQueuedLocked(rec, rec.run, false)
 	return cloneOperation(rec.op), nil
@@ -627,6 +644,9 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 		return
 	}
 	cancelled := errors.Is(err, context.Canceled) || rec.op.State == StateCancelling || ctx.Err() != nil
+	if !m.acceptsWorkLocked() && (errors.Is(err, ErrUseRegularQueue) || errors.Is(err, ErrAwaitingInput)) {
+		cancelled = true
+	}
 	if early && !cancelled && errors.Is(err, ErrUseRegularQueue) {
 		rec.cancel()
 		rec.cancel = nil
@@ -760,6 +780,9 @@ func (m *Manager) UpsertExternal(id, kind string, sources []string, destination 
 func (m *Manager) QueueExternal(id, kind string, sources []string, destination string, bytesDone, bytesTotal int64, attempt string) (Operation, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.acceptsWorkLocked() {
+		return Operation{}, false
+	}
 	if rec := m.records[id]; rec != nil && activeState(rec.op.State) {
 		return cloneOperation(rec.op), false
 	}
@@ -771,7 +794,7 @@ func (m *Manager) StartExternal(id, attempt, message string) (Operation, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec := m.records[id]
-	if rec == nil || !rec.external || attempt == "" || rec.op.AttemptID != attempt || rec.op.State != StateQueued {
+	if !m.acceptsWorkLocked() || rec == nil || !rec.external || attempt == "" || rec.op.AttemptID != attempt || rec.op.State != StateQueued {
 		return Operation{}, false
 	}
 	op := rec.op
@@ -1015,7 +1038,7 @@ func (m *Manager) SubmitInput(id string, data json.RawMessage) (Operation, error
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec := m.records[id]
-	if m.closed || rec == nil || rec.op.State != StateAwaitingInput || rec.cancel != nil || rec.inputHandler == nil {
+	if !m.acceptsWorkLocked() || rec == nil || rec.op.State != StateAwaitingInput || rec.cancel != nil || rec.inputHandler == nil {
 		return Operation{}, errors.New("task is not waiting for a decision")
 	}
 	if err := rec.inputHandler(data); err != nil {
@@ -1202,6 +1225,16 @@ func (m *Manager) Subscribe() (<-chan Operation, func()) {
 	return ch, cancel
 }
 
+// DrainElevatedTransfers stops admission and waits for already running transfers.
+// A transfer that needs a new decision or a new scheduler slot cannot continue.
+func (m *Manager) DrainElevatedTransfers(ctx context.Context) error {
+	m.mu.Lock()
+	m.elevationDeadline = time.Now()
+	m.interruptTasksLocked(true, "Elevated access expired before the task finished.", "Interrupted by elevation expiry")
+	m.mu.Unlock()
+	return m.waitForTasks(ctx)
+}
+
 func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
 	if m.closed {
@@ -1213,8 +1246,28 @@ func (m *Manager) Close(ctx context.Context) error {
 		m.undoTimer.Stop()
 		m.undoTimer = nil
 	}
+	m.interruptTasksLocked(false, "The worker shut down before the task finished.", "Interrupted by worker shutdown")
+	m.mu.Unlock()
+
+	if err := m.waitForTasks(ctx); err != nil {
+		return err
+	}
+	if m.store != nil {
+		return m.store.Close()
+	}
+	if m.undoTemporary {
+		_ = os.RemoveAll(m.undoDir)
+	}
+	return nil
+}
+
+func (m *Manager) interruptTasksLocked(keepTransfers bool, reason, message string) {
 	now := time.Now().UTC()
 	for _, rec := range m.records {
+		if keepTransfers && rec.op.State == StateRunning && !rec.op.Paused && !rec.external &&
+			(rec.op.Kind == "copy" || rec.op.Kind == "move") {
+			continue
+		}
 		if rec.op.State == StateQueued || rec.op.State == StateAwaitingInput && rec.cancel == nil {
 			m.discardJournalLocked(rec)
 			if rec.onFinish != nil {
@@ -1225,9 +1278,10 @@ func (m *Manager) Close(ctx context.Context) error {
 			rec.op.Paused = false
 			rec.op.Input = nil
 			rec.op.State = StateInterrupted
-			rec.op.Diagnostics = append(rec.op.Diagnostics, Diagnostic{Phase: rec.op.Phase, Detail: "The worker shut down before the task finished."})
+			rec.op.Diagnostics = append(rec.op.Diagnostics, Diagnostic{Phase: rec.op.Phase, Detail: reason})
 			rec.op.Phase = "interrupted"
-			rec.op.Message = "Interrupted by worker shutdown"
+			rec.op.Message = message
+			rec.op.QueuePosition = 0
 			rec.op.Cancellable = false
 			rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(now))
 			m.persistLocked(rec, true)
@@ -1236,8 +1290,9 @@ func (m *Manager) Close(ctx context.Context) error {
 			rec.cancel()
 		}
 	}
-	m.mu.Unlock()
+}
 
+func (m *Manager) waitForTasks(ctx context.Context) error {
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
@@ -1247,12 +1302,6 @@ func (m *Manager) Close(ctx context.Context) error {
 	case <-done:
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-	if m.store != nil {
-		return m.store.Close()
-	}
-	if m.undoTemporary {
-		_ = os.RemoveAll(m.undoDir)
 	}
 	return nil
 }
