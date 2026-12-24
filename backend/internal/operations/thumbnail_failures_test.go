@@ -28,6 +28,7 @@ func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing
 		t.Fatalf("failures=%+v err=%v", failures, err)
 	}
 	failure.ID, failure.Error = "retry", string(clienterror.ThumbnailProbe)
+	failure.Diagnostic = "ffprobe: exit status 1\n[video file]: Invalid data found when processing input"
 	failure.UpdatedAt = failure.UpdatedAt.Add(time.Millisecond)
 	if err := manager.RecordThumbnailFailure(failure); err != nil {
 		t.Fatal(err)
@@ -61,6 +62,38 @@ func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing
 	failures = page.Failures
 	if err != nil || len(failures) != 0 {
 		t.Fatalf("dismissed failure remained: %v, err=%v", failures, err)
+	}
+}
+
+func TestThumbnailFailureDiagnosticMigratesExistingHistory(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "tasks.db")
+	store, err := OpenStore(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Add(-time.Second).UnixNano()
+	if _, err := store.db.Exec(`ALTER TABLE thumbnail_failures DROP COLUMN diagnostic`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`INSERT INTO thumbnail_failures VALUES (?, ?, ?, ?, ?, ?)`,
+		"/Files/old.mp4", "old", "generating", string(clienterror.ThumbnailGenerate), now, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := Open(database, 100, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	page, err := manager.ListThumbnailFailures(t.Context(), "", "", false, nil, time.Time{})
+	if err != nil || len(page.Failures) != 1 {
+		t.Fatalf("history=%+v, error=%v", page, err)
+	}
+	failure := page.Failures[0]
+	if failure.Error != string(clienterror.ThumbnailGenerate) || failure.Diagnostic != "" || failure.Occurrences != 3 {
+		t.Fatalf("legacy failure changed: %+v", failure)
 	}
 }
 

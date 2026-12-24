@@ -17,11 +17,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kovidgoyal/imaging"
 
@@ -389,11 +392,17 @@ func (g videoThumbnailGenerator) command(ctx context.Context, program string, ar
 func (g videoThumbnailGenerator) generate(ctx context.Context, path string, width, height int) ([]byte, error) {
 	durationOutput, err := g.command(ctx, g.ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
 	if err != nil {
-		return nil, thumbnailCommandError(ctx, err, fmt.Sprintf("probe video duration: %v", err), clienterror.ThumbnailProbe)
+		var stderr string
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			stderr = string(exitErr.Stderr)
+		}
+		return nil, thumbnailCommandError(ctx, err, "ffprobe", path, stderr, clienterror.ThumbnailProbe)
 	}
 	duration, err := strconv.ParseFloat(strings.TrimSpace(string(durationOutput)), 64)
 	if err != nil || duration <= 0 || math.IsNaN(duration) || math.IsInf(duration, 0) {
-		return nil, clienterror.New("probe video duration: invalid duration", clienterror.ThumbnailProbe)
+		return nil, &thumbnailToolError{clienterror.New("probe video duration: invalid duration", clienterror.ThumbnailProbe),
+			"ffprobe returned no positive video duration."}
 	}
 	if g.onProbed != nil {
 		g.onProbed()
@@ -403,31 +412,83 @@ func (g videoThumbnailGenerator) generate(ctx context.Context, path string, widt
 		output, detail, err = g.run(ctx, path, width, height, duration, true)
 	}
 	if err != nil {
-		if len(detail) > 1024 {
-			detail = detail[:1024]
-		}
-		diagnostic := fmt.Sprintf("generate video thumbnail: %v", err)
-		if detail != "" {
-			diagnostic += ": " + detail
-		}
-		return nil, thumbnailCommandError(ctx, err, diagnostic, clienterror.ThumbnailGenerate)
+		return nil, thumbnailCommandError(ctx, err, "FFmpeg", path, detail, clienterror.ThumbnailGenerate)
 	}
 	if len(output) == 0 {
-		return nil, clienterror.New("generate video thumbnail: ffmpeg produced no image", clienterror.ThumbnailGenerate)
+		reason := "FFmpeg exited successfully without producing an image."
+		if detail != "" {
+			reason += "\n" + detail
+		}
+		return nil, &thumbnailToolError{clienterror.New(reason, clienterror.ThumbnailGenerate), safeThumbnailDiagnostic(reason, path)}
 	}
 	return output, nil
 }
 
-func thumbnailCommandError(ctx context.Context, err error, diagnostic string, message clienterror.Message) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+type thumbnailToolError struct {
+	error
+	detail string
+}
+
+func (e *thumbnailToolError) Unwrap() error { return e.error }
+
+func thumbnailCommandError(ctx context.Context, err error, tool, path, stderr string, message clienterror.Message) error {
 	var exitErr *exec.ExitError
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) ||
 		(errors.As(err, &exitErr) && exitErr.ExitCode() == 127) {
 		message = clienterror.ThumbnailToolUnavailable
 	}
-	return clienterror.New(diagnostic, message)
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		err = ctxErr
+	}
+	diagnostic := fmt.Sprintf("%s: %v", tool, err)
+	detail := diagnostic
+	if stderr = strings.TrimSpace(stderr); stderr != "" {
+		detail += "\n" + stderr
+		diagnostic += "\n" + stderr[:min(len(stderr), 4096)]
+	}
+	if ctxErr == nil {
+		err = clienterror.New(diagnostic, message)
+	}
+	return &thumbnailToolError{err, safeThumbnailDiagnostic(detail, path)}
+}
+
+var (
+	thumbnailTerminalEscape = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	thumbnailDiagnosticURL  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
+	thumbnailDiagnosticPath = regexp.MustCompile(`(^|[\s"'=(])(/[^\s"'<>]+)`)
+)
+
+func safeThumbnailDiagnostic(text, source string) string {
+	const limit = 2048
+	text = thumbnailTerminalEscape.ReplaceAllString(text, "")
+	if source != "" {
+		text = strings.ReplaceAll(text, source, "[video file]")
+	}
+	text = thumbnailDiagnosticURL.ReplaceAllString(text, "[URL]")
+	text = thumbnailDiagnosticPath.ReplaceAllString(text, "${1}[local path]")
+	text = strings.ToValidUTF8(text, "�")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return -1
+		}
+		return r
+	}, text)
+	if len(text) > limit {
+		const marker = "\n[output truncated]\n"
+		const headBytes = (limit - len(marker)) * 3 / 4
+		const tailBytes = limit - len(marker) - headBytes
+		head, tail := headBytes, len(text)-tailBytes
+		for !utf8.RuneStart(text[head]) {
+			head--
+		}
+		for !utf8.RuneStart(text[tail]) {
+			tail++
+		}
+		text = text[:head] + marker + text[tail:]
+	}
+	return text
 }
 
 func (g videoThumbnailGenerator) run(ctx context.Context, path string, width, height int, duration float64, assumeBT709 bool) ([]byte, string, error) {

@@ -238,6 +238,7 @@ export interface VideoThumbnailJob {
   error?: string
   failure_phase?: string
   failure_history?: 'pending' | 'stored' | 'unavailable'
+  diagnostic?: string
   cancellable: boolean
   started_at?: string
   updated_at: string
@@ -249,6 +250,7 @@ export interface ThumbnailFailure {
   path: string
   phase: string
   error: string
+  diagnostic?: string
   updated_at: string
   occurrences: number
 }

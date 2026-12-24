@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS thumbnail_failures (
     id TEXT NOT NULL,
     phase TEXT NOT NULL,
     error TEXT NOT NULL,
+    diagnostic TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL,
     occurrences INTEGER NOT NULL
 );
@@ -114,6 +115,17 @@ func OpenStore(path string) (*Store, error) {
 	if err := ensureTaskColumns(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate task progress: %w", err)
+	}
+	var diagnosticColumn bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('thumbnail_failures') WHERE name = 'diagnostic')`).Scan(&diagnosticColumn); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("inspect thumbnail failure schema: %w", err)
+	}
+	if !diagnosticColumn {
+		if _, err := db.Exec(`ALTER TABLE thumbnail_failures ADD COLUMN diagnostic TEXT NOT NULL DEFAULT ''`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate thumbnail failures: %w", err)
+		}
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		_ = db.Close()

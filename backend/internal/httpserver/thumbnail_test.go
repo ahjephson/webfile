@@ -11,14 +11,34 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"webfile/internal/clienterror"
+	"webfile/internal/filesystem"
 	"webfile/internal/operations"
 )
 
 func TestFailedVideoThumbnailAppearsInJobHistory(t *testing.T) {
+	for _, test := range []struct {
+		phase, probe, ffmpeg, detail string
+		summary                      clienterror.Message
+	}{
+		{phase: "probing", probe: "printf '%s: Invalid data found when processing input\\n' \"$7\" >&2\nexit 1\n",
+			detail: "Invalid data found when processing input", summary: clienterror.ThumbnailProbe},
+		{phase: "generating", probe: "printf '20\\n'\n",
+			ffmpeg: "while [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = -i ]; then printf '%s: input opened\\n' \"$2\" >&2; break; fi\n  shift\ndone\nprintf \"Unknown encoder 'libwebp'\\n\" >&2\nexit 1\n",
+			detail: "Unknown encoder 'libwebp'", summary: clienterror.ThumbnailGenerate},
+	} {
+		t.Run(test.phase, func(t *testing.T) {
+			checkThumbnailHistoryDiagnostic(t, test.phase, test.probe, test.ffmpeg, test.detail, test.summary)
+		})
+	}
+}
+
+func checkThumbnailHistoryDiagnostic(t *testing.T, phase, probe, ffmpeg, detail string, summary clienterror.Message) {
+	t.Helper()
 	target, root := testDownloadServer(t)
 	database := filepath.Join(t.TempDir(), "tasks.db")
 	manager, err := operations.Open(database, 10, 1)
@@ -29,8 +49,13 @@ func TestFailedVideoThumbnailAppearsInJobHistory(t *testing.T) {
 	defer target.files.Close()
 	tools := t.TempDir()
 	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
-	if err := os.WriteFile(filepath.Join(tools, "ffprobe"), []byte("#!/bin/sh\necho 'private diagnostic' >&2\nexit 1\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(tools, "ffprobe"), []byte("#!/bin/sh\n"+probe), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if ffmpeg != "" {
+		if err := os.WriteFile(filepath.Join(tools, "ffmpeg"), []byte("#!/bin/sh\n"+ffmpeg), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(root, "broken.mp4"), []byte{0, 1, 2, 3}, 0o600); err != nil {
 		t.Fatal(err)
@@ -56,8 +81,19 @@ func TestFailedVideoThumbnailAppearsInJobHistory(t *testing.T) {
 		}
 		if len(body.Failures) == 1 {
 			failure := body.Failures[0]
-			if failure.Path != "/Files/broken.mp4" || failure.Phase != "probing" || failure.Error != string(clienterror.ThumbnailProbe) {
+			if failure.Path != "/Files/broken.mp4" || failure.Phase != phase || failure.Error != string(summary) ||
+				!strings.Contains(failure.Diagnostic, detail) || !strings.Contains(failure.Diagnostic, "[video file]") ||
+				strings.Contains(failure.Diagnostic, root) {
 				t.Fatalf("unexpected thumbnail failure: %+v", failure)
+			}
+			queued := httptest.NewRecorder()
+			server.Handler().ServeHTTP(queued, httptest.NewRequest(http.MethodGet, "/api/fs/thumbnails/jobs", nil))
+			var live struct {
+				Jobs []filesystem.VideoThumbnailJob `json:"jobs"`
+			}
+			if err := json.Unmarshal(queued.Body.Bytes(), &live); err != nil || len(live.Jobs) != 1 ||
+				live.Jobs[0].Diagnostic != failure.Diagnostic {
+				t.Fatalf("live thumbnail job diagnostic: %s, err=%v", queued.Body, err)
 			}
 			break
 		}

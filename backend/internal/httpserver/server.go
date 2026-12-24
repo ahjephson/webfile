@@ -47,7 +47,7 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 	if files != nil {
 		files.SetVideoThumbnailFailureRecorder(func(job filesystem.VideoThumbnailJob) error {
 			err := opManager.RecordThumbnailFailure(operations.ThumbnailFailure{
-				ID: job.ID, Path: job.Path, Phase: job.FailurePhase, Error: job.Error, UpdatedAt: job.UpdatedAt,
+				ID: job.ID, Path: job.Path, Phase: job.FailurePhase, Error: job.Error, Diagnostic: job.Diagnostic, UpdatedAt: job.UpdatedAt,
 			})
 			if err != nil {
 				slog.Error("store thumbnail failure", "err", err)

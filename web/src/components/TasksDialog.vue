@@ -558,6 +558,10 @@ function statusClass(row: Row) {
             <template v-if="selectedThumbnail">
               <p v-if="thumbnailPhase" class="text-sm text-zinc-500">{{ thumbnailPhase }}</p>
               <p v-if="selectedThumbnail.error" class="webfile-text-error break-words text-sm">{{ selectedThumbnail.error }}</p>
+              <div v-if="selectedThumbnail.diagnostic" class="space-y-2">
+                <h3 class="text-sm font-medium">Tool output</h3>
+                <pre class="select-text whitespace-pre-wrap break-all rounded-md border border-zinc-800 p-3 text-xs">{{ selectedThumbnail.diagnostic }}</pre>
+              </div>
               <p v-if="'failure_history' in selectedThumbnail && selectedThumbnail.failure_history === 'unavailable'" class="text-sm text-zinc-500">Could not save this failure to history.</p>
               <p v-if="'occurrences' in selectedThumbnail && selectedThumbnail.occurrences > 1" class="text-sm text-zinc-500">Failures recorded for this file: {{ selectedThumbnail.occurrences }}</p>
               <template v-if="'occurrences' in selectedThumbnail">

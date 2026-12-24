@@ -155,7 +155,9 @@ test('thumbnail jobs reconcile a lost terminal event while the modal stays open'
 test('Jobs shows a live thumbnail failure before and after its history write', async ({ page }) => {
   let socket: WebSocketRoute | undefined
   const timestamp = '2026-12-20T00:00:00.000000001Z'
-  const failure = { ...queued, state: 'failed', cancellable: false, updated_at: timestamp, failure_phase: 'probing', error: 'Could not read the video duration.' }
+  const diagnostic = "FFmpeg: exit status 1\nUnknown encoder 'libwebp'"
+  const failure = { ...queued, state: 'failed', cancellable: false, updated_at: timestamp, failure_phase: 'generating',
+    error: 'FFmpeg could not generate a thumbnail from this video.', diagnostic }
   let historyReady = false
   let historyReads = 0
   await page.routeWebSocket('**/api/fs/ws', ws => { socket = ws })
@@ -165,7 +167,7 @@ test('Jobs shows a live thumbnail failure before and after its history write', a
   await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => {
     historyReads++
     return route.fulfill({ json: { failures: historyReady ? [{
-      id: failure.id, path: failure.path, phase: 'probing', error: failure.error, updated_at: timestamp, occurrences: 1,
+      id: failure.id, path: failure.path, phase: 'generating', error: failure.error, diagnostic, updated_at: timestamp, occurrences: 1,
     }] : [] } })
   })
   await page.route('**/api/fs/thumbnails/failures/video-job?**', route => {
@@ -181,6 +183,7 @@ test('Jobs shows a live thumbnail failure before and after its history write', a
   await expect(row).toBeVisible()
   const details = await selectTask(jobs, 'Video thumbnail · movie.mp4')
   await expect(details).toContainText(failure.error)
+  await expect(details.locator('pre')).toHaveText(diagnostic)
   await expect.poll(() => historyReads).toBeGreaterThan(1)
   await expect(row).toBeVisible()
   await expect(details.getByRole('button', { name: 'Dismiss' })).toHaveCount(0)
@@ -188,6 +191,7 @@ test('Jobs shows a live thumbnail failure before and after its history write', a
   historyReady = true
   socket!.send(JSON.stringify({ type: 'thumbnail-job-updated', thumbnail_job: { ...failure, failure_history: 'stored' } }))
   await expect(details.getByRole('button', { name: 'Dismiss' })).toBeVisible()
+  await expect(details.locator('pre')).toHaveText(diagnostic)
   await expect(row).toHaveCount(1)
   await details.getByRole('button', { name: 'Dismiss' }).click()
   await expect(row).toHaveCount(0)

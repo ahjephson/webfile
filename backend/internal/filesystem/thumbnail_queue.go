@@ -30,6 +30,7 @@ type VideoThumbnailJob struct {
 	Error          string     `json:"error,omitempty"`
 	FailurePhase   string     `json:"failure_phase,omitempty"`
 	FailureHistory string     `json:"failure_history,omitempty"`
+	Diagnostic     string     `json:"diagnostic,omitempty"`
 	Cancellable    bool       `json:"cancellable"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -490,7 +491,12 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 		if state == "failed" {
 			slog.Error("thumbnail job failed", "id", job.view.ID, "err", err)
 		}
-		q.finish(job, state, clienterror.Text(err), expected.key)
+		var toolErr *thumbnailToolError
+		detail := ""
+		if state == "failed" && errors.As(err, &toolErr) {
+			detail = toolErr.detail
+		}
+		q.finishWithDiagnostic(job, state, clienterror.Text(err), detail, expected.key)
 		return
 	}
 	q.finish(job, "ready", "", expected.key)
@@ -530,6 +536,10 @@ func (q *videoThumbnailQueue) setState(job *videoThumbnailJob, state, detail str
 }
 
 func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expectedKey string) {
+	q.finishWithDiagnostic(job, state, detail, "", expectedKey)
+}
+
+func (q *videoThumbnailQueue) finishWithDiagnostic(job *videoThumbnailJob, state, detail, diagnostic, expectedKey string) {
 	q.mu.Lock()
 	if job == q.background && job.ctx != nil && job.ctx.Err() != nil {
 		if job.promoteOnFinish && !q.disabled {
@@ -573,6 +583,7 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 	close(job.done)
 	view, record := q.snapshotLocked(job), q.recordFailure
 	if state == "failed" {
+		view.Diagnostic = diagnostic
 		view = q.trackFailureLocked(view)
 		q.trimFailuresLocked()
 	} else {
