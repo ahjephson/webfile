@@ -93,7 +93,7 @@ func (s *Server) managedSizes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
-		if status.Status == "attention" && status.Path == status.Root && status.Size != nil && len(status.Issues) == 0 {
+		if status.Status == "attention" && status.Path == status.Root && status.Size != nil && len(status.Issues) == 0 && !status.MoreIssues {
 			// Older jobs saved their path and reason together as warning text.
 			// Keep those details available until a new scan records structured issues.
 			if job, ok := s.ops.Get(status.JobID); ok {

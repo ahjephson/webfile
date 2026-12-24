@@ -43,8 +43,10 @@ type managedSizeScan struct {
 	updates  []foldersizecache.Update
 	flushed  time.Time
 
-	previousIssueDirs map[string]struct{}
-	issues            foldersizecache.ScanIssues
+	previousIssueDirs    map[string]struct{}
+	previousDirectIssues map[string]struct{}
+	previousTruncated    bool
+	issues               foldersizecache.ScanIssues
 }
 
 func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork, id string, report func(ManagedSizeProgress), save func(ManagedSizeSettings) error) error {
@@ -64,6 +66,12 @@ func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork,
 	if tracked := m.roots[work.Path]; tracked != nil && tracked.work == work {
 		tracked.jobID, tracked.started = id, scan.started
 		scan.previousIssueDirs = tracked.issueDirs
+		scan.previousDirectIssues = make(map[string]struct{})
+		for _, issue := range tracked.issues.Entries {
+			scan.previousDirectIssues[issue.Path] = struct{}{}
+			scan.previousDirectIssues[path.Dir(issue.Path)] = struct{}{}
+		}
+		scan.previousTruncated = tracked.issues.More
 	}
 	m.mu.Unlock()
 	err = scan.run(ctx)
@@ -193,7 +201,7 @@ func (scan *managedSizeScan) directory(ctx context.Context, p, absolute string, 
 	}
 	total := foldersizecache.Entry{Successful: true, CalculatedAt: scan.started, DirectoryModified: info.ModTime(), DirectBytesKnown: true}
 	reuseDirect := false
-	if !verify && !scanOwnFiles {
+	if _, hadIssues := scan.previousDirectIssues[p]; !verify && !scanOwnFiles && !hadIssues {
 		previous, found, err := scan.service.managedSizeEntry(ctx, absolute, time.Now())
 		if err != nil {
 			return foldersizecache.Entry{}, err
@@ -227,6 +235,10 @@ func (scan *managedSizeScan) directory(ctx context.Context, p, absolute string, 
 	}
 	if err := scan.setCurrent(p); err != nil {
 		return foldersizecache.Entry{}, err
+	}
+	// A targeted refresh cannot account for paths outside the saved sample.
+	if !verify && p == scan.work.Path && scan.previousTruncated {
+		total.Incomplete = true
 	}
 	if total.Incomplete {
 		old, found, err := scan.service.managedSizeEntry(ctx, absolute, time.Now())
@@ -336,16 +348,17 @@ func (scan *managedSizeScan) unreadable(ctx context.Context, p, absolute string,
 }
 
 func (scan *managedSizeScan) saveIssues(ctx context.Context, save func(ManagedSizeSettings) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	scan.issues.More = scan.issues.More || !scan.work.full && scan.previousTruncated
 	slices.SortFunc(scan.issues.Entries, func(a, b foldersizecache.ScanIssue) int { return strings.Compare(a.Path, b.Path) })
 	m := &scan.service.managedSizes
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	scope := scan.work.Path
 	root := m.roots[scope]
-	if root == nil || root.work != scan.work || root.version != scan.work.version {
+	if !m.enabled.Load() || root == nil || root.work != scan.work || root.version != scan.work.version {
 		return errManagedSizeChanged
 	}
 	if _, err := m.saveIssuesLocked(scope, root, scan.issues, save); err != nil {
@@ -360,11 +373,41 @@ func (scan *managedSizeScan) issue(p string, err error) {
 	if reason == "" {
 		reason = "The filesystem entry could not be read."
 	}
-	scan.issues.Add(foldersizecache.ScanIssue{Path: p, Reason: reason})
+	issue := foldersizecache.ScanIssue{Path: p, Reason: reason}
+	count, more := len(scan.issues.Entries), scan.issues.More
+	scan.issues.Add(issue)
+	if len(scan.issues.Entries) != count || scan.issues.More != more {
+		scan.publishIssue(issue)
+	}
 	scan.progress.Failed++
 	scan.progress.Path, scan.progress.Diagnostic = p, reason
 	scan.report(scan.progress)
 	scan.progress.Path, scan.progress.Diagnostic = "", ""
+}
+
+func (scan *managedSizeScan) publishIssue(issue foldersizecache.ScanIssue) {
+	m := &scan.service.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	scope := scan.work.Path
+	root := m.roots[scope]
+	if !m.enabled.Load() || root == nil || root.work != scan.work || root.version != scan.work.version {
+		return
+	}
+	report := root.issues
+	if index := slices.IndexFunc(report.Entries, func(known foldersizecache.ScanIssue) bool {
+		return known.Path == issue.Path
+	}); index >= 0 {
+		if report.Entries[index] == issue {
+			return
+		}
+		report.Entries = slices.Clone(report.Entries)
+		report.Entries[index] = issue
+	} else {
+		report.Entries = slices.Clone(report.Entries)
+		report.Add(issue)
+	}
+	root.updateIssues(scope, report)
 }
 
 func (scan *managedSizeScan) flush(ctx context.Context) error {

@@ -84,7 +84,7 @@ test('browses to a managed child and returns to its refresh job', async ({ page 
     if (path) return route.fulfill({ json: {
       path, root, status: 'attention', size: 2048, calculated_at: time, job_id: 'refresh',
       diagnostic: 'Showing the last complete total.',
-      issues: [{ path: `${child}/unreadable`, reason: 'Could not open the file or folder: permission denied.' }],
+      issues: path === child ? [{ path: `${child}/unreadable`, reason: 'Could not open the file or folder: permission denied.' }] : [],
       more_issues: true,
     } })
     return route.fulfill({ json: { enabled: true, roots: [root] } })
@@ -152,6 +152,7 @@ test('browses to a managed child and returns to its refresh job', async ({ page 
   await expect(browse).toBeFocused()
   await panel.getByRole('button', { name: root, exact: true }).click()
   await expect(panel.getByRole('button', { name: 'Stop refreshing' })).toBeVisible()
+  await expect(status).toContainText('Entries were omitted. Calculate the size again')
 })
 
 test('automatic folder size refresh is saved from Settings only', async ({ page }) => {

@@ -2,6 +2,8 @@ package filesystem
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"webfile/internal/foldersizecache"
+	"webfile/internal/thumbnailcache"
 )
 
 func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
@@ -103,6 +106,188 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 				t.Fatalf("periodic verification missed an unobserved change: %+v, %v", verified, err)
 			}
 		})
+	}
+}
+
+func TestManagedChildDiagnosticRepairQueuesParentRollup(t *testing.T) {
+	service, disk := testService(t)
+	child := filepath.Join(disk, "media", "films")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(child, "entry")
+	if err := os.WriteFile(file, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const scope = "/Files/media"
+	const branch = scope + "/films"
+	save := func(ManagedSizeSettings) error { return nil }
+	if err := service.SetManagedSizesEnabled(true, save); err != nil {
+		t.Fatal(err)
+	}
+	details, err := service.CalculateFolderSizes(t.Context(), scope, "initial")
+	if err != nil || details.Size != 3 {
+		t.Fatalf("initial total: %+v, %v", details, err)
+	}
+	if err := service.EnrollManagedSize(scope, false, details.ScanReport.Issues, save); err != nil {
+		t.Fatal(err)
+	}
+	report := foldersizecache.ScanIssues{Entries: []foldersizecache.ScanIssue{{Path: branch + "/entry", Reason: "permission denied"}}}
+	if err := service.EnrollManagedSize(scope, true, report, save); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	details, err = service.CalculateFolderSizes(t.Context(), branch, "repair")
+	if err != nil || details.Size != 6 {
+		t.Fatalf("repaired child total: %+v, %v", details, err)
+	}
+	if err := service.EnrollManagedSize(branch, false, details.ScanReport.Issues, save); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.ManagedSizeStatus(t.Context(), scope)
+	if err != nil || status.Status != "queued" || len(status.Issues) != 0 || status.Size == nil || *status.Size != 3 {
+		t.Fatalf("parent should retain its old total while waiting to roll up: %+v, %v", status, err)
+	}
+	work := service.nextManagedSize(time.Now().Add(managedSizeDebounce + time.Second))
+	if work == nil || work.full {
+		t.Fatalf("repair should queue a targeted rollup: %+v", work)
+	}
+	if err := service.RefreshManagedSize(t.Context(), work, "rollup", func(ManagedSizeProgress) {}, save); err != nil {
+		t.Fatal(err)
+	}
+	service.FinishManagedSize(work, nil)
+	status, err = service.ManagedSizeStatus(t.Context(), scope)
+	if err != nil || status.Status != "up_to_date" || status.Size == nil || *status.Size != 6 {
+		t.Fatalf("parent was not rolled up: %+v, %v", status, err)
+	}
+}
+
+func TestManagedTruncatedDiagnosticsAllowTargetedRefresh(t *testing.T) {
+	service, disk := testService(t)
+	if err := os.MkdirAll(filepath.Join(disk, "media", "films"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const scope = "/Files/media"
+	const branch = scope + "/films"
+	var saved ManagedSizeSettings
+	save := func(settings ManagedSizeSettings) error { saved = settings; return nil }
+	if err := service.SetManagedSizesEnabled(true, save); err != nil {
+		t.Fatal(err)
+	}
+	details, err := service.CalculateFolderSizes(t.Context(), scope, "initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnrollManagedSize(scope, false, details.ScanReport.Issues, save); err != nil {
+		t.Fatal(err)
+	}
+	issue := foldersizecache.ScanIssue{Path: branch + "/removed", Reason: "permission denied"}
+	report := foldersizecache.ScanIssues{Entries: []foldersizecache.ScanIssue{issue}, More: true}
+	if err := service.EnrollManagedSize(scope, true, report, save); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.ManagedSizeStatus(t.Context(), branch)
+	if err != nil || len(status.Issues) != 1 || status.MoreIssues {
+		t.Fatalf("root omissions should not be attributed to the branch: %+v, %v", status, err)
+	}
+	service.noteManagedSizeChanges([]string{branch})
+	work := service.nextManagedSize(time.Now().Add(managedSizeDebounce + time.Second))
+	if work == nil || work.full {
+		t.Fatalf("a truncated report should not force full verification: %+v", work)
+	}
+	if err := service.RefreshManagedSize(t.Context(), work, "targeted", func(ManagedSizeProgress) {}, save); err != nil {
+		t.Fatal(err)
+	}
+	service.FinishManagedSize(work, nil)
+	status, err = service.ManagedSizeStatus(t.Context(), scope)
+	if err != nil || status.Status != "attention" || !status.MoreIssues || len(status.Issues) != 0 ||
+		status.Diagnostic != "Showing the last complete total." || !saved.Issues[scope].More {
+		t.Fatalf("targeted refresh should retain the root warning: %+v, %v", status, err)
+	}
+	work = service.nextManagedSize(time.Now().Add(service.folderSizeCache.Policy.FreshFor + time.Second))
+	if work == nil || !work.full {
+		t.Fatalf("full verification was not scheduled: %+v", work)
+	}
+	if err := service.RefreshManagedSize(t.Context(), work, "verification", func(ManagedSizeProgress) {}, save); err != nil {
+		t.Fatal(err)
+	}
+	service.FinishManagedSize(work, nil)
+	status, err = service.ManagedSizeStatus(t.Context(), scope)
+	if err != nil || status.Status != "up_to_date" || status.MoreIssues || saved.Issues[scope].More {
+		t.Fatalf("full verification should clear the root warning: %+v, %v", status, err)
+	}
+}
+
+func TestManagedRefreshKeepsObservedDiagnosticsWhenInterrupted(t *testing.T) {
+	for _, interruption := range []string{"cancellation", "save failure"} {
+		t.Run(interruption, func(t *testing.T) {
+			service, _ := testService(t)
+			const scope = "/Files"
+			service.RestoreManagedSizes(ManagedSizeSettings{Enabled: true, Roots: []string{scope}})
+			work := service.nextManagedSize(time.Now().Add(managedSizeStartupDelay + time.Second))
+			scan := managedSizeScan{service: service, work: work, report: func(ManagedSizeProgress) {}}
+			scan.issue(scope+"/blocked", fs.ErrPermission)
+			checkStatus := func() {
+				t.Helper()
+				status, err := service.ManagedSizeStatus(t.Context(), scope)
+				if err != nil || status.Status != "attention" || len(status.Issues) != 1 ||
+					status.Issues[0].Path != scope+"/blocked" || !strings.Contains(status.Issues[0].Reason, "permission denied") {
+					t.Fatalf("observed diagnostic was lost: %+v, %v", status, err)
+				}
+			}
+			checkStatus()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if interruption == "cancellation" {
+				cancel()
+			}
+			err := scan.saveIssues(ctx, func(ManagedSizeSettings) error { return errors.New("database unavailable") })
+			if err == nil {
+				t.Fatal("diagnostic save should have been interrupted")
+			}
+			checkStatus()
+			var saved ManagedSizeSettings
+			if err := scan.saveIssues(t.Context(), func(settings ManagedSizeSettings) error { saved = settings; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if entries := saved.Issues[scope].Entries; len(entries) != 1 || entries[0].Path != scope+"/blocked" {
+				t.Fatalf("unchanged diagnostic was not saved on retry: %+v", saved)
+			}
+		})
+	}
+}
+
+func TestManagedRollupRechecksPreviouslyUnreadableDirectEntries(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user to enforce directory permissions")
+	}
+	service, disk := testService(t)
+	directory := filepath.Join(disk, "media")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "entry"), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const scope = "/Files/media"
+	details, err := service.CalculateFolderSizes(t.Context(), scope, "initial")
+	if err != nil || details.Size != 3 {
+		t.Fatalf("initial total: %+v, %v", details, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(directory, 0700) })
+	if err := os.Chmod(directory, 0400); err != nil {
+		t.Fatal(err)
+	}
+	report := foldersizecache.ScanIssues{Entries: []foldersizecache.ScanIssue{{Path: scope + "/entry", Reason: "permission denied"}}}
+	service.RestoreManagedSizes(ManagedSizeSettings{Enabled: true, Roots: []string{scope}, Issues: map[string]foldersizecache.ScanIssues{scope: report}})
+	work := service.nextManagedSize(time.Now().Add(managedSizeStartupDelay + time.Second))
+	scan := managedSizeScan{service: service, work: work, started: time.Now(), budget: thumbnailcache.NewScanBudget(managedSizeEntriesPerSecond),
+		report: func(ManagedSizeProgress) {}, previousDirectIssues: map[string]struct{}{scope: {}}}
+	total, err := scan.directory(t.Context(), scope, directory, false, false)
+	if err != nil || !total.Incomplete || len(scan.issues.Entries) != 1 || scan.issues.Entries[0].Path != scope+"/entry" {
+		t.Fatalf("rollup should recheck a known bad entry before reusing the direct subtotal: %+v, %+v, %v", total, scan.issues, err)
 	}
 }
 

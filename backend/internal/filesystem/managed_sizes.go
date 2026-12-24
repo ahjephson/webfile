@@ -39,8 +39,9 @@ type managedSizeRoot struct {
 	complete bool
 	started  time.Time
 
-	issues    foldersizecache.ScanIssues
-	issueDirs map[string]struct{}
+	issues      foldersizecache.ScanIssues
+	issueDirs   map[string]struct{}
+	issuesDirty bool
 }
 
 type ManagedSizeSettings struct {
@@ -122,16 +123,37 @@ func (root *managedSizeRoot) setIssues(scope string, report foldersizecache.Scan
 }
 
 func (m *managedFolderSizes) saveIssuesLocked(scope string, root *managedSizeRoot, report foldersizecache.ScanIssues, save func(ManagedSizeSettings) error) (bool, error) {
-	if slices.Equal(root.issues.Entries, report.Entries) && root.issues.More == report.More {
-		return false, nil
+	changed := root.updateIssues(scope, report)
+	if !root.issuesDirty {
+		return changed, nil
 	}
-	settings := m.settingsLocked()
-	settings.Issues[scope] = report
-	if err := save(settings); err != nil {
-		return false, err
+	if err := save(m.settingsLocked()); err != nil {
+		return changed, err
+	}
+	root.issuesDirty = false
+	return changed, nil
+}
+
+func (root *managedSizeRoot) updateIssues(scope string, report foldersizecache.ScanIssues) bool {
+	if slices.Equal(root.issues.Entries, report.Entries) && root.issues.More == report.More {
+		return false
 	}
 	root.setIssues(scope, report)
-	return true, nil
+	root.issuesDirty = true
+	return true
+}
+
+func (root *managedSizeRoot) scheduleChange(p string, due time.Time) {
+	root.version++
+	if len(root.changes) < maxManagedChanges {
+		if root.changes == nil {
+			root.changes = make(map[string]struct{})
+		}
+		root.changes[p] = struct{}{}
+	} else {
+		root.complete = false
+	}
+	root.due = due
 }
 
 func (s *Service) RestoreManagedSizes(settings ManagedSizeSettings) {
@@ -192,18 +214,13 @@ func (s *Service) EnrollManagedSize(p string, incomplete bool, report foldersize
 			report.More = report.More || root.issues.More
 		}
 		changed, err := m.saveIssuesLocked(scope, root, report, save)
-		if err != nil {
-			return err
-		}
 		if p == scope && !incomplete {
 			root.failure, root.failures = "", 0
 		}
-		if changed && root.work != nil {
-			root.version++
-			root.complete = false
-			root.due = time.Now().Add(managedSizeDebounce)
+		if changed && (p != scope || root.work != nil) {
+			root.scheduleChange(p, time.Now().Add(managedSizeDebounce))
 		}
-		return nil
+		return err
 	}
 	settings := m.settingsLocked()
 	settings.Roots = slices.DeleteFunc(settings.Roots, func(existing string) bool { return virtualWithin(p, existing) })
@@ -254,16 +271,7 @@ func (s *Service) noteManagedSizeChanges(paths []string) {
 	for _, raw := range paths {
 		p := CleanVirtual(raw)
 		if _, root := m.scopeLocked(p); root != nil {
-			root.version++
-			if root.changes == nil {
-				root.changes = make(map[string]struct{})
-			}
-			if len(root.changes) < maxManagedChanges {
-				root.changes[p] = struct{}{}
-			} else {
-				root.complete = false
-			}
-			root.due = due
+			root.scheduleChange(p, due)
 			continue
 		}
 		for scope, root := range m.roots {
@@ -321,7 +329,7 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	if next == nil {
 		return nil
 	}
-	work := &ManagedSizeWork{Path: selected, version: next.version, full: !next.complete || next.issues.More || !now.Before(next.verifyAt) || len(next.changes) == 0,
+	work := &ManagedSizeWork{Path: selected, version: next.version, full: !next.complete || !now.Before(next.verifyAt) || len(next.changes) == 0,
 		seed: next.verifyAt.IsZero()}
 	for p := range next.changes {
 		work.changes = append(work.changes, p)
@@ -410,7 +418,7 @@ func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeS
 			view.Issues = append(view.Issues, issue)
 		}
 	}
-	view.MoreIssues = view.MoreIssues || root.issues.More && (p == scope || len(view.Issues) != 0)
+	view.MoreIssues = view.MoreIssues || root.issues.More && p == scope
 	active, current, due, dirty := root.work != nil, root.current, root.due, managedPathDirty(root, p)
 	full := root.work != nil && root.work.full
 	started := root.started
@@ -445,10 +453,13 @@ func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeS
 		view.Status = "paused"
 	case diagnostic != "" || len(view.Issues) != 0 || view.MoreIssues || ready && entry.Incomplete:
 		view.Status, view.Diagnostic = "attention", diagnostic
-		if view.Diagnostic == "" && len(view.Issues) == 0 {
-			view.Diagnostic = "This total is incomplete. Calculate the size again to record which entries could not be included."
-		} else if view.Diagnostic == "" && ready && !entry.Incomplete {
-			view.Diagnostic = "Showing the last complete total."
+		if view.Diagnostic == "" {
+			switch {
+			case ready && !entry.Incomplete:
+				view.Diagnostic = "Showing the last complete total."
+			case len(view.Issues) == 0 && !view.MoreIssues:
+				view.Diagnostic = "This total is incomplete. Calculate the size again to record which entries could not be included."
+			}
 		}
 	case current == p:
 		view.Status = "refreshing"

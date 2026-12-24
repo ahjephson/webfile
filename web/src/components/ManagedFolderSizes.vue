@@ -183,6 +183,9 @@ onBeforeUnmount(() => {
         <dd v-if="pathStatus.calculated_at">{{ dateTime.format(new Date(pathStatus.calculated_at)) }}</dd>
       </dl>
       <p v-if="pathStatus.diagnostic" class="whitespace-pre-wrap break-words text-sm">{{ pathStatus.diagnostic }}</p>
+      <p v-if="pathStatus.more_issues && !pathStatus.issues?.length" class="text-sm text-zinc-500">
+        Entries were omitted. Calculate the size again to record which entries could not be included.
+      </p>
       <section v-if="pathStatus.issues?.length" class="space-y-2" aria-label="Entries that could not be included">
         <h4 class="text-sm font-semibold">Entries that could not be included</h4>
         <ul class="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
