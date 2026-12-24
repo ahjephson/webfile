@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
-import InputText from 'primevue/inputtext'
+import DestinationDialog from './DestinationDialog.vue'
 import { api } from '@/api/client'
 import type { ManagedSizeSettings, ManagedSizeStatus } from '@/types/files'
 
-const query = defineModel<string>('query', { required: true })
 const selected = defineModel<string>('selection', { required: true })
 const detail = defineModel<boolean>('detail', { required: true })
-const props = defineProps<{ hasJob: (id: string) => boolean }>()
+const props = defineProps<{
+  hasJob: (id: string) => boolean
+  currentPath: string
+  showHidden: boolean
+  hideInaccessible: boolean
+}>()
 const emit = defineEmits<{ 'open-job': [id: string]; changed: []; availability: [enabled: boolean] }>()
 const settings = ref<ManagedSizeSettings>()
 const pathStatus = ref<ManagedSizeStatus>()
@@ -17,7 +21,8 @@ const lookupError = ref('')
 const busy = ref(false)
 const heading = ref<HTMLElement>()
 const rootsList = ref<HTMLElement>()
-const pathForm = ref<HTMLFormElement>()
+const lookupToolbar = ref<HTMLElement>()
+const folderPickerVisible = ref(false)
 let request: AbortController | undefined
 let settingsRequest: AbortController | undefined
 let timer: ReturnType<typeof setInterval> | undefined
@@ -62,24 +67,28 @@ async function loadSettings() {
 }
 
 function selectPath(path: string) {
-  const target = path.trim()
-  if (!target) return
-  selected.value = query.value = target
+  folderPickerVisible.value = false
+  selected.value = path
   detail.value = true
-  void lookup(target)
+  void lookup(path)
   if (window.matchMedia('(max-width: 639px)').matches) void nextTick(() => heading.value?.focus())
+}
+
+function openFolderPicker(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+  folderPickerVisible.value = true
 }
 
 function backToFolders() {
   detail.value = false
   void nextTick(() => {
-    const target = rootsList.value?.querySelector<HTMLElement>('[aria-current="true"]') ?? pathForm.value?.querySelector('input')
+    const target = rootsList.value?.querySelector<HTMLElement>('[aria-current="true"]') ?? lookupToolbar.value?.querySelector('button')
     target?.focus({ preventScroll: true })
   })
 }
 
 async function lookup(path: string, refresh = false) {
-  if (!path.trim()) return
+  if (!path) return
   if (!refresh) {
     pathStatus.value = undefined
     lookupError.value = ''
@@ -90,7 +99,7 @@ async function lookup(path: string, refresh = false) {
   const pending = new AbortController()
   request = pending
   try {
-    const result = await api.managedSizeStatus(path.trim(), pending.signal)
+    const result = await api.managedSizeStatus(path, pending.signal)
     if (!pending.signal.aborted) {
       pathStatus.value = result
       lookupError.value = ''
@@ -140,11 +149,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="flex min-h-0 flex-1 flex-col gap-3" aria-label="Managed folder sizes">
-    <form ref="pathForm" class="shrink-0 items-center gap-2" :class="selected && detail ? 'hidden sm:flex' : 'flex'" @submit.prevent="selectPath(query)">
-      <InputText v-model="query" class="min-w-0 flex-1" type="search" aria-label="Folder path"
-        placeholder="Enter a folder path" size="small" />
-      <Button data-dialog-primary label="Look up" type="submit" icon="pi pi-search" size="small" :disabled="!query.trim()" />
-    </form>
+    <div ref="lookupToolbar" class="shrink-0 items-center" :class="selected && detail ? 'hidden sm:flex' : 'flex'">
+      <Button label="Browse folders" icon="pi pi-folder-open" severity="secondary" outlined size="small" @click="openFolderPicker" />
+    </div>
     <p v-if="error" role="alert" class="webfile-text-error text-sm">{{ error }}</p>
     <div class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
     <section class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
@@ -183,10 +190,12 @@ onBeforeUnmount(() => {
       </div>
       </article>
       <p v-else-if="lookupError" role="alert" class="webfile-text-error text-sm">{{ lookupError }}</p>
-      <p v-else class="text-sm text-zinc-500">{{ selected ? 'Looking up folder…' : 'Select a tracked folder or look up a path to see its refresh status.' }}</p>
+      <p v-else class="text-sm text-zinc-500">{{ selected ? 'Looking up folder…' : 'Select a tracked folder or browse for a folder to see its refresh status.' }}</p>
     </section>
     </div>
   </section>
+  <DestinationDialog v-model:visible="folderPickerVisible" mode="folder-status" :count="1" :initial-path="currentPath"
+    :show-hidden="showHidden" :hide-inaccessible="hideInaccessible" @submit="selectPath" />
 </template>
 
 <style scoped>

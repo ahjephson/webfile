@@ -12,7 +12,7 @@ import { isEntryVisible } from '@/utils/entryVisibility'
 const props = defineProps<{
   visible: boolean
   busy?: boolean
-  mode: 'copy' | 'move' | 'select' | 'thumbnail-scan'
+  mode: 'copy' | 'move' | 'select' | 'thumbnail-scan' | 'folder-status'
   count: number
   initialPath: string
   showHidden: boolean
@@ -79,6 +79,10 @@ const crumbs = computed(() => {
   return result
 })
 const destinationPath = computed(() => focusedPath.value || current.value)
+const folderLookup = computed(() => props.mode === 'folder-status')
+const readOnly = computed(() => folderLookup.value || props.mode === 'thumbnail-scan')
+const canSubmit = computed(() => !props.busy && !loading.value && !error.value && !createBusy.value &&
+  (!readOnly.value || destinationPath.value !== '/'))
 
 watch(() => props.visible, visible => {
   loadRequest++
@@ -128,6 +132,10 @@ function openFolder(folder: FileEntry) {
 
 function selectFolder(folder: FileEntry) {
   if (folder.can_navigate === false) return
+  if (folderLookup.value) {
+    open(folder.path)
+    return
+  }
   focusedPath.value = folder.path
 }
 
@@ -159,7 +167,7 @@ async function createFolder(name: string) {
 }
 
 function submit() {
-  if (props.busy || loading.value || error.value || createBusy.value || (props.mode === 'thumbnail-scan' && destinationPath.value === '/')) return
+  if (!canSubmit.value) return
   emit('submit', destinationPath.value)
 }
 </script>
@@ -169,14 +177,14 @@ function submit() {
     :busy="busy || createBusy"
     :visible="visible"
     modal
-    :header="mode === 'thumbnail-scan' ? 'Generate video thumbnails' : mode === 'select' ? 'Choose destination folder' : mode === 'copy' ? 'Copy to…' : 'Move to…'"
+    :header="folderLookup ? 'Look up folder size' : mode === 'thumbnail-scan' ? 'Generate video thumbnails' : mode === 'select' ? 'Choose destination folder' : mode === 'copy' ? 'Copy to…' : 'Move to…'"
     :style="{ width: 'min(46rem, 94vw)' }"
     @update:visible="emit('update:visible', $event)"
   >
     <div class="space-y-4">
       <div class="flex items-center justify-between gap-3">
-        <p class="text-sm text-zinc-300">{{ mode === 'thumbnail-scan' ? 'Choose a folder to scan, including its subfolders.' : mode === 'select' ? 'Choose a folder for extraction' : `${count} item${count === 1 ? '' : 's'}` }}</p>
-        <Button v-if="mode !== 'thumbnail-scan'" label="New folder" icon="pi pi-folder-plus" severity="secondary" text :disabled="loading" @click="newFolderVisible = true" />
+        <p class="text-sm text-zinc-300">{{ folderLookup ? 'Choose a folder to see its refresh status.' : mode === 'thumbnail-scan' ? 'Choose a folder to scan, including its subfolders.' : mode === 'select' ? 'Choose a folder for extraction' : `${count} item${count === 1 ? '' : 's'}` }}</p>
+        <Button v-if="!readOnly" label="New folder" icon="pi pi-folder-plus" severity="secondary" text :disabled="loading" @click="newFolderVisible = true" />
       </div>
       <p v-if="createError" class="webfile-text-error text-sm">{{ createError }}</p>
       <p v-if="submissionError" role="alert" class="webfile-text-error text-sm">{{ submissionError }}</p>
@@ -197,8 +205,8 @@ function submit() {
             class="flex h-12 w-full items-center gap-3 border-b border-zinc-900 px-4 text-left hover:bg-zinc-900 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-400"
             :class="focusedPath === parentPath ? 'bg-zinc-900' : ''"
             aria-label="Parent directory"
-            @click="focusedPath = parentPath"
-            @dblclick="open(parentPath)"
+            @click="folderLookup ? open(parentPath) : focusedPath = parentPath"
+            @dblclick="!folderLookup && open(parentPath)"
             @keydown.enter.prevent="open(parentPath)"
           >
             <LevelUpIcon class="h-5 w-5 text-zinc-300" />
@@ -214,7 +222,7 @@ function submit() {
             :class="focusedPath === folder.path ? 'bg-zinc-900' : ''"
             :aria-disabled="folder.can_navigate === false"
             @click="selectFolder(folder)"
-            @dblclick="openFolder(folder)"
+            @dblclick="!folderLookup && openFolder(folder)"
             @keydown.enter.prevent="openFolder(folder)"
           >
             <span class="relative grid place-items-center">
@@ -230,13 +238,13 @@ function submit() {
 
       <div class="flex items-center justify-between gap-4">
         <div class="min-w-0 text-sm text-zinc-400">
-          <span v-if="mode === 'thumbnail-scan'" class="mr-2">Folder</span><template v-else>Destination: </template>
-          <span class="font-mono text-zinc-200">{{ destinationPath }}</span>
+          <span v-if="readOnly" class="mr-2">Folder</span><template v-else>Destination: </template>
+          <span class="font-mono text-zinc-200" :class="{ 'break-all': folderLookup }">{{ destinationPath }}</span>
         </div>
         <div class="flex shrink-0 gap-2">
           <Button data-dialog-cancel label="Cancel" severity="secondary" text :disabled="busy || createBusy" @click="emit('update:visible', false)" />
-          <Button data-dialog-primary :label="mode === 'thumbnail-scan' ? 'Queue scan' : mode === 'select' ? 'Select folder' : mode === 'copy' ? 'Copy here' : 'Move here'"
-            :loading="busy" :disabled="busy || loading || !!error || createBusy || (mode === 'thumbnail-scan' && destinationPath === '/')" @click="submit" />
+          <Button data-dialog-primary :label="folderLookup ? 'Look up' : mode === 'thumbnail-scan' ? 'Queue scan' : mode === 'select' ? 'Select folder' : mode === 'copy' ? 'Copy here' : 'Move here'"
+            :loading="busy" :disabled="!canSubmit" @click="submit" />
         </div>
       </div>
     </div>

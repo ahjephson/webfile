@@ -18,7 +18,7 @@ import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, isMaint
 type Tab = 'history' | 'jobs' | 'sizes'
 type Filter = 'all' | 'active' | 'attention' | 'completed'
 type View = { query: string; filter: Filter; oldestFirst: boolean; selection: string; detail: boolean; scroll: number; linked: boolean }
-type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[]; managedPath: string; managedSelection: string; managedDetail: boolean }
+type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[]; managedSelection: string; managedDetail: boolean }
 type Row = {
   key: string
   label: string
@@ -76,11 +76,11 @@ function loadState(): State {
     ) : []
     const managedPath = typeof saved?.managedPath === 'string' ? saved.managedPath : ''
     return { tab: saved?.tab === 'sizes' || saved?.tab === 'jobs' && saved?.managed === true ? 'sizes' : saved?.tab === 'jobs' ? 'jobs' : 'history',
-      history: view(saved?.history), jobs: view(saved?.jobs), failureCursors, managedPath,
+      history: view(saved?.history), jobs: view(saved?.jobs), failureCursors,
       managedSelection: typeof saved?.managedSelection === 'string' ? saved.managedSelection : managedPath,
       managedDetail: saved?.managedDetail === true || saved?.managed === true && !!managedPath }
   } catch {
-    return { tab: 'history', history: view(), jobs: view(), failureCursors: [], managedPath: '', managedSelection: '', managedDetail: false }
+    return { tab: 'history', history: view(), jobs: view(), failureCursors: [], managedSelection: '', managedDetail: false }
   }
 }
 
@@ -587,8 +587,9 @@ function statusClass(row: Row) {
         </div>
       </div>
 
-      <ManagedFolderSizes v-if="activeTab === 'sizes' && visible" v-model:query="state.managedPath" v-model:selection="state.managedSelection"
-        v-model:detail="state.managedDetail" :has-job="id => operations.some(job => job.id === id)"
+      <ManagedFolderSizes v-if="activeTab === 'sizes' && visible" v-model:selection="state.managedSelection"
+        v-model:detail="state.managedDetail" :has-job="id => operations.some(job => job.id === id)" :current-path="currentPath"
+        :show-hidden="showHidden" :hide-inaccessible="hideInaccessible"
         @open-job="openOperationJob" @availability="managedSizesEnabled = $event" @changed="emit('management-changed')" />
       <template v-else-if="activeTab !== 'sizes'">
       <div class="tasks-filters shrink-0 items-center gap-2" :class="selected && view.detail ? 'hidden sm:grid' : 'grid'" role="group" aria-label="Search and filters">
