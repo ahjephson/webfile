@@ -19,7 +19,7 @@ func (s *Server) removeJobHistory(w http.ResponseWriter, r *http.Request) {
 	targets := request.Jobs[:0]
 	for _, job := range request.Jobs {
 		if job.ID == "" || job.UpdatedAt.IsZero() ||
-			(job.Kind != operations.FolderSizeJobKind && job.Kind != operations.VideoThumbnailJobKind) {
+			(!operations.IsOperationJob(job.Kind) && job.Kind != operations.VideoThumbnailJobKind) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid job history selection."})
 			return
 		}

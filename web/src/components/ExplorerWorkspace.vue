@@ -24,7 +24,7 @@ const buildRequest = new AbortController()
 provide(explorerWorkspaceKey, workspace)
 const { activeOperations } = provideFileOperations()
 const jobCount = computed(() => activeOperations.value.filter(isBackgroundOperation).length +
-  workspace.thumbnailJobs.value.filter(isActiveThumbnailJob).length)
+  workspace.thumbnailJobs.value.filter(job => !job.scan_parent && isActiveThumbnailJob(job)).length)
 const layoutKey = `webfile-workspace:${props.username}`
 const rightMounted = ref(false)
 const ratio = ref(50)

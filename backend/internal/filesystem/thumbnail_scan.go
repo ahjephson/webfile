@@ -110,6 +110,7 @@ type thumbnailWalk struct {
 	beforeGrant func(context.Context) error
 	visit       func(context.Context, string, string) error
 	onIssue     func(string, error)
+	required    string
 }
 
 func (walk *thumbnailWalk) grant(ctx context.Context) error {
@@ -139,7 +140,7 @@ func (walk *thumbnailWalk) directory(ctx context.Context, root Root, excluded ma
 	walk.credits--
 	dir, err := walk.service.resolver.disk.OpenFile(absolute, os.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
-		if walk.onIssue != nil && (virtual == CleanVirtual(root.Name) || !errors.Is(err, os.ErrNotExist)) {
+		if walk.onIssue != nil && (virtual == CleanVirtual(root.Name) || virtual == walk.required || !errors.Is(err, os.ErrNotExist)) {
 			walk.onIssue(virtual, err)
 		}
 		return nil
@@ -196,6 +197,93 @@ func isGridVideo(name string) bool {
 }
 
 func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string) error {
+	return s.scanVideoThumbnailForJob(ctx, path, absolute, "", nil)
+}
+
+type ThumbnailScanProgress struct {
+	Checked, Created, Failed int64
+	Path, Diagnostic         string
+}
+
+func (s *Service) BackgroundFolder(path string) (Root, string, error) {
+	var root Root
+	var absolute string
+	var err error
+	if IsConfiguredRootPath(path) {
+		root, absolute, err = s.resolver.ResolveExisting(path)
+	} else {
+		root, absolute, err = s.resolver.ResolveEntry(path)
+	}
+	if err != nil {
+		return Root{}, "", err
+	}
+	_, relative, err := SplitVirtual(path)
+	if err != nil {
+		return Root{}, "", err
+	}
+	excluded := makeNameSet(root.ExcludedNames)
+	for name := range strings.SplitSeq(relative, "/") {
+		if skipFolderSizeEntry(root, excluded, name, absolute) {
+			return Root{}, "", os.ErrNotExist
+		}
+	}
+	info, err := s.resolver.disk.Lstat(absolute)
+	if err != nil {
+		return Root{}, "", err
+	}
+	if !info.IsDir() {
+		return Root{}, "", unix.ENOTDIR
+	}
+	return root, absolute, nil
+}
+
+func (s *Service) GenerateFolderThumbnails(ctx context.Context, path, id string, report func(ThumbnailScanProgress)) error {
+	root, absolute, err := s.BackgroundFolder(path)
+	if err != nil {
+		return err
+	}
+	if !s.ThumbnailSettings().VideosEnabled {
+		return clienterror.WithDiagnostic(clienterror.New("video thumbnails disabled", clienterror.ThumbnailDiscovery), "Video thumbnail generation is disabled in Settings.")
+	}
+	if _, err := exec.LookPath("nice"); err != nil {
+		return clienterror.WithDiagnostic(clienterror.Wrap(err, clienterror.ThumbnailToolUnavailable), "The nice executable is required for background thumbnail generation.")
+	}
+	var progress ThumbnailScanProgress
+	issue := func(path string, err error) {
+		progress.Failed++
+		progress.Path, progress.Diagnostic = path, clienterror.Diagnostic(err)
+		report(progress)
+		progress.Path, progress.Diagnostic = "", ""
+	}
+	walk := thumbnailWalk{service: s, beforeGrant: s.videoQueue.waitForScanIdle, onIssue: issue, required: path}
+	walk.visit = func(ctx context.Context, path, absolute string) error {
+		progress.Checked++
+		err := s.scanVideoThumbnailForJob(ctx, path, absolute, id, func(job VideoThumbnailJob) {
+			switch job.State {
+			case "ready":
+				progress.Created++
+			case "failed":
+				issue(path, clienterror.WithDiagnostic(errors.New(job.Error), job.Diagnostic))
+			}
+		})
+		report(progress)
+		return err
+	}
+	if err := walk.directory(ctx, root, makeNameSet(root.ExcludedNames), path, absolute); err != nil {
+		return err
+	}
+	report(progress)
+	if progress.Failed != 0 {
+		detail := "One file or folder could not be processed."
+		if progress.Failed > 1 {
+			detail = fmt.Sprintf("%d files or folders could not be processed.", progress.Failed)
+		}
+		return clienterror.WithDiagnostic(clienterror.New("thumbnail scan had failures", clienterror.ThumbnailScanFailed), detail)
+	}
+	return ctx.Err()
+}
+
+func (s *Service) scanVideoThumbnailForJob(ctx context.Context, path, absolute, parent string, finished func(VideoThumbnailJob)) error {
 	q := s.videoQueue
 	if err := q.waitForScanIdle(ctx); err != nil {
 		return err
@@ -211,18 +299,26 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string)
 	for ctx.Err() == nil {
 		q.mu.Lock()
 		if existing := q.jobs[key]; existing != nil && (existing.source.key == source.key || !isThumbnailTerminal(existing.view.State)) {
-			q.mu.Unlock()
-			return nil
+			if parent == "" || !isThumbnailTerminal(existing.view.State) || existing.view.State == "ready" {
+				q.mu.Unlock()
+				return nil
+			}
+			delete(q.jobs, key)
+			delete(q.ids, existing.view.ID)
 		}
 		if q.scanIdleLocked() && ctx.Err() == nil {
 			job := q.addSettlingLocked(source, key)
+			job.view.ScanParent = parent
 			q.background = job
 			done := job.done
 			q.mu.Unlock()
 			q.signalSettler()
 			select {
 			case <-done:
-				if job.preempted && q.waitForScanIdle(ctx) == nil {
+				q.mu.Lock()
+				preempted, result := job.preempted, job.view
+				q.mu.Unlock()
+				if preempted && q.waitForScanIdle(ctx) == nil {
 					source, missing, err = s.inspectUncachedVideo(ctx, path, absolute)
 					if err != nil {
 						return err
@@ -231,6 +327,9 @@ func (s *Service) scanVideoThumbnail(ctx context.Context, path, absolute string)
 						key = videoThumbnailLogicalKey(source)
 						continue
 					}
+				}
+				if finished != nil {
+					finished(result)
 				}
 				return nil
 			case <-ctx.Done():
@@ -313,8 +412,11 @@ func (q *videoThumbnailQueue) scanIdleLocked() bool {
 func (q *videoThumbnailQueue) waitForScanIdle(ctx context.Context) error {
 	for ctx.Err() == nil {
 		q.mu.Lock()
-		idle := q.scanIdleLocked()
+		idle, disabled := q.scanIdleLocked(), q.disabled
 		q.mu.Unlock()
+		if disabled {
+			return clienterror.WithDiagnostic(clienterror.New("video thumbnails disabled", clienterror.ThumbnailDiscovery), "Video thumbnail generation is disabled in Settings.")
+		}
 		if idle {
 			return ctx.Err()
 		}

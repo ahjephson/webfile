@@ -9,6 +9,23 @@ interface FolderSizeState {
   size_stale_at?: string
   size_expires_at?: string
   size_retry_at?: string
+  size_managed?: boolean
+  size_needs_attention?: boolean
+}
+
+export interface ManagedSizeSettings {
+  enabled: boolean
+  roots: string[]
+}
+
+export interface ManagedSizeStatus {
+  path: string
+  root?: string
+  status: 'unmanaged' | 'paused' | 'attention' | 'refreshing' | 'waiting_for_subfolders' | 'up_to_date' | 'queued' | 'no_cached_total' | 'stale'
+  size?: number
+  calculated_at?: string
+  diagnostic?: string
+  job_id?: string
 }
 
 export interface FileEntry extends FolderSizeState {
@@ -231,6 +248,7 @@ export interface ConflictDecision {
 export type VideoThumbnailState = 'settling' | 'queued' | 'probing' | 'generating' | 'publishing' | 'ready' | 'failed' | 'cancelled'
 
 export interface VideoThumbnailJob {
+  scan_parent?: string
   id: string
   path: string
   name: string
@@ -257,7 +275,7 @@ export interface ThumbnailFailure {
 }
 
 export interface JobHistoryRef {
-  kind: 'calculate_size' | 'video_thumbnail'
+  kind: 'calculate_size' | 'video_thumbnail' | 'generate_thumbnails' | 'refresh_folder_sizes'
   id: string
   updated_at: string
   path?: string

@@ -13,6 +13,8 @@ import type {
   ThumbnailFailure,
   ThumbnailFailureCursor,
   JobHistoryRef,
+  ManagedSizeSettings,
+  ManagedSizeStatus,
   SearchRequest,
   SearchUpdate,
   ConflictDecision,
@@ -555,6 +557,34 @@ export const api = {
       body: JSON.stringify({ jobs }),
       signal,
     })
+  },
+
+  startThumbnailScan(path: string) {
+    return request<FileOperation>('/api/fs/jobs/thumbnail-scan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    })
+  },
+
+  managedSizeSettings(signal?: AbortSignal) {
+    return request<ManagedSizeSettings>('/api/fs/jobs/managed-sizes', { signal })
+  },
+
+  managedSizeStatus(path: string, signal?: AbortSignal) {
+    return request<ManagedSizeStatus>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, { signal })
+  },
+
+  setManagedSizes(enabled: boolean) {
+    return request<ManagedSizeSettings>('/api/fs/jobs/managed-sizes', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    })
+  },
+
+  stopManagingSize(path: string) {
+    return request<ManagedSizeSettings>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, { method: 'DELETE' })
   },
 
   extract(path: string, destination: string) {

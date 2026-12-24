@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -279,6 +280,7 @@ type Manager struct {
 	maxKeep        int
 	maxConcurrent  int
 	automaticID    string
+	maintenance    map[string]string
 	manualID       string
 	earlyID        string
 	closed         bool
@@ -360,6 +362,7 @@ func newManager(store *Store, maxKeep, maxConcurrent int) *Manager {
 		store:         store,
 		maxKeep:       maxKeep,
 		maxConcurrent: maxConcurrent,
+		maintenance:   make(map[string]string),
 	}
 }
 
@@ -388,6 +391,15 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 	}
 
 	m.mu.Lock()
+	if IsMaintenanceJob(kind) && !m.closed {
+		for _, rec := range m.records {
+			if rec.op.Kind == kind && activeState(rec.op.State) && slices.Equal(rec.op.Sources, sources) {
+				result := cloneOperation(rec.op)
+				m.mu.Unlock()
+				return result
+			}
+		}
+	}
 	if m.closed {
 		if options.OnFinish != nil {
 			options.OnFinish()
@@ -438,6 +450,13 @@ func (m *Manager) scheduleLocked() {
 			if rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
 				continue
 			}
+			if IsMaintenanceJob(rec.op.Kind) {
+				if m.maintenance[rec.op.Kind] == "" {
+					queueIndex, run = index, rec.run
+					break
+				}
+				continue
+			}
 			if rec.runEarly != nil && m.canRunEarlyLocked(rec) {
 				queueIndex, run, early = index, rec.runEarly, true
 				break
@@ -464,7 +483,11 @@ func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
 		m.earlyID = id
 	} else {
 		m.removeFromQueueLocked(id)
-		m.acquireRegularSlotLocked(id)
+		if IsMaintenanceJob(kind) {
+			m.maintenance[kind] = id
+		} else {
+			m.acquireRegularSlotLocked(id)
+		}
 		if (kind == "copy" || kind == "move") && len(rec.paths) > 0 {
 			ctx = taskcontrol.OnPark(ctx, func() { m.transferParked(id) })
 		}
@@ -491,6 +514,9 @@ func (m *Manager) StartNow(id string) (Operation, error) {
 	if m.closed || rec == nil || rec.op.State != StateQueued || rec.op.Paused || rec.run == nil {
 		return Operation{}, errors.New("only an unpaused queued task can be started now")
 	}
+	if IsMaintenanceJob(rec.op.Kind) {
+		return Operation{}, errors.New("background jobs use their own queue")
+	}
 	if !m.hasFreeRegularSlotLocked() {
 		return Operation{}, errTaskSlotsBusy
 	}
@@ -507,7 +533,7 @@ func (m *Manager) canRunEarlyLocked(rec *record) bool {
 
 func (m *Manager) hasActivePathConflictLocked(rec *record, reservedOnly bool) bool {
 	for id, other := range m.records {
-		if other == rec || other.external || other.op.State == StateQueued || !activeState(other.op.State) {
+		if other == rec || other.external || IsMaintenanceJob(other.op.Kind) || other.op.State == StateQueued || !activeState(other.op.State) {
 			continue
 		}
 		if (!reservedOnly || id == m.earlyID || id == m.manualID || other.yieldedSlot) &&
@@ -564,6 +590,12 @@ func (m *Manager) releaseRegularSlotLocked(id string) {
 }
 
 func (m *Manager) releaseSlotLocked(id string, early, requeue bool) {
+	for kind, active := range m.maintenance {
+		if id == active {
+			delete(m.maintenance, kind)
+			return
+		}
+	}
 	if early {
 		m.earlyID = ""
 		if !requeue {
@@ -954,9 +986,14 @@ func (m *Manager) SetExternalCancel(id string, cancel context.CancelFunc) (Opera
 func (m *Manager) List() []Operation {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_ = m.expireUndoLocked(time.Now().UTC())
+	now := time.Now().UTC()
+	_ = m.expireUndoLocked(now)
+	cutoff := now.Add(-thumbnailFailureLifetime)
 	out := make([]Operation, 0, len(m.records))
 	for _, rec := range m.records {
+		if IsMaintenanceJob(rec.op.Kind) && terminalState(rec.op.State) && rec.op.UpdatedAt.Before(cutoff) {
+			continue
+		}
 		out = append(out, cloneOperation(rec.op))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
@@ -1086,7 +1123,7 @@ func (m *Manager) clearHistory(fileTasksOnly bool) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	remove := func(rec *record) bool {
-		return terminalState(rec.op.State) && (!fileTasksOnly || rec.op.Kind != "calculate_size")
+		return terminalState(rec.op.State) && (!fileTasksOnly || !IsOperationJob(rec.op.Kind))
 	}
 	if owner := m.records[m.undoOwner]; owner != nil && remove(owner) {
 		if err := m.advanceUndoLocked(""); err != nil {
@@ -1374,14 +1411,25 @@ func resetTransferRate(rec *record) {
 }
 
 func (m *Manager) trimLocked() {
-	if len(m.records) <= m.maxKeep {
-		return
-	}
 	finished := make([]*record, 0)
+	cutoff := time.Now().Add(-thumbnailFailureLifetime)
 	for _, rec := range m.records {
 		if terminalState(rec.op.State) {
-			finished = append(finished, rec)
+			if !IsMaintenanceJob(rec.op.Kind) {
+				finished = append(finished, rec)
+			} else if rec.op.UpdatedAt.Before(cutoff) {
+				if m.store != nil {
+					if _, err := m.store.RemoveHistory(rec.op.ID); err != nil {
+						slog.Error("expire maintenance job", "id", rec.op.ID, "err", err)
+						continue
+					}
+				}
+				delete(m.records, rec.op.ID)
+			}
 		}
+	}
+	if len(finished) <= m.maxKeep {
+		return
 	}
 	sort.Slice(finished, func(i, j int) bool { return finished[i].op.UpdatedAt.Before(finished[j].op.UpdatedAt) })
 	remaining := len(finished)

@@ -15,6 +15,11 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 
+CREATE TABLE IF NOT EXISTS folder_size_management (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    settings_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -298,10 +303,12 @@ func (s *Store) List(limit int) ([]Operation, error) {
 func (s *Store) listForRecovery(limit int) ([]Operation, error) {
 	return s.list(`
 WHERE tasks.state NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
+   OR tasks.kind IN ('generate_thumbnails', 'refresh_folder_sizes')
    OR tasks.id = (SELECT task_id FROM undo_slot WHERE singleton=1)
    OR tasks.id IN (
        SELECT id FROM tasks
        WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted')
+         AND kind NOT IN ('generate_thumbnails', 'refresh_folder_sizes')
        ORDER BY updated_at DESC LIMIT ?
    )
 ORDER BY started_at DESC`, limit)
@@ -390,6 +397,7 @@ DELETE FROM tasks
 WHERE id IN (
     SELECT id FROM tasks
     WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted') AND id != (SELECT task_id FROM undo_slot WHERE singleton=1)
+      AND kind NOT IN ('generate_thumbnails', 'refresh_folder_sizes')
     ORDER BY updated_at DESC
     LIMIT -1 OFFSET ?
 )`, maxKeep)
@@ -404,7 +412,7 @@ func (s *Store) clearHistory(fileTasksOnly bool) (int64, error) {
 	result, err := s.db.Exec(`
 DELETE FROM tasks
 WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted')
-  AND (NOT ? OR kind != 'calculate_size')`, fileTasksOnly)
+  AND (NOT ? OR kind NOT IN ('calculate_size', 'generate_thumbnails', 'refresh_folder_sizes'))`, fileTasksOnly)
 	if err != nil {
 		return 0, err
 	}

@@ -329,6 +329,10 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			if details.SizeCacheLimitReached {
 				message += " · some subfolder totals exceeded the cache limit"
 			}
+			if err := s.files.EnrollManagedSize(source, details.SizeIncomplete, s.saveManagedSizes(ctx)); err != nil {
+				slog.Error("enrol managed folder size", "path", source, "err", err)
+				reporter.Warn("saving_cache", "The total was calculated, but the folder could not be enrolled for refresh.")
+			}
 			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: message, BytesDone: details.Size, BytesTotal: details.Size})
 			return nil
 		})

@@ -31,6 +31,7 @@ type VideoThumbnailJob struct {
 	FailurePhase   string     `json:"failure_phase,omitempty"`
 	FailureHistory string     `json:"failure_history,omitempty"`
 	Diagnostic     string     `json:"diagnostic,omitempty"`
+	ScanParent     string     `json:"scan_parent,omitempty"`
 	Cancellable    bool       `json:"cancellable"`
 	StartedAt      *time.Time `json:"started_at,omitempty"`
 	UpdatedAt      time.Time  `json:"updated_at"`
@@ -562,6 +563,7 @@ func (q *videoThumbnailQueue) finishWithDiagnostic(job *videoThumbnailJob, state
 			now := time.Now()
 			job.eligibleAt = now
 			job.view.State, job.view.Error, job.view.UpdatedAt = "settling", "", now.UTC()
+			job.view.ScanParent = ""
 			job.view.StartedAt, job.view.FinishedAt = nil, nil
 			q.settling = append(q.settling, job)
 			q.publishLocked(q.snapshotLocked(job))
@@ -585,6 +587,7 @@ func (q *videoThumbnailQueue) finishWithDiagnostic(job *videoThumbnailJob, state
 	now := time.Now().UTC()
 	if state == "failed" {
 		job.view.FailurePhase = job.view.State
+		job.view.Diagnostic = diagnostic
 	}
 	job.view.State, job.view.Error, job.view.UpdatedAt, job.view.FinishedAt, job.view.Cancellable = state, detail, now, &now, false
 	job.cancel = nil

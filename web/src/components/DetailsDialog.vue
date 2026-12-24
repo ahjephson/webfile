@@ -124,7 +124,11 @@ function formatBytes(value: number) {
         <span class="text-zinc-500">Size</span>
         <span v-if="details.size_status === 'calculating'" class="inline-flex items-center gap-2 text-zinc-400"><i class="pi pi-spinner pi-spin" /> Calculating</span>
         <span v-else-if="details.size_status === 'error'" class="webfile-text-error" :title="details.size_error">Unavailable</span>
-        <FolderSize v-else :text="formatBytes(details.size)" :incomplete="details.size_incomplete" :stale-reason="sizeStaleReason || details.size_stale_reason" />
+        <FolderSize v-else :text="details.size_managed && details.size_status !== 'ready' ? '—' : formatBytes(details.size)"
+          :incomplete="details.size_incomplete" :stale-reason="sizeStaleReason || details.size_stale_reason" :managed="details.size_managed" :needs-attention="details.size_needs_attention" />
+        <template v-if="details.size_managed && details.size_calculated_at">
+          <span class="text-zinc-500">Size calculated</span><span>{{ new Date(details.size_calculated_at).toLocaleString() }}</span>
+        </template>
         <span class="text-zinc-500">Modified</span><span>{{ new Date(details.modified).toLocaleString() }}</span>
         <span v-if="details.link_target" class="text-zinc-500">Target</span><span v-if="details.link_target" class="break-all font-mono text-xs">{{ details.link_target }}</span>
       </div>

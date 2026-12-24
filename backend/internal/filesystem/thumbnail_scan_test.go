@@ -138,6 +138,57 @@ func TestBackgroundVideoThumbnailScan(t *testing.T) {
 	}
 }
 
+func TestFolderThumbnailJobScansOnlyTheSelectedSubtree(t *testing.T) {
+	if _, err := exec.LookPath("nice"); err != nil {
+		t.Skip("nice is unavailable")
+	}
+	root := t.TempDir()
+	for _, directory := range []string{"selected/child", "selected/excluded", "outside"} {
+		if err := os.MkdirAll(filepath.Join(root, directory), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, directory, "clip.mp4"), []byte{0, 1, 2, 3}, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolver, err := NewResolver([]Root{{Name: "Files", Path: root, ExcludedNames: []string{"excluded"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(resolver, 1024)
+	defer service.Close()
+	service.videoQueue.mu.Lock()
+	service.videoQueue.settleDelay = 0
+	service.videoQueue.mu.Unlock()
+	tools := t.TempDir()
+	probe, generator := filepath.Join(tools, "ffprobe"), filepath.Join(tools, "ffmpeg")
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\nprintf '30\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(generator, []byte("#!/bin/sh\nnice\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	service.videoThumbnails = videoThumbnailGenerator{ffmpeg: generator, ffprobe: probe, threads: 2}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, expectedCreated := range []int64{1, 0} {
+		var progress ThumbnailScanProgress
+		if err := service.GenerateFolderThumbnails(ctx, "/Files/selected", "parent", func(value ThumbnailScanProgress) {
+			progress = value
+		}); err != nil || progress.Checked != 1 || progress.Created != expectedCreated || progress.Failed != 0 {
+			t.Fatalf("progress=%+v, err=%v", progress, err)
+		}
+	}
+	if service.ThumbnailSettings().ScanVideoThumbnails {
+		t.Fatal("the selected-folder scan enabled automatic discovery")
+	}
+	for _, job := range service.VideoThumbnailJobs() {
+		if job.Path != "/Files/selected/child/clip.mp4" || job.ScanParent != "parent" {
+			t.Errorf("unexpected thumbnail job: %+v", job)
+		}
+	}
+}
+
 func TestThumbnailDiscoveryReportsBeforeScanCompletes(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged scanner")

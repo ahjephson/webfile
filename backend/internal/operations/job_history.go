@@ -10,7 +10,17 @@ import (
 const (
 	FolderSizeJobKind     = "calculate_size"
 	VideoThumbnailJobKind = "video_thumbnail"
+	ThumbnailScanJobKind  = "generate_thumbnails"
+	ManagedSizeJobKind    = "refresh_folder_sizes"
 )
+
+func IsMaintenanceJob(kind string) bool {
+	return kind == ThumbnailScanJobKind || kind == ManagedSizeJobKind
+}
+
+func IsOperationJob(kind string) bool {
+	return kind == FolderSizeJobKind || IsMaintenanceJob(kind)
+}
 
 // JobHistoryRef identifies the version of a finished job that the user confirmed.
 type JobHistoryRef struct {
@@ -27,9 +37,9 @@ func (m *Manager) RemoveJobHistory(ctx context.Context, targets []JobHistoryRef)
 	matches := make([]JobHistoryRef, 0, len(targets))
 	for _, target := range targets {
 		switch target.Kind {
-		case FolderSizeJobKind:
+		case FolderSizeJobKind, ThumbnailScanJobKind, ManagedSizeJobKind:
 			rec := m.records[target.ID]
-			if rec != nil && rec.op.Kind == FolderSizeJobKind && terminalState(rec.op.State) && rec.op.UpdatedAt.Equal(target.UpdatedAt) {
+			if rec != nil && rec.op.Kind == target.Kind && terminalState(rec.op.State) && rec.op.UpdatedAt.Equal(target.UpdatedAt) {
 				matches = append(matches, target)
 			}
 		case VideoThumbnailJobKind:
@@ -48,7 +58,7 @@ func (m *Manager) RemoveJobHistory(ctx context.Context, targets []JobHistoryRef)
 		}
 	}
 	for _, target := range removed {
-		if target.Kind == FolderSizeJobKind {
+		if IsOperationJob(target.Kind) {
 			delete(m.records, target.ID)
 		}
 	}
@@ -62,7 +72,7 @@ func (s *Store) removeJobHistory(ctx context.Context, targets []JobHistoryRef) (
 	}
 	defer tx.Rollback()
 	folderSizes, err := tx.PrepareContext(ctx, `
-DELETE FROM tasks WHERE id = ? AND kind = 'calculate_size' AND updated_at = ?
+DELETE FROM tasks WHERE id = ? AND kind = ? AND updated_at = ?
 AND state IN ('completed', 'failed', 'cancelled', 'interrupted')`)
 	if err != nil {
 		return nil, err
@@ -87,7 +97,7 @@ DELETE FROM thumbnail_failures WHERE id = ? AND updated_at = ? RETURNING path`)
 			removed = append(removed, target)
 			continue
 		}
-		result, err := folderSizes.ExecContext(ctx, target.ID, formatTime(target.UpdatedAt))
+		result, err := folderSizes.ExecContext(ctx, target.ID, target.Kind, formatTime(target.UpdatedAt))
 		if err != nil {
 			return nil, err
 		}

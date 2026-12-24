@@ -1,7 +1,7 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
 import { api } from '@/api/client'
 import type { JobHistoryRef, FileOperation, OperationOptions } from '@/types/files'
-import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
+import { isActiveOperation, isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
 
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
 
@@ -12,7 +12,7 @@ export function canDiscardUpload(operation: FileOperation): boolean {
 function retainOperations(operations: FileOperation[]): FileOperation[] {
   const undo = operations.find(operation => operation.undo_available)
   let history = 0
-  return operations.filter(operation => isActiveOperation(operation) || operation.id === undo?.id || history++ < (undo ? 99 : 100))
+  return operations.filter(operation => isActiveOperation(operation) || isMaintenanceJob(operation) || operation.id === undo?.id || history++ < (undo ? 99 : 100))
 }
 
 function updatedAfter(left: FileOperation, right: FileOperation): boolean {
@@ -168,7 +168,7 @@ function createFileOperations(onTerminal: TerminalHandler) {
   }
 
   function forgetRemovedJobHistory(removed: JobHistoryRef[]) {
-    const versions = new Map(removed.filter(job => job.kind === 'calculate_size').map(job => [job.id, job.updated_at]))
+    const versions = new Map(removed.filter(job => job.kind !== 'video_thumbnail').map(job => [job.id, job.updated_at]))
     if (!versions.size) return
     historyRevision++
     operations.value = operations.value.filter(operation =>

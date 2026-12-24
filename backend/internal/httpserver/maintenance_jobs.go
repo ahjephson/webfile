@@ -1,0 +1,138 @@
+package httpserver
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net/http"
+
+	"webfile/internal/filesystem"
+	"webfile/internal/operations"
+)
+
+func (s *Server) initManagedSizes() {
+	settings, err := s.ops.LoadFolderSizeManagement(context.Background())
+	if err != nil {
+		slog.Error("load managed folder sizes", "err", err)
+		return
+	}
+	s.files.RestoreManagedSizes(filesystem.ManagedSizeSettings(settings))
+	for _, operation := range s.ops.List() {
+		if operation.Kind == operations.ManagedSizeJobKind && len(operation.Sources) == 1 {
+			s.files.RestoreManagedSizeJob(operation.Sources[0], operation.ID)
+		}
+	}
+	s.files.ScheduleManagedSizes(s.startManagedSize)
+}
+
+func (s *Server) saveManagedSizes(ctx context.Context) func(filesystem.ManagedSizeSettings) error {
+	return func(settings filesystem.ManagedSizeSettings) error {
+		return s.ops.SaveFolderSizeManagement(ctx, operations.FolderSizeManagement(settings))
+	}
+}
+
+func (s *Server) startManagedSize(work *filesystem.ManagedSizeWork) {
+	op := s.ops.StartTask(operations.ManagedSizeJobKind, []string{work.Path}, "", operations.TaskOptions{
+		Cancellable: true,
+		OnFinish:    func() { s.files.FinishManagedSize(work, context.Canceled) },
+	}, func(ctx context.Context, reporter operations.Reporter) error {
+		runErr := fmt.Errorf("managed refresh did not return normally")
+		defer func() { s.files.FinishManagedSize(work, runErr) }()
+		report := func(progress filesystem.ManagedSizeProgress) {
+			message := fmt.Sprintf("%d directories updated", progress.Updated)
+			if progress.Updated == 1 {
+				message = "1 directory updated"
+			}
+			reporter.Report(operations.ProgressUpdate{Phase: "refreshing", ItemsDone: progress.Updated,
+				Message: message})
+			if progress.Diagnostic != "" && progress.Failed <= 5 {
+				reporter.Warn("refreshing", fmt.Sprintf("%q: %s", progress.Path, progress.Diagnostic))
+			}
+		}
+		report(filesystem.ManagedSizeProgress{})
+		runErr = s.files.RefreshManagedSize(ctx, work, reporter.ID(), report)
+		return runErr
+	})
+	s.files.SetManagedSizeJob(work, op.ID)
+}
+
+func (s *Server) startThumbnailScan(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &request); err != nil || request.Path == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a folder to scan."})
+		return
+	}
+	path := filesystem.CleanVirtual(request.Path)
+	if _, _, err := s.files.BackgroundFolder(path); err != nil {
+		writeError(w, err)
+		return
+	}
+	op := s.ops.StartTask(operations.ThumbnailScanJobKind, []string{path}, "", operations.TaskOptions{Cancellable: true},
+		func(ctx context.Context, reporter operations.Reporter) error {
+			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: "Looking for videos"})
+			return s.files.GenerateFolderThumbnails(ctx, path, reporter.ID(), func(progress filesystem.ThumbnailScanProgress) {
+				reporter.Report(operations.ProgressUpdate{Phase: "scanning", ItemsDone: progress.Checked,
+					Message: fmt.Sprintf("Checked %d · Created %d · Failed %d", progress.Checked, progress.Created, progress.Failed)})
+				if progress.Path != "" && progress.Failed <= 5 {
+					reporter.Warn("scanning", fmt.Sprintf("%q: %s", progress.Path, progress.Diagnostic))
+				}
+			})
+		})
+	writeJSON(w, http.StatusAccepted, op)
+}
+
+func (s *Server) managedSizes(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if path := r.URL.Query().Get("path"); path != "" {
+		status, err := s.files.ManagedSizeStatus(r.Context(), path)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+		return
+	}
+	writeJSON(w, http.StatusOK, s.files.ManagedSizeSettings())
+}
+
+func (s *Server) setManagedSizes(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &request); err != nil || request.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose whether to refresh managed folder sizes."})
+		return
+	}
+	if err := s.files.SetManagedSizesEnabled(*request.Enabled, s.saveManagedSizes(r.Context())); err != nil {
+		writeError(w, err)
+		return
+	}
+	if !*request.Enabled {
+		for _, op := range s.ops.List() {
+			if op.Kind == operations.ManagedSizeJobKind && op.Cancellable {
+				s.ops.Cancel(op.ID)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, s.files.ManagedSizeSettings())
+}
+
+func (s *Server) stopManagingSize(w http.ResponseWriter, r *http.Request) {
+	path := filesystem.CleanVirtual(r.URL.Query().Get("path"))
+	if path == "/" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a tracked folder."})
+		return
+	}
+	if err := s.files.StopManagedSize(path, s.saveManagedSizes(r.Context())); err != nil {
+		writeError(w, err)
+		return
+	}
+	for _, op := range s.ops.List() {
+		if op.Kind == operations.ManagedSizeJobKind && op.Cancellable && len(op.Sources) == 1 && op.Sources[0] == path {
+			s.ops.Cancel(op.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, s.files.ManagedSizeSettings())
+}

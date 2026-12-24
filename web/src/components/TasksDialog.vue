@@ -4,18 +4,20 @@ import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import { useToast } from 'primevue/usetoast'
 import Dialog from './AppDialog.vue'
+import DestinationDialog from './DestinationDialog.vue'
+import ManagedFolderSizes from './ManagedFolderSizes.vue'
 import OperationDetails from './OperationDetails.vue'
 import { api } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
 import { compareThumbnailTimestamps } from '@/composables/useThumbnailJobs'
 import type { JobHistoryRef, FileOperation, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
-import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, operationLabel, operationStateLabel } from '@/utils/workItems'
+import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, isMaintenanceJob, operationLabel, operationStateLabel } from '@/utils/workItems'
 
 type Tab = 'history' | 'jobs'
 type Filter = 'all' | 'active' | 'attention' | 'completed'
 type View = { query: string; filter: Filter; oldestFirst: boolean; selection: string; detail: boolean; scroll: number }
-type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[] }
+type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[]; managed: boolean; managedPath: string }
 type Row = {
   key: string
   label: string
@@ -33,6 +35,9 @@ const props = defineProps<{
   requestedTab: 'jobs' | null
   operations: FileOperation[]
   thumbnails: VideoThumbnailJob[]
+  currentPath: string
+  showHidden: boolean
+  hideInaccessible: boolean
 }>()
 const emit = defineEmits<{
   'update:visible': [visible: boolean]
@@ -45,6 +50,8 @@ const emit = defineEmits<{
   'cancel-thumbnail': [id: string]
   'refresh-thumbnails': []
   'removed-job-history': [jobs: JobHistoryRef[]]
+  'job-started': [operation: FileOperation]
+  'management-changed': []
 }>()
 const confirm = useAppConfirm()
 const toast = useToast()
@@ -65,9 +72,10 @@ function loadState(): State {
     const failureCursors = Array.isArray(saved?.failureCursors) ? saved.failureCursors.filter(
       (item: Partial<ThumbnailFailureCursor> | null) => typeof item?.path === 'string' && typeof item?.updated_at === 'string',
     ) : []
-    return { tab: saved?.tab === 'jobs' ? 'jobs' : 'history', history: view(saved?.history), jobs: view(saved?.jobs), failureCursors }
+    return { tab: saved?.tab === 'jobs' ? 'jobs' : 'history', history: view(saved?.history), jobs: view(saved?.jobs), failureCursors,
+      managed: saved?.managed === true, managedPath: typeof saved?.managedPath === 'string' ? saved.managedPath : '' }
   } catch {
-    return { tab: 'history', history: view(), jobs: view(), failureCursors: [] }
+    return { tab: 'history', history: view(), jobs: view(), failureCursors: [], managed: false, managedPath: '' }
   }
 }
 
@@ -77,7 +85,38 @@ const failures = ref<ThumbnailFailure[]>([])
 const checkedFailureVersions = ref(new Set<string>())
 const nextFailurePage = ref<ThumbnailFailureCursor>()
 const currentFailureCursor = computed(() => state.value.failureCursors.at(-1))
-const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && ['all', 'attention'].includes(state.value.jobs.filter))
+const managing = computed(() => state.value.tab === 'jobs' && state.value.managed)
+const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && !managing.value && ['all', 'attention'].includes(state.value.jobs.filter))
+const thumbnailPicker = ref(false)
+const thumbnailStarting = ref(false)
+const thumbnailStartError = ref('')
+
+async function queueThumbnailScan(path: string) {
+  if (thumbnailStarting.value) return
+  thumbnailStarting.value = true
+  thumbnailStartError.value = ''
+  try {
+    const job = await api.startThumbnailScan(path)
+    emit('job-started', job)
+    thumbnailPicker.value = false
+    openOperationJob(job.id)
+  } catch (err) {
+    thumbnailStartError.value = err instanceof Error ? err.message : 'Could not queue the thumbnail scan.'
+  } finally {
+    thumbnailStarting.value = false
+  }
+}
+
+function openOperationJob(id: string) {
+  state.value.managed = false
+  selectTab('jobs')
+  state.value.jobs.filter = 'all'
+  state.value.jobs.query = ''
+  state.value.failureCursors = []
+  resetScroll()
+  state.value.jobs.selection = `operation:${id}`
+  state.value.jobs.detail = true
+}
 const loadingFailures = ref(false)
 const loadError = ref(false)
 const dismissError = ref('')
@@ -178,7 +217,7 @@ async function dismissFailure(failure: ThumbnailFailure) {
 const history = computed(() => props.operations.filter(operation => !isBackgroundOperation(operation) && !isActiveOperation(operation)).map(operationRow))
 const localJobs = computed<Row[]>(() => [
   ...props.operations.filter(isBackgroundOperation).map(operationRow),
-  ...props.thumbnails.filter(isActiveThumbnailJob).map(thumbnailRow),
+  ...props.thumbnails.filter(job => !job.scan_parent && isActiveThumbnailJob(job)).map(thumbnailRow),
 ])
 
 function operationRow(operation: FileOperation): Row {
@@ -261,7 +300,7 @@ async function confirmClearMatchingJobHistory(event: MouseEvent) {
   const trigger = event.currentTarget
   if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
   const jobs: JobHistoryRef[] = matchingLocalHistory.value.flatMap(row => 'operation' in row
-    ? [{ kind: 'calculate_size', id: row.operation.id, updated_at: row.operation.updated_at }] : [])
+    ? [{ kind: row.operation.kind as JobHistoryRef['kind'], id: row.operation.id, updated_at: row.operation.updated_at }] : [])
   if (needsFailures.value) {
     if (!currentFailureCursor.value && !nextFailurePage.value) {
       jobs.push(...failures.value.map(failureRef))
@@ -377,6 +416,7 @@ watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
     clock.value = Date.now()
     undoTimer ??= setInterval(() => { clock.value = Date.now() }, 1000)
   } else {
+    thumbnailPicker.value = false
     failuresRequest?.abort()
     bulkRemoveRequest?.abort()
     clearTimeout(refreshTimer)
@@ -478,7 +518,7 @@ function statusClass(row: Row) {
           <Button label="Jobs" icon="pi pi-cog" size="small" severity="secondary" :outlined="state.tab === 'jobs'"
             :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
         </div>
-        <Button v-if="state.tab === 'jobs' && (matchingHistory || needsFailures && currentFailureCursor)" v-tooltip.top="'Clear matching job history'"
+        <Button v-if="state.tab === 'jobs' && !managing && (matchingHistory || needsFailures && currentFailureCursor)" v-tooltip.top="'Clear matching job history'"
           severity="secondary" text size="small" class="shrink-0" aria-label="Clear history"
           :disabled="preparingBulkRemoval || needsFailures && (loadingFailures || loadError)" @click="confirmClearMatchingJobHistory">
           <i class="pi pi-trash" aria-hidden="true" />
@@ -486,6 +526,16 @@ function statusClass(row: Row) {
         </Button>
       </div>
 
+      <div v-if="state.tab === 'jobs'" class="flex flex-wrap items-center gap-2">
+        <Button label="Generate video thumbnails…" icon="pi pi-images" size="small" severity="secondary" outlined
+          @click="thumbnailStartError = ''; thumbnailPicker = true" />
+        <Button label="Managed folder sizes" icon="pi pi-folder" size="small" severity="secondary" :outlined="managing"
+          :text="!managing" :aria-pressed="managing" @click="state.managed = !state.managed" />
+      </div>
+      <ManagedFolderSizes v-if="managing && visible" v-model:query="state.managedPath"
+        :has-job="id => operations.some(job => job.id === id)" @open-job="openOperationJob"
+        @changed="emit('management-changed')" />
+      <template v-else>
       <div class="flex-wrap items-center gap-2" :class="selected && view.detail ? 'hidden sm:flex' : 'flex'">
         <InputText v-model="view.query" class="min-w-0 flex-1" type="search" aria-label="Search tasks and jobs" placeholder="Search name or path" maxlength="200" size="small" @update:model-value="resetScroll" />
         <select v-model="view.filter" class="tasks-select" aria-label="Filter by status" @change="resetScroll">
@@ -558,8 +608,11 @@ function statusClass(row: Row) {
               <p v-if="canUndo(selectedOperation) && selectedOperation.undo_expires_at" class="text-sm text-zinc-500">Undo available until {{ dateTime.format(new Date(selectedOperation.undo_expires_at)) }}</p>
               <OperationDetails :operation="selectedOperation" :show-result="!selected.active" />
               <div class="flex flex-wrap gap-2" data-task-actions>
-                <Button v-if="selected.active && selectedOperation.state === 'queued'" label="Start now" icon="pi pi-play"
+                <Button v-if="selected.active && selectedOperation.state === 'queued' && !isMaintenanceJob(selectedOperation)" label="Start now" icon="pi pi-play"
                   size="small" severity="secondary" outlined @click="emit('start-job', selectedOperation)" />
+                <Button v-if="selectedOperation.kind === 'generate_thumbnails' && !selected.active" label="Run again" icon="pi pi-refresh"
+                  size="small" severity="secondary" outlined :loading="thumbnailStarting" @click="queueThumbnailScan(selectedOperation.sources?.[0] ?? '')" />
+                <p v-if="thumbnailStartError && selectedOperation.kind === 'generate_thumbnails' && !thumbnailPicker" class="webfile-text-error text-sm" role="alert">{{ thumbnailStartError }}</p>
                 <Button v-if="selected.active && selectedOperation.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-job', selectedOperation)" />
                 <Button v-if="canUndo(selectedOperation)" label="Undo" icon="pi pi-undo" size="small" severity="secondary" outlined
                   :aria-label="`Undo ${selected.label}`" @click="emit('undo', selectedOperation)" />
@@ -601,8 +654,12 @@ function statusClass(row: Row) {
           <Button label="Next" size="small" text :disabled="loadingFailures || !nextFailurePage" @click="changeFailurePage(true)" />
         </div>
       </div>
+      </template>
     </div>
   </Dialog>
+  <DestinationDialog v-model:visible="thumbnailPicker" mode="thumbnail-scan" :busy="thumbnailStarting" :count="1"
+    :initial-path="currentPath" :show-hidden="showHidden" :hide-inaccessible="hideInaccessible"
+    :submission-error="thumbnailStartError" @submit="queueThumbnailScan" />
 </template>
 
 <style scoped>

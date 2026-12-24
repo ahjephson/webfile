@@ -1,0 +1,402 @@
+package filesystem
+
+import (
+	"context"
+	"errors"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"webfile/internal/foldersizecache"
+)
+
+const managedSizeDebounce = 10 * time.Second
+const managedSizeStartupDelay = 30 * time.Second
+const maxManagedChanges = 1024
+
+var errManagedSizeChanged = errors.New("managed folder changed during refresh")
+
+type managedFolderSizes struct {
+	mu      sync.Mutex
+	enabled atomic.Bool
+	roots   map[string]*managedSizeRoot
+}
+
+type managedSizeRoot struct {
+	due      time.Time
+	verifyAt time.Time
+	changes  map[string]struct{}
+	version  uint64
+	work     *ManagedSizeWork
+	current  string
+	jobID    string
+	failure  string
+	failures int
+	issues   map[string]string
+	complete bool
+	started  time.Time
+}
+
+type ManagedSizeSettings struct {
+	Enabled bool     `json:"enabled"`
+	Roots   []string `json:"roots"`
+}
+
+type ManagedSizeStatus struct {
+	Path         string     `json:"path"`
+	Root         string     `json:"root,omitempty"`
+	Status       string     `json:"status"`
+	Size         *int64     `json:"size,omitempty"`
+	CalculatedAt *time.Time `json:"calculated_at,omitempty"`
+	Diagnostic   string     `json:"diagnostic,omitempty"`
+	JobID        string     `json:"job_id,omitempty"`
+}
+
+type ManagedSizeWork struct {
+	Path    string
+	version uint64
+	changes []string
+	full    bool
+	seed    bool
+}
+
+func virtualWithin(parent, child string) bool {
+	return parent == child || strings.HasPrefix(child, parent+"/")
+}
+
+func (m *managedFolderSizes) scopeLocked(p string) (string, *managedSizeRoot) {
+	for p != "/" && p != "." {
+		if root := m.roots[p]; root != nil {
+			return p, root
+		}
+		p = path.Dir(p)
+	}
+	return "", nil
+}
+
+func (m *managedFolderSizes) settingsLocked() ManagedSizeSettings {
+	settings := ManagedSizeSettings{Enabled: m.enabled.Load(), Roots: make([]string, 0, len(m.roots))}
+	for p := range m.roots {
+		settings.Roots = append(settings.Roots, p)
+	}
+	slices.Sort(settings.Roots)
+	return settings
+}
+
+func (s *Service) ManagedSizeSettings() ManagedSizeSettings {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.settingsLocked()
+}
+
+func (s *Service) RestoreManagedSizes(settings ManagedSizeSettings) {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range settings.Roots {
+		m.roots[p] = &managedSizeRoot{due: time.Now().Add(managedSizeStartupDelay)}
+	}
+	m.enabled.Store(settings.Enabled)
+}
+
+func (s *Service) RestoreManagedSizeJob(scope, id string) {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if root := m.roots[scope]; root != nil && root.jobID == "" {
+		root.jobID = id
+	}
+}
+
+func (s *Service) SetManagedSizesEnabled(enabled bool, save func(ManagedSizeSettings) error) error {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	settings := m.settingsLocked()
+	settings.Enabled = enabled
+	if err := save(settings); err != nil {
+		return err
+	}
+	if m.enabled.Swap(enabled) != enabled {
+		for _, root := range m.roots {
+			root.version++
+			root.complete = false
+			root.due = time.Now().Add(managedSizeStartupDelay)
+		}
+	}
+	return nil
+}
+
+func (s *Service) EnrollManagedSize(p string, incomplete bool, save func(ManagedSizeSettings) error) error {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, root := m.scopeLocked(p); !m.enabled.Load() || root != nil {
+		return nil
+	}
+	settings := m.settingsLocked()
+	settings.Roots = slices.DeleteFunc(settings.Roots, func(existing string) bool { return virtualWithin(p, existing) })
+	settings.Roots = append(settings.Roots, p)
+	if err := save(settings); err != nil {
+		return err
+	}
+	for existing := range m.roots {
+		if virtualWithin(p, existing) {
+			delete(m.roots, existing)
+		}
+	}
+	due := time.Now().Add(s.folderSizeCache.Policy.FreshFor)
+	m.roots[p] = &managedSizeRoot{complete: !incomplete, due: due, verifyAt: due}
+	return nil
+}
+
+func (s *Service) StopManagedSize(p string, save func(ManagedSizeSettings) error) error {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	settings := m.settingsLocked()
+	settings.Roots = slices.DeleteFunc(settings.Roots, func(root string) bool { return root == p })
+	if err := save(settings); err != nil {
+		return err
+	}
+	delete(m.roots, p)
+	return nil
+}
+
+func (s *Service) noteManagedSizeChanges(paths []string) {
+	m := &s.managedSizes
+	if !m.enabled.Load() {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	due := time.Now().Add(managedSizeDebounce)
+	for _, raw := range paths {
+		p := CleanVirtual(raw)
+		if _, root := m.scopeLocked(p); root != nil {
+			root.version++
+			if root.changes == nil {
+				root.changes = make(map[string]struct{})
+			}
+			if len(root.changes) < maxManagedChanges {
+				root.changes[p] = struct{}{}
+			} else {
+				root.complete = false
+			}
+			root.due = due
+			continue
+		}
+		for scope, root := range m.roots {
+			if p == "/" || virtualWithin(p, scope) {
+				root.version++
+				root.complete, root.due = false, due
+			}
+		}
+	}
+}
+
+func (s *Service) ScheduleManagedSizes(start func(*ManagedSizeWork)) {
+	s.folderSizeMu.Lock()
+	defer s.folderSizeMu.Unlock()
+	if s.folderSizeClosed {
+		return
+	}
+	s.folderSizeWait.Add(1)
+	go func() {
+		defer s.folderSizeWait.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.folderSizeContext.Done():
+				return
+			case now := <-ticker.C:
+				if work := s.nextManagedSize(now); work != nil {
+					start(work)
+				}
+			}
+		}
+	}()
+}
+
+func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
+	m := &s.managedSizes
+	if !m.enabled.Load() {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var selected string
+	var next *managedSizeRoot
+	for p, root := range m.roots {
+		if root.work != nil {
+			return nil
+		}
+		priority := len(root.changes) != 0
+		if !now.Before(root.due) && (next == nil || priority && len(next.changes) == 0 ||
+			priority == (len(next.changes) != 0) && (root.due.Before(next.due) || root.due.Equal(next.due) && p < selected)) {
+			selected, next = p, root
+		}
+	}
+	if next == nil {
+		return nil
+	}
+	work := &ManagedSizeWork{Path: selected, version: next.version, full: !next.complete || !now.Before(next.verifyAt) || len(next.changes) == 0,
+		seed: next.verifyAt.IsZero()}
+	for p := range next.changes {
+		work.changes = append(work.changes, p)
+	}
+	next.work = work
+	return work
+}
+
+func (s *Service) FinishManagedSize(work *ManagedSizeWork, runErr error) {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	root := m.roots[work.Path]
+	if root == nil || root.work != work {
+		return
+	}
+	root.work, root.current, root.started = nil, "", time.Time{}
+	if root.version != work.version {
+		return
+	}
+	now := time.Now()
+	if runErr == nil {
+		root.complete, root.failure, root.changes = true, "", nil
+		root.failures = 0
+		if work.full {
+			root.verifyAt = now.Add(s.folderSizeCache.Policy.FreshFor)
+		}
+		root.due = root.verifyAt
+	} else if errors.Is(runErr, errManagedSizeChanged) {
+		root.complete = false
+		root.due = now.Add(managedSizeDebounce)
+	} else if !errors.Is(runErr, context.Canceled) {
+		root.failures++
+		if root.failures >= 3 {
+			root.failure = "Automatic refresh has failed repeatedly. See the job for details."
+		}
+		root.due = now.Add(min(15*time.Minute, s.folderSizeCache.Policy.FreshFor))
+	} else {
+		root.due = now.Add(s.folderSizeCache.Policy.FreshFor)
+	}
+}
+
+func (s *Service) managedSizeEntry(ctx context.Context, absolute string, now time.Time) (foldersizecache.Entry, bool, error) {
+	if s.folderSizeCache.Direct() {
+		entries, err := s.folderSizeCache.Lookup(ctx, []string{absolute}, now)
+		entry, found := entries[absolute]
+		return entry, found, err
+	}
+	s.folderSizeMu.Lock()
+	defer s.folderSizeMu.Unlock()
+	entry, found := s.folderSizeCache.Get(absolute, now)
+	return entry, found, nil
+}
+
+func managedPathDirty(root *managedSizeRoot, p string) bool {
+	for changed := range root.changes {
+		if virtualWithin(p, changed) || virtualWithin(changed, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeStatus, error) {
+	p = CleanVirtual(p)
+	view := ManagedSizeStatus{Path: p, Status: "unmanaged"}
+	m := &s.managedSizes
+	m.mu.Lock()
+	scope, root := m.scopeLocked(p)
+	if root == nil {
+		m.mu.Unlock()
+		return view, nil
+	}
+	view.Root, view.JobID = scope, root.jobID
+	diagnostic := root.issues[p]
+	if diagnostic == "" && p == scope {
+		diagnostic = root.failure
+	}
+	active, current, due, dirty := root.work != nil, root.current, root.due, managedPathDirty(root, p)
+	full := root.work != nil && root.work.full
+	started := root.started
+	startup := root.verifyAt.IsZero()
+	m.mu.Unlock()
+	_, absolute, err := s.BackgroundFolder(p)
+	if err != nil {
+		if p != scope {
+			return view, err
+		}
+		view.Status, view.Diagnostic = "attention", "The tracked folder is unavailable."
+		return view, nil
+	}
+	now := time.Now()
+	entry, found, err := s.managedSizeEntry(ctx, absolute, now)
+	if err != nil {
+		return view, err
+	}
+	ready := found && entry.Successful
+	info, statErr := s.resolver.disk.Lstat(absolute)
+	if statErr != nil {
+		return view, statErr
+	}
+	if ready {
+		view.Size, view.CalculatedAt = &entry.Size, &entry.CalculatedAt
+	}
+	switch {
+	case !m.enabled.Load():
+		view.Status = "paused"
+	case diagnostic != "" || ready && entry.Incomplete:
+		view.Status, view.Diagnostic = "attention", diagnostic
+		if view.Diagnostic == "" {
+			view.Diagnostic = "Some entries could not be included in this total."
+		}
+	case current == p:
+		view.Status = "refreshing"
+	case current != "" && virtualWithin(p, current):
+		view.Status = "waiting_for_subfolders"
+	case startup && p == scope && !active:
+		view.Status = "queued"
+	case (!dirty || !started.IsZero() && !entry.CalculatedAt.Before(started)) && ready && !entry.Dirty && !entry.Restored &&
+		entry.DirectoryModified.Equal(info.ModTime()) && now.Sub(entry.CalculatedAt) < s.folderSizeCache.Policy.FreshFor:
+		view.Status = "up_to_date"
+	case dirty || active && full || p == scope && (active || !now.Before(due) || entry.Restored):
+		view.Status = "queued"
+	case !ready:
+		view.Status = "no_cached_total"
+	default:
+		view.Status = "stale"
+	}
+	return view, nil
+}
+
+func (s *Service) SetManagedSizeJob(work *ManagedSizeWork, id string) {
+	m := &s.managedSizes
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if root := m.roots[work.Path]; root != nil && root.work == work {
+		root.jobID = id
+	}
+}
+
+func (s *Service) decorateManagedSize(p string, state *folderSizeState) {
+	m := &s.managedSizes
+	if !m.enabled.Load() {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	scope, root := m.scopeLocked(p)
+	if root == nil {
+		return
+	}
+	state.SizeManaged = true
+	state.SizeNeedsAttention = root.issues[p] != "" || p == scope && root.failure != ""
+}

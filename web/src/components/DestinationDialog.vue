@@ -12,11 +12,12 @@ import { isEntryVisible } from '@/utils/entryVisibility'
 const props = defineProps<{
   visible: boolean
   busy?: boolean
-  mode: 'copy' | 'move' | 'select'
+  mode: 'copy' | 'move' | 'select' | 'thumbnail-scan'
   count: number
   initialPath: string
   showHidden: boolean
   hideInaccessible: boolean
+  submissionError?: string
 }>()
 
 const emit = defineEmits<{
@@ -158,7 +159,7 @@ async function createFolder(name: string) {
 }
 
 function submit() {
-  if (props.busy || loading.value || error.value || createBusy.value) return
+  if (props.busy || loading.value || error.value || createBusy.value || (props.mode === 'thumbnail-scan' && destinationPath.value === '/')) return
   emit('submit', destinationPath.value)
 }
 </script>
@@ -168,16 +169,17 @@ function submit() {
     :busy="busy || createBusy"
     :visible="visible"
     modal
-    :header="mode === 'select' ? 'Choose destination folder' : mode === 'copy' ? 'Copy to…' : 'Move to…'"
+    :header="mode === 'thumbnail-scan' ? 'Generate video thumbnails' : mode === 'select' ? 'Choose destination folder' : mode === 'copy' ? 'Copy to…' : 'Move to…'"
     :style="{ width: 'min(46rem, 94vw)' }"
     @update:visible="emit('update:visible', $event)"
   >
     <div class="space-y-4">
       <div class="flex items-center justify-between gap-3">
-        <p class="text-sm text-zinc-300">{{ mode === 'select' ? 'Choose a folder for extraction' : `${count} item${count === 1 ? '' : 's'}` }}</p>
-        <Button label="New folder" icon="pi pi-folder-plus" severity="secondary" text :disabled="loading" @click="newFolderVisible = true" />
+        <p class="text-sm text-zinc-300">{{ mode === 'thumbnail-scan' ? 'Choose a folder to scan, including its subfolders.' : mode === 'select' ? 'Choose a folder for extraction' : `${count} item${count === 1 ? '' : 's'}` }}</p>
+        <Button v-if="mode !== 'thumbnail-scan'" label="New folder" icon="pi pi-folder-plus" severity="secondary" text :disabled="loading" @click="newFolderVisible = true" />
       </div>
       <p v-if="createError" class="webfile-text-error text-sm">{{ createError }}</p>
+      <p v-if="submissionError" role="alert" class="webfile-text-error text-sm">{{ submissionError }}</p>
 
       <nav class="flex min-h-9 flex-wrap items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm">
         <template v-for="(crumb, index) in crumbs" :key="crumb.path">
@@ -228,11 +230,13 @@ function submit() {
 
       <div class="flex items-center justify-between gap-4">
         <div class="min-w-0 text-sm text-zinc-400">
-          Destination: <span class="font-mono text-zinc-200">{{ destinationPath }}</span>
+          <span v-if="mode === 'thumbnail-scan'" class="mr-2">Folder</span><template v-else>Destination: </template>
+          <span class="font-mono text-zinc-200">{{ destinationPath }}</span>
         </div>
         <div class="flex shrink-0 gap-2">
           <Button data-dialog-cancel label="Cancel" severity="secondary" text :disabled="busy || createBusy" @click="emit('update:visible', false)" />
-          <Button data-dialog-primary :label="mode === 'select' ? 'Select folder' : mode === 'copy' ? 'Copy here' : 'Move here'" :loading="busy" :disabled="busy || loading || !!error || createBusy" @click="submit" />
+          <Button data-dialog-primary :label="mode === 'thumbnail-scan' ? 'Queue scan' : mode === 'select' ? 'Select folder' : mode === 'copy' ? 'Copy here' : 'Move here'"
+            :loading="busy" :disabled="busy || loading || !!error || createBusy || (mode === 'thumbnail-scan' && destinationPath === '/')" @click="submit" />
         </div>
       </div>
     </div>

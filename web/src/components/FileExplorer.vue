@@ -38,7 +38,7 @@ import ArchivePasswordDialog from '@/components/ArchivePasswordDialog.vue'
 import DestinationDialog from '@/components/DestinationDialog.vue'
 import OperationsPanel from '@/components/OperationsPanel.vue'
 import TasksDialog from '@/components/TasksDialog.vue'
-import { isBackgroundOperation } from '@/utils/workItems'
+import { isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
 import DetailsDialog from '@/components/DetailsDialog.vue'
 import FilePreview from '@/components/FilePreview.vue'
 import VirtualFileList from '@/components/VirtualFileList.vue'
@@ -278,6 +278,7 @@ const largeDirectoryThreshold = 10_000
 const largeDirectoryRefreshInterval = 5000
 let explorerDisposed = false
 let terminalRefreshTimer: number | null = null
+let managedRefreshTimer: number | null = null
 const uploadBatchFolders = new Map<string, number>()
 let acceptedHashLocation: {
   url: string
@@ -737,6 +738,7 @@ onBeforeUnmount(() => {
   if (sizeFreshnessTimer !== null) window.clearInterval(sizeFreshnessTimer)
   if (sizeRefreshPoll !== null) window.clearTimeout(sizeRefreshPoll)
   if (terminalRefreshTimer !== null) window.clearTimeout(terminalRefreshTimer)
+  if (managedRefreshTimer !== null) window.clearTimeout(managedRefreshTimer)
   if (largeDirectoryRefreshTimer !== null) window.clearTimeout(largeDirectoryRefreshTimer)
   window.removeEventListener('keydown', onGlobalKeyDown)
   window.removeEventListener('popstate', applyHashPath)
@@ -1093,7 +1095,7 @@ function navigateBreadcrumb(path: string) {
 }
 
 function showOperationTerminalToast(operation: FileOperation) {
-  if (!isPrimary) return
+  if (!isPrimary || isMaintenanceJob(operation)) return
   if (operation.state === 'completed') {
     toast.add({ severity: 'success', summary: `${operationLabel(operation.kind)} complete`, detail: operation.message || undefined, life: 2500 })
   } else if (operation.state === 'failed') {
@@ -1110,8 +1112,8 @@ function onOperationTerminal(operation: FileOperation) {
   if (!props.paneVisible) return
   const folder = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
   const paths = [...(operation.sources ?? []), operation.destination].filter((path): path is string => Boolean(path))
-  if (operation.kind === 'calculate_size') {
-    if (operation.state !== 'completed') return
+  if (operation.kind === 'calculate_size' || operation.kind === 'refresh_folder_sizes') {
+    if (operation.kind === 'calculate_size' && operation.state !== 'completed') return
     const source = operation.sources?.[0]
     if (!source) return
     if (detailsVisible.value && (detailsPath.value === source || detailsPath.value.startsWith(`${source}/`))) {
@@ -1356,6 +1358,7 @@ function applyCachedFolderSize(value: FileDetails) {
   if (detailsChangedPath.value === value.path && !value.size_stale_reason) detailsChangedPath.value = ''
   const update = (entry: FileEntry): FileEntry => entry.path === value.path ? { ...entry, size: value.size,
     size_status: value.size_status, size_incomplete: value.size_incomplete, size_refreshing: value.size_refreshing,
+    size_managed: value.size_managed, size_needs_attention: value.size_needs_attention,
     size_calculated_at: value.size_calculated_at, size_stale_reason: value.size_stale_reason, size_stale_at: value.size_stale_at,
     size_expires_at: value.size_expires_at } : entry
   entries.value = entries.value.map(update)
@@ -1726,7 +1729,21 @@ async function submitExtractionPassword(password: string) {
 }
 
 function handleOperationUpdate(operation: FileOperation) {
+  const previous = operations.value.find(item => item.id === operation.id)
   updateOperation(operation)
+  if (operation.kind !== 'refresh_folder_sizes' || operation.state !== 'running' || !props.paneVisible ||
+    operation.items_done <= (previous?.items_done ?? 0) || managedRefreshTimer !== null) return
+  const scope = operation.sources?.[0]
+  if (!scope) return
+  const affects = (path: string) => path === scope || path.startsWith(`${scope}/`)
+  const directory = currentPath.value
+  const parent = scope.slice(0, scope.lastIndexOf('/')) || '/'
+  if (!affects(directory) && directory !== parent && !(detailsVisible.value && affects(detailsPath.value))) return
+  managedRefreshTimer = window.setTimeout(() => {
+    managedRefreshTimer = null
+    if (detailsVisible.value && affects(detailsPath.value)) detailsSizeRevision.value++
+    if (!viewingSearch.value && currentPath.value === directory) void refreshInvalidatedDirectory()
+  }, entries.value.length >= largeDirectoryThreshold ? 10_000 : 3000)
 }
 
 function awaitingPassword(operation: FileOperation) {
@@ -2484,6 +2501,8 @@ function operationLabel(value: string) {
     <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="activeFileTasks" @pause="toggleOperationPause" @start-task="startQueuedTask" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @open-history="openTaskHistory" />
     <TasksDialog v-if="isPrimary" :key="taskViewStorageKey" v-model:visible="workspace.tasksVisible.value"
       :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
+      :current-path="currentPath" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible"
+      @job-started="handleOperationUpdate" @management-changed="refreshInvalidatedDirectory"
       @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
       @refresh-thumbnails="loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"
       @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />

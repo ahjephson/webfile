@@ -85,6 +85,7 @@ type Service struct {
 	folderSizeCancel      context.CancelFunc
 	folderSizeWait        sync.WaitGroup
 	folderSizeClosed      bool
+	managedSizes          managedFolderSizes
 }
 
 func NewService(resolver *Resolver, editorMaxBytes int64) *Service {
@@ -128,6 +129,7 @@ func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options Thu
 		service.thumbnailScanPermit = thumbnailcache.NewScanBudget(options.ScanEntriesPerSecond).Wait
 	}
 	service.folderSizeContext, service.folderSizeCancel = context.WithCancel(context.Background())
+	service.managedSizes.roots = make(map[string]*managedSizeRoot)
 	service.videoQueue = newVideoThumbnailQueue(service, options)
 	if options.ImagesDisabled {
 		service.thumbnailSlots.setLimit(0)

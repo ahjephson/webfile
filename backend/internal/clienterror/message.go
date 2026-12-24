@@ -44,6 +44,7 @@ const (
 	ThumbnailGenerate        Message = "FFmpeg could not generate a thumbnail from this video."
 	ThumbnailPublish         Message = "Could not save the generated thumbnail to the cache."
 	ThumbnailDiscovery       Message = "Video thumbnail discovery could not check every item."
+	ThumbnailScanFailed      Message = "The folder thumbnail scan finished with errors."
 	ThumbnailUnsupported     Message = "The file type does not support thumbnails."
 	FolderSizeFailed         Message = "Could not calculate the folder size."
 )
@@ -108,7 +109,7 @@ func Stored(text string) string {
 		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete,
 		Recovery, Cleanup, Unavailable, UndoChanged, UploadPrefixMismatch, EditorExchangeUnavailable, ArchiveWithinSource, ArchiveDuplicateNames,
 		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable, ArchiveToolFailed,
-		ThumbnailToolUnavailable, ThumbnailProbe, ThumbnailGenerate, ThumbnailPublish, ThumbnailDiscovery, ThumbnailUnsupported, FolderSizeFailed:
+		ThumbnailToolUnavailable, ThumbnailProbe, ThumbnailGenerate, ThumbnailPublish, ThumbnailDiscovery, ThumbnailScanFailed, ThumbnailUnsupported, FolderSizeFailed:
 		return text
 	default:
 		return string(Unknown)

@@ -271,7 +271,7 @@ defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restore
           <span class="w-full truncate text-sm" :title="cell.entry.name">{{ cell.entry.name }}</span>
           <span v-if="showLocation" class="line-clamp-2 w-full break-all text-xs text-zinc-500" :title="containingFolder(cell.entry)" data-result-location>{{ containingFolder(cell.entry) }}</span>
           <span class="h-[17px] w-full text-xs text-zinc-500">
-            <FolderSize :text="!cell.entry.is_dir || cell.entry.size_status === 'ready' ? formatBytes(cell.entry.size) : ''" :incomplete="cell.entry.size_status === 'ready' && cell.entry.size_incomplete" :stale-reason="cell.entry.size_stale_reason" />
+            <FolderSize :text="!cell.entry.is_dir || cell.entry.size_status === 'ready' ? formatBytes(cell.entry.size) : ''" :incomplete="cell.entry.size_status === 'ready' && cell.entry.size_incomplete" :stale-reason="cell.entry.size_stale_reason" :managed="cell.entry.size_managed" :needs-attention="cell.entry.size_needs_attention" />
           </span>
         </div>
       </div>

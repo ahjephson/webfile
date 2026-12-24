@@ -54,6 +54,7 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 			}
 			return err
 		})
+		s.initManagedSizes()
 	}
 	opManager.SetHistoryCleanup(func(operation operations.Operation) error {
 		if operation.Kind == "archive" {
@@ -107,6 +108,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fs/thumbnails/failures", s.listThumbnailFailures)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/failures/{id}", s.dismissThumbnailFailure)
 	s.mux.HandleFunc("POST /api/fs/jobs/remove-history", s.removeJobHistory)
+	s.mux.HandleFunc("POST /api/fs/jobs/thumbnail-scan", s.startThumbnailScan)
+	s.mux.HandleFunc("GET /api/fs/jobs/managed-sizes", s.managedSizes)
+	s.mux.HandleFunc("PUT /api/fs/jobs/managed-sizes", s.setManagedSizes)
+	s.mux.HandleFunc("DELETE /api/fs/jobs/managed-sizes", s.stopManagingSize)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/jobs/{id}", s.cancelThumbnailJob)
 	s.mux.HandleFunc("GET /api/fs/details", s.details)
 	s.mux.HandleFunc("GET /api/fs/diagnostics/folder-sizes", func(w http.ResponseWriter, r *http.Request) {

@@ -52,6 +52,8 @@ func (o Options) Policy() (Policy, error) {
 
 type Entry struct {
 	Size              int64
+	DirectBytes       int64
+	DirectBytesKnown  bool
 	CalculatedAt      time.Time
 	DirectoryModified time.Time
 	RetryAfter        time.Time

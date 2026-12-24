@@ -49,6 +49,8 @@ type folderSizeState struct {
 	SizeRetryAt      *time.Time `json:"size_retry_at,omitempty"`
 
 	SizeCacheLimitReached bool `json:"-"`
+	SizeManaged           bool `json:"size_managed,omitempty"`
+	SizeNeedsAttention    bool `json:"size_needs_attention,omitempty"`
 	sizeDiagnostic        string
 }
 
@@ -120,6 +122,7 @@ func (s *Service) applyCachedFolderSize(entry *Entry, abs string) {
 		entry.Size, entry.folderSizeState = s.folderSizeView(cached, ok, refreshing, entry.Modified, now)
 		entry.SizeError = ""
 	}
+	s.decorateManagedSize(entry.Path, &entry.folderSizeState)
 }
 
 func (s *Service) applyDirectFolderSizes(ctx context.Context, entries []Entry, paths []string, indexes []int) {
@@ -132,20 +135,27 @@ func (s *Service) applyDirectFolderSizes(ctx context.Context, entries []Entry, p
 		slog.Warn("read folder-size cache", "err", err)
 	}
 	s.folderSizeMu.Lock()
-	defer s.folderSizeMu.Unlock()
 	for i, path := range paths {
+		index := i
+		if indexes != nil {
+			index = indexes[i]
+		}
+		entry := &entries[index]
 		cached, found := totals[path]
 		refreshing := s.folderSizePending[path] != nil
 		if found || refreshing {
-			index := i
-			if indexes != nil {
-				index = indexes[i]
-			}
-			entry := &entries[index]
 			cached, found = s.withFolderSizeFailure(path, cached, found, now)
 			entry.Size, entry.folderSizeState = s.folderSizeView(cached, found, refreshing, entry.Modified, now)
 			entry.SizeError = ""
 		}
+	}
+	s.folderSizeMu.Unlock()
+	for i := range paths {
+		index := i
+		if indexes != nil {
+			index = indexes[i]
+		}
+		s.decorateManagedSize(entries[index].Path, &entries[index].folderSizeState)
 	}
 }
 
@@ -165,7 +175,7 @@ func (s *Service) ResolveDeferredDirectorySizes(ctx context.Context, listing *De
 	s.applyDirectFolderSizes(ctx, listing.folders, listing.paths, nil)
 	sizes := make([]DirectoryFolderSize, 0, len(listing.folders))
 	for _, folder := range listing.folders {
-		if folder.SizeStatus != "" {
+		if folder.SizeStatus != "" || folder.SizeManaged {
 			sizes = append(sizes, DirectoryFolderSize{Path: folder.Path, Size: folder.Size, folderSizeState: folder.folderSizeState})
 		}
 	}
@@ -311,7 +321,21 @@ func (s *Service) DetailsWithFolderSizeOptions(ctx context.Context, virtualPath 
 	if err != nil {
 		return Details{}, err
 	}
+	s.decorateManagedSize(details.Path, &details.folderSizeState)
+	if details.SizeManaged && !options.cacheDescendants {
+		entry, found, err := s.managedSizeEntry(ctx, abs, time.Now())
+		if err != nil {
+			return Details{}, err
+		}
+		details.Size, details.folderSizeState = s.folderSizeView(entry, found, false, details.Modified, time.Now())
+		s.decorateManagedSize(details.Path, &details.folderSizeState)
+		if !found {
+			details.SizeStatus = ""
+		}
+		return details, nil
+	}
 	details.Size, details.folderSizeState = s.folderSize(ctx, abs, details.Modified, options)
+	s.decorateManagedSize(details.Path, &details.folderSizeState)
 	return details, nil
 }
 
@@ -588,6 +612,13 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 	var pathsByDepth [][]string
 	deepest := 0
 	var stack []directory
+	var root Root
+	for _, configured := range s.resolver.Roots() {
+		if isSameOrDescendant(configured.Path, abs) && len(configured.Path) > len(root.Path) {
+			root = configured
+		}
+	}
+	excluded := makeNameSet(root.ExcludedNames)
 	finishDirectory := func() {
 		depth := len(stack) - 1
 		finished := stack[depth]
@@ -634,6 +665,12 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if path != abs && entry != nil && skipFolderSizeEntry(root, excluded, entry.Name(), path) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
 		if err != nil {
 			if path == abs {
 				return err
@@ -652,7 +689,7 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 			finishDirectory()
 		}
 		if entry.IsDir() {
-			opened := directory{path: path}
+			opened := directory{path: path, size: foldersizecache.Entry{DirectBytesKnown: true}}
 			if cacheDescendants || path == abs {
 				if info, err := entry.Info(); err == nil {
 					opened.size.DirectoryModified = info.ModTime()
@@ -672,12 +709,14 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 		info, err := entry.Info()
 		if err != nil {
 			total.Incomplete = true
+			total.DirectBytesKnown = false
 			if skipped != nil {
 				skipped(path, err)
 			}
 			return nil
 		}
 		total.Size += info.Size()
+		total.DirectBytes += info.Size()
 		return nil
 	})
 	if err == nil {
@@ -694,6 +733,11 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 		}
 	}
 	return sizes, err
+}
+
+func skipFolderSizeEntry(root Root, excluded map[string]struct{}, name, absolute string) bool {
+	_, hidden := excluded[name]
+	return hidden || strings.HasPrefix(name, ".webfile-") || len(root.ExcludedPaths) != 0 && isExcludedPath(root, absolute)
 }
 
 func (s *Service) expireFolderSizeLeases(abs string, job *folderSizeJob) {
@@ -734,6 +778,7 @@ func (s *Service) CancelFolderSizeLease(lease string) {
 // Invalidate cached ancestors after known mutations. External changes are also
 // detected through directory metadata and the freshness limit.
 func (s *Service) InvalidateFolderSizes(paths ...string) {
+	s.noteManagedSizeChanges(paths)
 	var changed []string
 	for _, path := range paths {
 		var absolute string

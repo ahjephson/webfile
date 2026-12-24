@@ -10,6 +10,29 @@ import (
 	"time"
 )
 
+func TestDirectInvalidationMarksAnEntryDirtyAfterTheClockMovesBack(t *testing.T) {
+	policy := Policy{MaxEntries: 10, FreshFor: time.Hour, RetainFor: 24 * time.Hour, DirectSQLite: true}
+	cache, err := OpenSQLite(t.Context(), filepath.Join(t.TempDir(), "sizes.db"), policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.Close()
+	now := time.Now()
+	if err := cache.Persist(t.Context(), []Update{{Path: "/tracked", Entry: Entry{
+		Size: 42, CalculatedAt: now, Successful: true, DirectBytes: 7, DirectBytesKnown: true,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.InvalidateDirect(t.Context(), []string{"/tracked"}, now.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := cache.Lookup(t.Context(), []string{"/tracked"}, now)
+	entry := entries["/tracked"]
+	if err != nil || !entry.Dirty || !entry.DirectBytesKnown || entry.DirectBytes != 7 {
+		t.Fatalf("invalidated entry=%+v, err=%v", entry, err)
+	}
+}
+
 func TestSQLiteTrimCountsLegacyRowsAndEvictsOnlyExcess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sizes.db")
 	db, err := sql.Open("sqlite", path)

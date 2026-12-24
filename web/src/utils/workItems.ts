@@ -7,7 +7,11 @@ export function isActiveOperation(operation: FileOperation) {
 }
 
 export function isBackgroundOperation(operation: FileOperation) {
-  return operation.kind === 'calculate_size'
+  return operation.kind === 'calculate_size' || isMaintenanceJob(operation)
+}
+
+export function isMaintenanceJob(operation: FileOperation) {
+  return operation.kind === 'generate_thumbnails' || operation.kind === 'refresh_folder_sizes'
 }
 
 export function isActiveThumbnailJob(job: VideoThumbnailJob) {
@@ -17,7 +21,7 @@ export function isActiveThumbnailJob(job: VideoThumbnailJob) {
 export function operationLabel(operation: FileOperation) {
   const path = operation.sources?.[0]
   const noun = operation.sources?.length === 1 ? path?.split('/').pop() || path : `${operation.sources?.length ?? 0} items`
-  const kind = operation.kind.replaceAll('_', ' ')
+  const kind = operation.kind === 'generate_thumbnails' ? 'Generate video thumbnails' : operation.kind.replaceAll('_', ' ')
   return `${kind.charAt(0).toUpperCase()}${kind.slice(1)} ${noun ?? ''}`.trim()
 }
 
