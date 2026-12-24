@@ -76,39 +76,31 @@ func (s *Service) scanVideoThumbnailRoots(ctx context.Context) {
 	walk := thumbnailWalk{service: s, beforeGrant: s.videoQueue.waitForScanIdle, visit: s.scanVideoThumbnail}
 	for _, root := range s.resolver.Roots() {
 		virtual := CleanVirtual(root.Name)
-		var issues thumbnailDiscoveryIssues
-		walk.onIssue = issues.add
+		walk.onIssue = s.firstThumbnailDiscoveryFailure(ctx, virtual)
 		err := walk.directory(ctx, root, makeNameSet(root.ExcludedNames), virtual, root.Path)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
 			slog.Warn("background video thumbnail scan failed", "root", root.Name, "err", err)
-			issues.add(virtual, err)
+			walk.onIssue(virtual, err)
 		}
-		issues.record(s.videoQueue, virtual)
 	}
 }
 
-type thumbnailDiscoveryIssues struct {
-	count    int
-	examples []string
-}
-
-func (i *thumbnailDiscoveryIssues) add(virtual string, err error) {
-	i.count++
-	if len(i.examples) < 5 {
+// Record one failure per root and sweep as soon as it is observed.
+func (s *Service) firstThumbnailDiscoveryFailure(ctx context.Context, root string) func(string, error) {
+	reported := false
+	return func(virtual string, err error) {
+		if reported || ctx.Err() != nil {
+			return
+		}
+		reported = true
 		reason := clienterror.Diagnostic(err)
 		if reason == "" {
 			reason = "Could not check this item for video thumbnails."
 		}
-		i.examples = append(i.examples, fmt.Sprintf("%q: %s", virtual, reason))
-	}
-}
-
-func (i *thumbnailDiscoveryIssues) record(queue *videoThumbnailQueue, root string) {
-	if i.count > 0 {
-		queue.reportDiscoveryFailure(root, fmt.Sprintf("Could not check %d file or folder entries.\n%s", i.count, strings.Join(i.examples, "\n")))
+		s.videoQueue.reportDiscoveryFailure(root, fmt.Sprintf("%q: %s", virtual, reason))
 	}
 }
 

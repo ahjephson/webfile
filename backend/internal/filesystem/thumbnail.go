@@ -447,6 +447,10 @@ func thumbnailCommandError(ctx context.Context, err error, tool, path, stderr st
 	if stderr = strings.TrimSpace(stderr); stderr != "" {
 		detail += "\n" + stderr
 		diagnostic += "\n" + stderr[:min(len(stderr), 4096)]
+	} else if ctxErr == nil && exitErr == nil {
+		if reason := clienterror.Diagnostic(err); reason != "" {
+			detail = tool + ": " + reason
+		}
 	}
 	if ctxErr == nil {
 		err = clienterror.New(diagnostic, message)
@@ -455,27 +459,22 @@ func thumbnailCommandError(ctx context.Context, err error, tool, path, stderr st
 }
 
 var (
-	thumbnailTerminalEscape = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	thumbnailDiagnosticURL  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
-	thumbnailDiagnosticPath = regexp.MustCompile(`(^|[\s"'=(])(/[^\s"'<>]+)`)
+	thumbnailTerminalEscape = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\r\n]*(?:\x07|\x1b\\))`)
+	thumbnailDiagnosticURL  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\n]*`)
+	thumbnailDiagnosticPath = regexp.MustCompile(`(?m)(^|[\s"'=:([{,])(/[^\n]+)`)
 )
 
 func safeThumbnailDiagnostic(text, source string) string {
 	const limit = 2048
-	text = thumbnailTerminalEscape.ReplaceAllString(text, "")
 	if source != "" {
 		text = strings.ReplaceAll(text, source, "[video file]")
 	}
+	text = normalizeThumbnailOutput(text)
+	if normalized := normalizeThumbnailOutput(source); normalized != "" {
+		text = strings.ReplaceAll(text, normalized, "[video file]")
+	}
 	text = thumbnailDiagnosticURL.ReplaceAllString(text, "[URL]")
 	text = thumbnailDiagnosticPath.ReplaceAllString(text, "${1}[local path]")
-	text = strings.ToValidUTF8(text, "�")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.Map(func(r rune) rune {
-		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
-			return -1
-		}
-		return r
-	}, text)
 	if len(text) > limit {
 		const marker = "\n[output truncated]\n"
 		const headBytes = (limit - len(marker)) * 3 / 4
@@ -490,6 +489,17 @@ func safeThumbnailDiagnostic(text, source string) string {
 		text = text[:head] + marker + text[tail:]
 	}
 	return text
+}
+
+func normalizeThumbnailOutput(text string) string {
+	text = thumbnailTerminalEscape.ReplaceAllString(text, "")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 func (g videoThumbnailGenerator) run(ctx context.Context, path string, width, height int, duration float64, assumeBT709 bool) ([]byte, string, error) {

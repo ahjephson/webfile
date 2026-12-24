@@ -28,6 +28,8 @@ const maxThumbnailBytes = 16 << 20
 const cacheDiagnosticHeader = "X-WebFile-Cache-Diagnostic"
 
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var errEmptyThumbnail = clienterror.WithDiagnostic(errors.New("invalid thumbnail data size"), "The generated thumbnail was empty.")
+var errOversizedThumbnail = clienterror.WithDiagnostic(errors.New("invalid thumbnail data size"), "The generated thumbnail exceeded the 16 MiB cache limit.")
 
 type Item struct {
 	Data        []byte
@@ -220,7 +222,12 @@ func (s *Store) Handler() http.Handler {
 	mux.HandleFunc("PUT /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
 		data, err := io.ReadAll(io.LimitReader(r.Body, maxThumbnailBytes+1))
-		if err != nil || len(data) > maxThumbnailBytes {
+		if err != nil {
+			writeCacheFailure(w, err)
+			return
+		}
+		if len(data) > maxThumbnailBytes {
+			w.Header().Set(cacheDiagnosticHeader, clienterror.Diagnostic(errOversizedThumbnail))
 			http.Error(w, "thumbnail is too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -381,20 +388,23 @@ func ConnContext(ctx context.Context, conn net.Conn) context.Context {
 
 func validateKey(key string) error {
 	if !keyPattern.MatchString(key) {
-		return errors.New("invalid thumbnail cache key")
+		return clienterror.WithDiagnostic(errors.New("invalid thumbnail cache key"), "The thumbnail cache key was invalid.")
 	}
 	return nil
 }
 
 func validateItem(item Item) error {
-	if len(item.Data) == 0 || len(item.Data) > maxThumbnailBytes {
-		return errors.New("invalid thumbnail data size")
+	if len(item.Data) == 0 {
+		return errEmptyThumbnail
+	}
+	if len(item.Data) > maxThumbnailBytes {
+		return errOversizedThumbnail
 	}
 	switch item.ContentType {
 	case "image/jpeg", "image/png", "image/webp":
 		return nil
 	default:
-		return errors.New("unsupported thumbnail content type")
+		return clienterror.WithDiagnostic(errors.New("unsupported thumbnail content type"), "The generated image format is unsupported by the thumbnail cache.")
 	}
 }
 

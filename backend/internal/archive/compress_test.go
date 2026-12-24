@@ -157,6 +157,21 @@ func TestCompressTARFormats(t *testing.T) {
 	}
 }
 
+func TestCompressSevenZipCapturesTheToolFailure(t *testing.T) {
+	root := t.TempDir()
+	tool := filepath.Join(t.TempDir(), "7z")
+	script := "#!/bin/sh\nfor arg; do\n  if [ \"$arg\" = -bse2 ]; then\n    echo '/private archive: No space left on device' >&2\n    exit 2\n  fi\ndone\nexit 2\n"
+	if err := os.WriteFile(tool, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, "source.txt"), "contents")
+	compressor := New(Config{Executable: tool}, testResolver(t, filesystem.Root{Name: "Files", Path: root}))
+	_, err := compressor.Compress(t.Context(), []string{"/Files/source.txt"}, "/Files/output.7z", CompressionOptions{}, nil, nil)
+	if diagnostic := clienterror.Diagnostic(err); !strings.Contains(diagnostic, "not enough free disk space") || strings.Contains(diagnostic, "/private") {
+		t.Fatalf("diagnostic = %q, err = %v", diagnostic, err)
+	}
+}
+
 func TestCompressWithSevenZipAndPassword(t *testing.T) {
 	tool := realSevenZip(t)
 	root := t.TempDir()

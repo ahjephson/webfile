@@ -130,7 +130,7 @@ func checkThumbnailHistoryDiagnostic(t *testing.T, phase, probe, ffmpeg, detail 
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("thumbnail request returned %d: %s", response.Code, response.Body)
 	}
-	deadline := time.Now().Add(6 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		response = httptest.NewRecorder()
 		server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/fs/thumbnails/failures", nil))

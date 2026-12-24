@@ -26,6 +26,29 @@ func TestCachePublicationDiagnosticPreservesErrnoWithoutHostPath(t *testing.T) {
 	}
 }
 
+func TestCachePublicationReportsTheValidationReason(t *testing.T) {
+	store, err := Open(t.TempDir(), maxThumbnailBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for _, test := range []struct{ data, mediaType, want string }{
+		{"", "image/webp", "thumbnail was empty"},
+		{"x", "text/plain", "image format is unsupported"},
+	} {
+		request := httptest.NewRequest(http.MethodPut, "/cache/"+strings.Repeat("a", 64), strings.NewReader(test.data))
+		request.Header.Set("Content-Type", test.mediaType)
+		recorder := httptest.NewRecorder()
+		store.Handler().ServeHTTP(recorder, request)
+		response := recorder.Result()
+		got := clienterror.Diagnostic(cacheResponseError(response, "write"))
+		response.Body.Close()
+		if response.StatusCode != http.StatusBadRequest || !strings.Contains(got, test.want) {
+			t.Errorf("status=%d diagnostic=%q want %q", response.StatusCode, got, test.want)
+		}
+	}
+}
+
 func TestCapabilitiesForConcurrentElevatedWorkersAreIndependent(t *testing.T) {
 	authorizer := NewAuthorizer()
 	first, err := authorizer.Issue(0)

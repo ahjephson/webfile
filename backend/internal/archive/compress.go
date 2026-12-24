@@ -421,7 +421,7 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 		return err
 	}
 	defer inputDir.Close()
-	args := []string{"a", "-t" + strings.TrimPrefix(options.extension(), "."), "-mx=" + strconv.Itoa(options.level()), "-bso0", "-bse0", "-bsp0", "-spd"}
+	args := []string{"a", "-t" + strings.TrimPrefix(options.extension(), "."), "-mx=" + strconv.Itoa(options.level()), "-bso0", "-bse2", "-bsp0", "-spd"}
 	if options.SevenZip != nil {
 		args = options.SevenZip.appendArgs(args)
 	}
@@ -459,7 +459,7 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return clienterror.New("configured archive creation tool could not start", clienterror.ArchiveToolUnavailable)
 		}
-		return archiveToolFailure(err, stderr.String())
+		return archiveToolFailure(err, stderr.String(), options.Password != "")
 	}
 	for _, input := range pinned {
 		if err := archiveSourceUnchanged(input.file, input.info); err != nil {

@@ -9,7 +9,7 @@ import (
 
 // Archive tool output can contain paths and password material. Classify known
 // messages and retain the process result without exposing the raw transcript.
-func archiveToolFailure(err error, output string) error {
+func archiveToolFailure(err error, output string, passwordUsed bool) error {
 	lower := strings.ToLower(output)
 	var reason string
 	switch {
@@ -37,8 +37,11 @@ func archiveToolFailure(err error, output string) error {
 			reason += " " + cause
 		}
 	}
-	return clienterror.WithDiagnostic(
-		clienterror.Wrap(fmt.Errorf("archive tool failed: %w", err), clienterror.ArchiveToolFailed), reason)
+	internal := fmt.Errorf("archive tool failed: %w", err)
+	if !passwordUsed && strings.TrimSpace(output) != "" {
+		internal = fmt.Errorf("%w: %s", internal, sanitizeToolError(output))
+	}
+	return clienterror.WithDiagnostic(clienterror.Wrap(internal, clienterror.ArchiveToolFailed), reason)
 }
 
 type archiveDiagnosticTail struct{ strings.Builder }

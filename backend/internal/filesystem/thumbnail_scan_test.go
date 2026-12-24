@@ -138,6 +138,65 @@ func TestBackgroundVideoThumbnailScan(t *testing.T) {
 	}
 }
 
+func TestThumbnailDiscoveryReportsBeforeScanCompletes(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged scanner")
+	}
+	root := t.TempDir()
+	blocked := filepath.Join(root, "blocked")
+	if err := os.Mkdir(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(blocked, 0700)
+	resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(resolver, 1024)
+	defer service.Close()
+	service.thumbnailScanBatch = 1
+	calls := 0
+	nextBatch := make(chan struct{})
+	service.thumbnailScanPermit = func(ctx context.Context, _ int) error {
+		calls++
+		// Grant the root open, its first entry, and the blocked child open.
+		// Hold the next batch so the same root cannot finish before the assertion.
+		if calls <= 3 {
+			return nil
+		}
+		close(nextBatch)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	recorded := make(chan VideoThumbnailJob, 1)
+	service.SetVideoThumbnailFailureRecorder(func(job VideoThumbnailJob) error {
+		recorded <- job
+		return nil
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.scanVideoThumbnailRoots(ctx)
+	}()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-nextBatch:
+	case <-ctx.Done():
+		t.Fatal("discovery did not reach the next batch")
+	}
+	select {
+	case job := <-recorded:
+		if job.FailurePhase != "discovering" || job.Path != "/Files" ||
+			!strings.Contains(job.Diagnostic, "/Files/blocked") || !strings.Contains(job.Diagnostic, "permission denied") ||
+			strings.Contains(job.Diagnostic, root) {
+			t.Fatalf("unexpected saved failure: %+v", job)
+		}
+	default:
+		t.Fatal("the failure was not saved while discovery was still running")
+	}
+}
+
 func TestBackgroundThumbnailYieldsToForeground(t *testing.T) {
 	background := &videoThumbnailJob{}
 	foreground := &videoThumbnailJob{}

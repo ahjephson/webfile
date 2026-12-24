@@ -169,13 +169,17 @@ func TestThumbnailDiagnosticKeepsToolDetailsAndRedactsPrivateValues(t *testing.T
 	source := "/srv/private media/video.mp4"
 	detail := safeThumbnailDiagnostic("\x1b[31mUnknown encoder 'libwebp'\x1b[0m\r\n"+
 		source+": Invalid data\nRead https://name:password@example.com/video?token=secret\n"+
-		"Error loading /opt/private/codec.so\n"+strings.Repeat("é", 2000)+"\nError writing output", source)
+		"Error loading /opt/private/shared codecs/codec.so\n"+
+		"Could not open:/opt/private/alternate library\n"+
+		"Remote file ht\x00tps://account:another-secret@example.com/movie\n"+
+		"\x1b]8;;https://example.com/hidden-token\x07Decoder failed\n"+
+		strings.Repeat("é", 2000)+"\nError writing output", source)
 	for _, want := range []string{"Unknown encoder 'libwebp'\n[video file]: Invalid data", "Read [URL]", "Error loading [local path]", "[output truncated]", "Error writing output"} {
 		if !strings.Contains(detail, want) {
 			t.Errorf("missing %q in diagnostic", want)
 		}
 	}
-	for _, secret := range []string{source, "password", "secret", "/opt/private", "\x1b", "\r"} {
+	for _, secret := range []string{source, "password", "secret", "/opt/private", "codecs/codec.so", "alternate library", "hidden-token", "\x1b", "\r"} {
 		if strings.Contains(detail, secret) {
 			t.Errorf("unexpected %q in diagnostic", secret)
 		}

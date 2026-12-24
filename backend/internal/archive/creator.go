@@ -107,7 +107,7 @@ func (e *Extractor) CreateFolderArchive(ctx context.Context, virtualPath, output
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return CreateResult{}, ctxErr
 		}
-		return CreateResult{}, archiveToolFailure(err, output.String())
+		return CreateResult{}, archiveToolFailure(err, output.String(), false)
 	}
 	if report != nil && lastPercent != 100 {
 		report(Progress{Phase: "archiving", Percent: 100, PercentKnown: true, ItemsDone: result.Files, ItemsTotal: result.Files, BytesDone: result.Bytes, BytesTotal: result.Bytes, Message: "ZIP archive created"})
