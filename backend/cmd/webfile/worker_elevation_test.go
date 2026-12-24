@@ -42,7 +42,12 @@ func TestElevatedWorkerClosesRequestAccessAndCanBeRevokedWhileDraining(t *testin
 		close(accessEnded)
 		<-releaseHandler
 	})
-	go func() { served <- serveFilesystemWorker(workerCtx, expiresAt, listener, handler, manager) }()
+	backgroundStopped := make(chan struct{})
+	go func() {
+		served <- serveFilesystemWorker(workerCtx, expiresAt, listener, func(context.Context) http.Handler { return handler }, manager, func() {
+			close(backgroundStopped)
+		})
+	}()
 	url := "http://" + listener.Addr().String()
 	client := &http.Client{Timeout: time.Second}
 	requestDone := make(chan error, 1)
@@ -75,6 +80,11 @@ func TestElevatedWorkerClosesRequestAccessAndCanBeRevokedWhileDraining(t *testin
 	}
 	if op, _ := manager.Get(transfer.ID); op.State != operations.StateRunning {
 		t.Fatalf("expiry stopped a running move: %+v", op)
+	}
+	select {
+	case <-backgroundStopped:
+	case <-ctx.Done():
+		t.Fatal("expiry left detached background work running")
 	}
 
 	// The launcher sends SIGTERM on manual revocation, which cancels workerCtx.

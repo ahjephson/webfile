@@ -403,6 +403,8 @@ func workerMain(args []string) {
 		var err error
 		expiresAt, err = time.Parse(time.RFC3339Nano, *elevationExpiry)
 		fatalIf(err, "invalid elevated worker deadline")
+		now := time.Now()
+		expiresAt = now.Add(expiresAt.Sub(now))
 	}
 	cfg, err := config.Load(*configPath)
 	fatalIf(err, "worker configuration failed")
@@ -484,16 +486,21 @@ func workerMain(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	slog.Info("filesystem worker ready", slog.String("user", *username), slog.Int("uid", os.Geteuid()))
-	fatalIf(serveFilesystemWorker(ctx, expiresAt, listener, app.Handler(), opManager), "worker stopped")
+	stopBackground := func() {
+		stopUploadCleanup()
+		files.StopBackgroundWork()
+	}
+	fatalIf(serveFilesystemWorker(ctx, expiresAt, listener, app.HandlerForLifetime, opManager, stopBackground), "worker stopped")
 }
 
-func serveFilesystemWorker(ctx context.Context, expiresAt time.Time, listener net.Listener, handler http.Handler, tasks *operations.Manager) error {
+func serveFilesystemWorker(ctx context.Context, expiresAt time.Time, listener net.Listener, makeHandler func(context.Context) http.Handler, tasks *operations.Manager, stopBackground func()) error {
 	access := context.Background()
 	if !expiresAt.IsZero() {
-		deadlineCtx, cancel := context.WithDeadline(access, expiresAt)
+		deadlineCtx, cancel := context.WithDeadline(ctx, expiresAt)
 		defer cancel()
 		access = deadlineCtx
 	}
+	handler := makeHandler(access)
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !expiresAt.IsZero() && !time.Now().Before(expiresAt) {
@@ -529,8 +536,17 @@ func serveFilesystemWorker(ctx context.Context, expiresAt time.Time, listener ne
 	<-serving
 	if errors.Is(access.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 		slog.Info("filesystem elevation expired; finishing running transfers")
+		backgroundStopped := make(chan struct{})
+		go func() {
+			defer close(backgroundStopped)
+			stopBackground()
+		}()
 		// SIGTERM (manual revocation or launcher shutdown) interrupts this wait.
 		_ = tasks.DrainElevatedTransfers(ctx)
+		select {
+		case <-backgroundStopped:
+		case <-ctx.Done():
+		}
 	}
 	return nil
 }

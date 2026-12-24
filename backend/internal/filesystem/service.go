@@ -86,6 +86,7 @@ type Service struct {
 	folderSizeWait        sync.WaitGroup
 	folderSizeClosed      bool
 	managedSizes          managedFolderSizes
+	backgroundStop        sync.Once
 }
 
 func NewService(resolver *Resolver, editorMaxBytes int64) *Service {
@@ -141,28 +142,38 @@ func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options Thu
 }
 
 func (s *Service) Close() {
-	s.thumbnailSettingsMu.Lock()
-	s.thumbnailScanClosed = true
-	s.configureThumbnailScan(false)
-	scanDone := s.thumbnailScanDone
-	s.thumbnailSettingsMu.Unlock()
-	if scanDone != nil {
-		<-scanDone
-	}
-	s.folderSizeMu.Lock()
-	s.folderSizeClosed = true
-	if s.folderSizeCancel != nil {
-		s.folderSizeCancel()
-	}
-	for _, job := range s.folderSizePending {
-		job.cancel()
-	}
-	s.folderSizeMu.Unlock()
-	s.folderSizeWait.Wait()
+	s.StopBackgroundWork()
 	if err := s.folderSizeCache.Close(); err != nil {
 		slog.Warn("close folder-size cache", "err", err)
 	}
-	s.videoQueue.close()
+}
+
+// StopBackgroundWork leaves cache resources available to transfers already running.
+func (s *Service) StopBackgroundWork() {
+	s.backgroundStop.Do(func() {
+		s.thumbnailSettingsMu.Lock()
+		s.thumbnailScanClosed = true
+		s.configureThumbnailScan(false)
+		s.thumbnailSlots.setLimit(0)
+		scanDone := s.thumbnailScanDone
+		s.thumbnailSettingsMu.Unlock()
+
+		s.folderSizeMu.Lock()
+		s.folderSizeClosed = true
+		if s.folderSizeCancel != nil {
+			s.folderSizeCancel()
+		}
+		for _, job := range s.folderSizePending {
+			job.cancel()
+		}
+		s.folderSizeMu.Unlock()
+
+		s.videoQueue.close()
+		if scanDone != nil {
+			<-scanDone
+		}
+		s.folderSizeWait.Wait()
+	})
 }
 
 func (s *Service) Resolver() *Resolver { return s.resolver }

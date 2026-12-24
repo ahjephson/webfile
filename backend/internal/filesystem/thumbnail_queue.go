@@ -555,6 +555,11 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 
 func (q *videoThumbnailQueue) finishWithDiagnostic(job *videoThumbnailJob, state, detail, diagnostic, expectedKey string) {
 	q.mu.Lock()
+	select {
+	case <-q.stop:
+		state, detail, expectedKey = "cancelled", "service stopped", ""
+	default:
+	}
 	if job == q.background && job.ctx != nil && job.ctx.Err() != nil {
 		if job.promoteOnFinish && !q.disabled {
 			q.clearBackgroundLocked(job)
@@ -882,11 +887,15 @@ func (q *videoThumbnailQueue) signal() {
 
 func (q *videoThumbnailQueue) close() {
 	q.closeOnce.Do(func() {
-		close(q.stop)
 		q.mu.Lock()
+		close(q.stop)
 		q.disabled = true
 		queued := append([]*videoThumbnailJob(nil), q.queued...)
 		queued = append(queued, q.settling...)
+		for _, job := range queued {
+			// Shutdown owns these jobs. A draining move may still cancel by path.
+			job.view.Cancellable = false
+		}
 		q.queued = nil
 		q.settling = nil
 		for _, job := range q.jobs {

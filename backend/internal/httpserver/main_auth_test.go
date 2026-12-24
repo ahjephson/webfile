@@ -3,6 +3,7 @@ package httpserver
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -13,10 +14,76 @@ import (
 	"time"
 
 	"webfile/internal/identity"
+	"webfile/internal/launcher"
 	"webfile/internal/persistence"
 	"webfile/internal/session"
+	"webfile/internal/thumbnailcache"
 	"webfile/internal/worker"
 )
+
+func TestElevationDropFailureCanBeRetried(t *testing.T) {
+	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := identity.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := session.New(time.Hour, false, state)
+	issued := httptest.NewRecorder()
+	csrf, err := sessions.Create(issued, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "launcher.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	received := make(chan launcher.Request, 2)
+	go func() {
+		for _, response := range []launcher.Response{{Error: "temporary error"}, {OK: true}} {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			var command launcher.Request
+			_ = json.NewDecoder(conn).Decode(&command)
+			received <- command
+			_ = json.NewEncoder(conn).Encode(response)
+			_ = conn.Close()
+		}
+	}()
+	workers := worker.NewManager("", "", "", listener.Addr().String(), "", thumbnailcache.NewAuthorizer())
+	server := NewMain(MainOptions{AuthMode: "pam", Sessions: sessions, State: state, Workers: workers})
+	request := httptest.NewRequest(http.MethodDelete, "http://localhost/api/elevation", nil)
+	request.AddCookie(issued.Result().Cookies()[0])
+	request.Header.Set("X-WebFile-CSRF", csrf)
+	key, _ := sessions.Key(request)
+	released := false
+	grant := elevationState{token: "grant", process: &worker.Process{ElevationExpiresAt: time.Now().Add(time.Minute)}, release: func() { released = true }}
+	server.elevations[key] = []elevationState{grant}
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusBadGateway || released {
+		t.Fatalf("failed revocation was acknowledged: status=%d, released=%v", response.Code, released)
+	}
+	if _, ok := server.elevationForRequest(request); ok {
+		t.Fatal("requests still route to a worker pending revocation")
+	}
+	response = httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent || !released || len(server.elevations[key]) != 0 {
+		t.Fatalf("retry did not clear the grant: status=%d, released=%v", response.Code, released)
+	}
+	for range 2 {
+		command := <-received
+		if command.Action != "drop-elevation" || command.ElevationToken != grant.token {
+			t.Fatalf("unexpected revocation request: %+v", command)
+		}
+	}
+}
 
 func TestElevationExpiryDisablesBrokerRoutingAndKeepsGrantRevocable(t *testing.T) {
 	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))

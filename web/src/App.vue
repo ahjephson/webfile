@@ -168,8 +168,12 @@ async function elevate(password: string) {
 }
 
 async function dropElevation() {
-  await api.dropElevation()
-  await refreshSession()
+  try {
+    await api.dropElevation()
+    await refreshSession()
+  } catch (err) {
+    toast.add({ severity: 'error', summary: 'Could not drop elevated access', detail: err instanceof Error ? err.message : String(err), life: 6000 })
+  }
 }
 
 function requestElevation() {

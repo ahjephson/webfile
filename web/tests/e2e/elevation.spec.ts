@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test'
 
-test('prompts for temporary elevation and confirms removing it', async ({ page }) => {
+test('prompts for elevation, reports a failed drop, and lets it be retried', async ({ page }) => {
   let elevated = false
+  let dropAttempts = 0
   let submittedPassword = ''
   const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
   const session = () => ({
@@ -20,6 +21,10 @@ test('prompts for temporary elevation and confirms removing it', async ({ page }
       submittedPassword = (route.request().postDataJSON() as { password: string }).password
       elevated = true
       await route.fulfill({ json: session() })
+      return
+    }
+    if (++dropAttempts === 1) {
+      await route.fulfill({ status: 502, json: { error: 'Could not stop elevated work. Try dropping elevated access again.' } })
       return
     }
     elevated = false
@@ -58,6 +63,9 @@ test('prompts for temporary elevation and confirms removing it', async ({ page }
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(confirmation).toBeHidden()
   expect(elevated).toBe(true)
+  await page.getByRole('button', { name: 'Drop elevated access' }).click()
+  await confirmation.getByRole('button', { name: 'Remove elevation', exact: true }).click()
+  await expect(page.getByText('Could not stop elevated work. Try dropping elevated access again.')).toBeVisible()
   await page.getByRole('button', { name: 'Drop elevated access' }).click()
   await confirmation.getByRole('button', { name: 'Remove elevation', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Elevate access' })).toBeVisible()

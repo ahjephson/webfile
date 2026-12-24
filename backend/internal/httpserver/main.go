@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -60,13 +61,14 @@ type MainServer struct {
 }
 
 type elevationState struct {
-	token   string
-	process *worker.Process
-	release func()
+	token    string
+	process  *worker.Process
+	release  func()
+	revoking bool
 }
 
 func (state elevationState) active() bool {
-	return state.process != nil && time.Now().Before(state.process.ElevationExpiresAt)
+	return !state.revoking && state.process != nil && time.Now().Before(state.process.ElevationExpiresAt)
 }
 
 func NewMain(opts MainOptions) *MainServer {
@@ -121,7 +123,9 @@ func (s *MainServer) getSession(w http.ResponseWriter, r *http.Request) {
 				id, csrf, ok = externalID, sessionCSRF, true
 			} else {
 				if sessionOK {
-					s.dropElevationForRequest(r)
+					if !s.revokeSessionElevation(w, r) {
+						return
+					}
 					if err := s.opts.Sessions.Delete(w, r); err != nil {
 						writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not replace session"})
 						return
@@ -214,7 +218,9 @@ func (s *MainServer) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *MainServer) logout(w http.ResponseWriter, r *http.Request) {
 	if s.opts.AuthMode == "pam" || s.opts.AuthMode == "proxy" {
-		s.dropElevationForRequest(r)
+		if !s.revokeSessionElevation(w, r) {
+			return
+		}
 		if err := s.opts.Sessions.Delete(w, r); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not delete session; try signing out again"})
 			return
@@ -332,9 +338,15 @@ func (s *MainServer) elevate(w http.ResponseWriter, r *http.Request) {
 	s.elevationMu.Unlock()
 	go func() {
 		<-sessionCtx.Done()
-		s.dropElevationForKey(key, token)
+		if err := s.dropElevationForKey(key, token); err != nil {
+			slog.Warn("revoke expired session elevation", "err", err)
+		}
 	}()
-	s.stopElevation(previous)
+	if previous.token != "" {
+		if err := s.stopElevation(key, previous); err != nil {
+			slog.Warn("revoke replaced elevation", "err", err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":        true,
 		"mode":                 s.opts.AuthMode,
@@ -351,7 +363,7 @@ func (s *MainServer) registerElevationLocked(key string, state elevationState) e
 	var replaced elevationState
 	if last := len(grants) - 1; last >= 0 && grants[last].active() {
 		replaced = grants[last]
-		grants = grants[:last]
+		grants[last].revoking = true
 	}
 	// An expired worker may still be finishing transfers when the user elevates again.
 	s.elevations[key] = append(grants, state)
@@ -363,8 +375,9 @@ func (s *MainServer) dropElevation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
-	s.dropElevationForRequest(r)
-	w.WriteHeader(http.StatusNoContent)
+	if s.revokeSessionElevation(w, r) {
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func (s *MainServer) elevationForRequest(r *http.Request) (elevationState, bool) {
@@ -385,51 +398,58 @@ func (s *MainServer) elevationForRequest(r *http.Request) (elevationState, bool)
 	return elevationState{}, false
 }
 
-func (s *MainServer) dropElevationForRequest(r *http.Request) {
+func (s *MainServer) revokeSessionElevation(w http.ResponseWriter, r *http.Request) bool {
 	key, ok := s.opts.Sessions.Key(r)
 	if ok {
-		s.dropElevationForKey(key, "")
+		if err := s.dropElevationForKey(key, ""); err != nil {
+			slog.Warn("revoke elevated filesystem worker", "err", err)
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Could not stop elevated work. Try dropping elevated access again."})
+			return false
+		}
 	}
+	return true
 }
 
-func (s *MainServer) dropElevationForKey(key, token string) {
+func (s *MainServer) dropElevationForKey(key, token string) error {
+	s.elevationMu.Lock()
+	var pending []elevationState
+	for index, grant := range s.elevations[key] {
+		if token == "" || grant.token == token {
+			s.elevations[key][index].revoking = true
+			pending = append(pending, grant)
+		}
+	}
+	s.elevationMu.Unlock()
+	results := make([]error, len(pending))
+	var revoked sync.WaitGroup
+	for index, grant := range pending {
+		revoked.Go(func() { results[index] = s.stopElevation(key, grant) })
+	}
+	revoked.Wait()
+	return errors.Join(results...)
+}
+
+func (s *MainServer) stopElevation(key string, state elevationState) error {
+	if err := s.opts.Workers.DropElevation(context.Background(), state.token); err != nil {
+		return err
+	}
 	s.elevationMu.Lock()
 	grants := s.elevations[key]
-	if token == "" {
-		delete(s.elevations, key)
-		s.elevationMu.Unlock()
-		var revoked sync.WaitGroup
-		for _, state := range grants {
-			revoked.Go(func() { s.stopElevation(state) })
-		}
-		revoked.Wait()
-		return
-	}
-	var state elevationState
 	for index, grant := range grants {
-		if grant.token == token {
-			state = grant
+		if grant.token == state.token {
 			grants = slices.Delete(grants, index, index+1)
 			if len(grants) == 0 {
 				delete(s.elevations, key)
 			} else {
 				s.elevations[key] = grants
 			}
-			break
+			s.elevationMu.Unlock()
+			grant.release()
+			return nil
 		}
 	}
 	s.elevationMu.Unlock()
-	s.stopElevation(state)
-}
-
-func (s *MainServer) stopElevation(state elevationState) {
-	if state.token == "" {
-		return
-	}
-	state.release()
-	if err := s.opts.Workers.DropElevation(context.Background(), state.token); err != nil {
-		slog.Warn("revoke elevated filesystem worker", "err", err)
-	}
+	return nil
 }
 
 func (s *MainServer) identityForRequest(r *http.Request) (identity.Identity, string, bool) {

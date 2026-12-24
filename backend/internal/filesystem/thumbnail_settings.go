@@ -22,6 +22,9 @@ func (s *Service) ConfigureThumbnails(settings thumbnailsettings.Settings) error
 	}
 	s.thumbnailSettingsMu.Lock()
 	defer s.thumbnailSettingsMu.Unlock()
+	if s.thumbnailScanClosed {
+		return ErrThumbnailsDisabled
+	}
 	if s.thumbnailSettings == settings {
 		return nil
 	}

@@ -359,9 +359,6 @@ func stopStartedWorker(cmd *exec.Cmd, workerDir string) {
 func (s *Server) stopElevated(token, reason string) {
 	s.mu.Lock()
 	worker, ok := s.elevated[token]
-	if ok {
-		delete(s.elevated, token)
-	}
 	s.mu.Unlock()
 	if !ok {
 		return
@@ -375,6 +372,11 @@ func (s *Server) stopElevated(token, reason string) {
 			<-worker.done
 		}
 	}
+	s.mu.Lock()
+	if s.elevated[token].cmd == worker.cmd {
+		delete(s.elevated, token)
+	}
+	s.mu.Unlock()
 	slog.Info("filesystem elevation stopped", slog.String("reason", reason))
 }
 
@@ -464,7 +466,9 @@ func ClientElevate(ctx context.Context, socketPath, username, password, elevatio
 		}
 		return "", time.Time{}, errors.New(res.Error)
 	}
-	return res.Socket, *res.ExpiresAt, nil
+	now := time.Now()
+	// Reattach a monotonic reading after decoding the launcher's wall-clock deadline.
+	return res.Socket, now.Add(res.ExpiresAt.Sub(now)), nil
 }
 
 func ClientDropElevation(ctx context.Context, socketPath, elevationToken string) error {

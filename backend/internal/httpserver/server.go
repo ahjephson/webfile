@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +74,13 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 }
 
 func (s *Server) Handler() http.Handler {
+	return s.HandlerForLifetime(context.Background())
+}
+
+type workerLifetimeKey struct{}
+
+// HandlerForLifetime binds upgraded connections to the worker's access context.
+func (s *Server) HandlerForLifetime(lifetime context.Context) http.Handler {
 	return requestLog(recoverer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if encoded := r.Header.Get(thumbnailsettings.Header); encoded != "" {
 			var settings thumbnailsettings.Settings
@@ -81,7 +89,7 @@ func (s *Server) Handler() http.Handler {
 				return
 			}
 		}
-		s.mux.ServeHTTP(w, r)
+		s.mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), workerLifetimeKey{}, lifetime)))
 	})))
 }
 

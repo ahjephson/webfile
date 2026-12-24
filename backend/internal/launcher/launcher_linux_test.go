@@ -7,18 +7,27 @@ import (
 	"net"
 	"os/exec"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
 
-func TestDropElevationStopsWorkerByItsRetainedToken(t *testing.T) {
+func TestDropElevationRetainsTokenUntilWorkerExitIsConfirmed(t *testing.T) {
 	command := exec.Command("sleep", "60")
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	go func() { _ = command.Wait(); close(done) }()
+	done, exited := make(chan struct{}), make(chan struct{})
+	confirmExit := make(chan struct{})
+	confirm := sync.OnceFunc(func() { close(confirmExit) })
+	go func() {
+		_ = command.Wait()
+		close(exited)
+		<-confirmExit
+		close(done)
+	}()
 	t.Cleanup(func() {
+		confirm()
 		_ = command.Process.Kill()
 		<-done
 	})
@@ -34,6 +43,18 @@ func TestDropElevationStopsWorkerByItsRetainedToken(t *testing.T) {
 	if err := json.NewEncoder(client).Encode(Request{Action: "drop-elevation", ElevationToken: token}); err != nil {
 		t.Fatal(err)
 	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("launcher did not stop the worker")
+	}
+	server.mu.Lock()
+	_, tracked := server.elevated[token]
+	server.mu.Unlock()
+	if !tracked {
+		t.Fatal("a concurrent revocation could succeed before the launcher confirmed exit")
+	}
+	confirm()
 	var response Response
 	if err := json.NewDecoder(client).Decode(&response); err != nil || !response.OK {
 		t.Fatalf("drop elevation: %+v %v", response, err)
