@@ -85,12 +85,14 @@ function loadState(): State {
 }
 
 const state = ref(loadState())
-const view = computed(() => state.value.tab === 'history' ? state.value.history : state.value.jobs)
+const managedSizesEnabled = ref(false)
+const activeTab = computed(() => state.value.tab === 'sizes' && !managedSizesEnabled.value ? 'jobs' : state.value.tab)
+const view = computed(() => activeTab.value === 'history' ? state.value.history : state.value.jobs)
 const failures = ref<ThumbnailFailure[]>([])
 const checkedFailureVersions = ref(new Set<string>())
 const nextFailurePage = ref<ThumbnailFailureCursor>()
 const currentFailureCursor = computed(() => state.value.failureCursors.at(-1))
-const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && ['all', 'attention'].includes(state.value.jobs.filter))
+const needsFailures = computed(() => props.visible && activeTab.value === 'jobs' && ['all', 'attention'].includes(state.value.jobs.filter))
 const thumbnailPicker = ref(false)
 const thumbnailStarting = ref(false)
 const thumbnailStartError = ref('')
@@ -261,7 +263,7 @@ function filteredRows(items: Row[]) {
   })
 }
 
-const matchingLocalJobs = computed(() => state.value.tab === 'jobs' ? filteredRows(localJobs.value) : [])
+const matchingLocalJobs = computed(() => activeTab.value === 'jobs' ? filteredRows(localJobs.value) : [])
 const matchingLocalHistory = computed(() => matchingLocalJobs.value.filter(row => !row.active))
 const liveFailures = computed(() => {
   const latest = new Map<string, VideoThumbnailJob>()
@@ -273,7 +275,7 @@ const liveFailures = computed(() => {
   return filteredRows([...latest.values()].filter(job => !checkedFailureVersions.value.has(failureVersion(job))).map(thumbnailRow))
 })
 const rows = computed(() => {
-  if (state.value.tab === 'history') return filteredRows(history.value)
+  if (activeTab.value === 'history') return filteredRows(history.value)
   if (!needsFailures.value) return matchingLocalJobs.value
   const direction = view.value.oldestFirst ? 1 : -1
   const after = currentFailureCursor.value ? direction * Date.parse(currentFailureCursor.value.updated_at) : -Infinity
@@ -409,7 +411,7 @@ function failureRef(failure: ThumbnailFailure): JobHistoryRef {
 }
 
 const selected = computed(() => rows.value.find(row => row.key === view.value.selection) ??
-  (state.value.tab === 'jobs' && view.value.linked ? localJobs.value.find(row => row.key === view.value.selection) : undefined))
+  (activeTab.value === 'jobs' && view.value.linked ? localJobs.value.find(row => row.key === view.value.selection) : undefined))
 const selectedOperation = computed(() => selected.value && 'operation' in selected.value ? selected.value.operation : undefined)
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
 const thumbnailPhase = computed(() => {
@@ -430,11 +432,23 @@ const detailHeading = ref<HTMLElement | null>(null)
 const restoreScroll = ref(true)
 const narrowScreen = window.matchMedia('(max-width: 639px)')
 
-watch([list, () => state.value.tab, () => rows.value.length, loadingFailures], () => {
+watch(activeTab, () => { restoreScroll.value = true })
+
+watch([list, activeTab, () => rows.value.length, loadingFailures], () => {
   if (!restoreScroll.value || !list.value?.clientHeight || list.value.scrollHeight - list.value.clientHeight < view.value.scroll) return
   list.value.scrollTop = view.value.scroll
   restoreScroll.value = false
 }, { flush: 'post' })
+
+watch(() => props.visible, (visible, _, onCleanup) => {
+  managedSizesEnabled.value = false
+  if (!visible) return
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  void api.managedSizeSettings(request.signal).then(settings => {
+    if (!request.signal.aborted) managedSizesEnabled.value = settings.enabled
+  }).catch(() => { /* The tab requires a confirmed enabled setting. */ })
+}, { immediate: true })
 
 watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
   if (visible) {
@@ -547,32 +561,33 @@ function statusClass(row: Row) {
     @update:visible="emit('update:visible', $event)">
     <div class="flex min-h-0 flex-1 flex-col gap-3">
       <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-zinc-800 pb-3">
-        <div class="tasks-navigation grid w-full grid-cols-[1fr_auto_1fr] gap-1 rounded-lg p-1 sm:flex sm:w-auto" role="group" aria-label="Tasks view">
-          <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'history'" @click="selectTab('history')">Task history</button>
-          <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
-          <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
+        <div class="tasks-navigation grid w-full gap-1 rounded-lg p-1 sm:flex sm:w-auto"
+          :class="managedSizesEnabled ? 'grid-cols-[1fr_auto_1fr]' : 'grid-cols-2'" role="group" aria-label="Tasks view">
+          <button type="button" class="tasks-tab" :aria-pressed="activeTab === 'history'" @click="selectTab('history')">Task history</button>
+          <button type="button" class="tasks-tab" :aria-pressed="activeTab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
+          <button v-if="managedSizesEnabled" type="button" class="tasks-tab" :aria-pressed="activeTab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
         </div>
-        <div v-if="state.tab === 'jobs'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Job actions">
+        <div v-if="activeTab === 'jobs'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Job actions">
           <Button label="Actions" icon="pi pi-chevron-down" icon-pos="right" size="small" severity="secondary" outlined aria-haspopup="menu"
             :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleJobActions" />
           <Menu :id="moreMenuId" ref="moreMenu" popup :model="jobActions" :base-z-index="1100" aria-label="Job actions"
             @show="moreExpanded = true" @hide="moreExpanded = false" />
         </div>
-        <div v-else-if="state.tab === 'history'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Task history actions">
+        <div v-else-if="activeTab === 'history'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Task history actions">
           <Button v-tooltip.top="'Clear task history'" icon="pi pi-trash" severity="secondary" text size="small"
             aria-label="Clear task history" :disabled="!history.length" @click="emit('clear-history')" />
         </div>
       </div>
 
-      <ManagedFolderSizes v-if="state.tab === 'sizes' && visible" v-model:query="state.managedPath" v-model:selection="state.managedSelection"
+      <ManagedFolderSizes v-if="activeTab === 'sizes' && visible" v-model:query="state.managedPath" v-model:selection="state.managedSelection"
         v-model:detail="state.managedDetail" :has-job="id => operations.some(job => job.id === id)"
-        @open-job="openOperationJob" @changed="emit('management-changed')" />
-      <template v-else-if="state.tab !== 'sizes'">
+        @open-job="openOperationJob" @availability="managedSizesEnabled = $event" @changed="emit('management-changed')" />
+      <template v-else-if="activeTab !== 'sizes'">
       <div class="tasks-filters shrink-0 items-center gap-2" :class="selected && view.detail ? 'hidden sm:grid' : 'grid'" role="group" aria-label="Search and filters">
         <InputText v-model="view.query" class="col-span-2 min-w-0 sm:col-span-1" type="search" aria-label="Search tasks and jobs" placeholder="Search name or path" maxlength="200" size="small" @update:model-value="resetScroll" />
         <select v-model="view.filter" class="tasks-select" aria-label="Filter by status" @change="resetScroll">
           <option value="all">All statuses</option>
-          <option v-if="state.tab === 'jobs'" value="active">Active and queued</option>
+          <option v-if="activeTab === 'jobs'" value="active">Active and queued</option>
           <option value="attention">Needs attention</option>
           <option value="completed">Completed</option>
         </select>
@@ -582,17 +597,17 @@ function statusClass(row: Row) {
         </select>
       </div>
 
-      <div v-if="state.tab === 'jobs' && loadError" class="flex items-center gap-2 text-sm" role="status">
+      <div v-if="activeTab === 'jobs' && loadError" class="flex items-center gap-2 text-sm" role="status">
         <span class="webfile-text-error">Thumbnail failure history could not be loaded.</span>
         <Button label="Retry" text size="small" @click="refreshFailures" />
       </div>
 
       <div class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div :key="state.tab" ref="list" class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
-          :class="{ 'hidden sm:block': selected && view.detail }" :aria-label="state.tab === 'history' ? 'Task history results' : 'Job results'"
+        <div :key="activeTab" ref="list" class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
+          :class="{ 'hidden sm:block': selected && view.detail }" :aria-label="activeTab === 'history' ? 'Task history results' : 'Job results'"
           role="region" tabindex="-1" @scroll.passive="saveScroll">
           <p v-if="!rows.length" class="p-5 text-sm text-zinc-500">
-            {{ state.tab === 'jobs' && loadingFailures ? 'Loading jobs…' : view.query || view.filter !== 'all' ? 'No matches.' : state.tab === 'history' ? 'No file task history yet.' : 'No jobs to show.' }}
+            {{ activeTab === 'jobs' && loadingFailures ? 'Loading jobs…' : view.query || view.filter !== 'all' ? 'No matches.' : activeTab === 'history' ? 'No file task history yet.' : 'No jobs to show.' }}
           </p>
           <button v-for="row in rows" :key="row.key" type="button"
             class="tasks-row block w-full border-b border-zinc-800 px-3 py-3 text-left last:border-b-0"
@@ -674,7 +689,7 @@ function statusClass(row: Row) {
               </template>
             </template>
           </article>
-          <p v-else class="text-sm text-zinc-500">{{ state.tab === 'jobs' ? 'Select a job to see its progress or failure details.' : 'Select a task to see its result and available actions.' }}</p>
+          <p v-else class="text-sm text-zinc-500">{{ activeTab === 'jobs' ? 'Select a job to see its progress or failure details.' : 'Select a task to see its result and available actions.' }}</p>
         </section>
       </div>
       <div v-if="needsFailures && (currentFailureCursor || nextFailurePage)" class="shrink-0 items-center justify-between gap-2 text-xs text-zinc-500"

@@ -56,6 +56,7 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	request(server, http.MethodPut, "/api/fs/jobs/managed-sizes", `{"enabled":false}`, http.StatusOK)
 	target.files.Close()
 	if err := manager.Close(t.Context()); err != nil {
 		t.Fatal(err)
@@ -74,10 +75,11 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 	server = NewWorker(files, nil, nil, nil, reopened, t.TempDir())
 	body = request(server, http.MethodGet, "/api/fs/jobs/managed-sizes", "", http.StatusOK)
 	var settings operations.FolderSizeManagement
-	if err := json.Unmarshal(body, &settings); err != nil || !settings.Enabled ||
+	if err := json.Unmarshal(body, &settings); err != nil || settings.Enabled ||
 		len(settings.Roots) != 1 || settings.Roots[0] != "/Files/manual" {
-		t.Fatalf("restored settings: %s, %v", body, err)
+		t.Fatalf("restored disabled settings and tracked folders: %s, %v", body, err)
 	}
+	request(server, http.MethodPut, "/api/fs/jobs/managed-sizes", `{"enabled":true}`, http.StatusOK)
 	body = request(server, http.MethodGet, "/api/fs/jobs/managed-sizes?path=/Files/manual", "", http.StatusOK)
 	var status filesystem.ManagedSizeStatus
 	if err := json.Unmarshal(body, &status); err != nil || status.Root != "/Files/manual" || status.Size != nil {

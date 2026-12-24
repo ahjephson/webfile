@@ -9,7 +9,7 @@ const query = defineModel<string>('query', { required: true })
 const selected = defineModel<string>('selection', { required: true })
 const detail = defineModel<boolean>('detail', { required: true })
 const props = defineProps<{ hasJob: (id: string) => boolean }>()
-const emit = defineEmits<{ 'open-job': [id: string]; changed: [] }>()
+const emit = defineEmits<{ 'open-job': [id: string]; changed: []; availability: [enabled: boolean] }>()
 const settings = ref<ManagedSizeSettings>()
 const pathStatus = ref<ManagedSizeStatus>()
 const error = ref('')
@@ -50,7 +50,10 @@ async function loadSettings() {
   settingsRequest = pending
   try {
     const result = await api.managedSizeSettings(pending.signal)
-    if (!pending.signal.aborted) settings.value = result
+    if (!pending.signal.aborted) {
+      settings.value = result
+      emit('availability', result.enabled)
+    }
   } catch {
     if (!pending.signal.aborted && !settings.value) error.value = 'Could not load managed folder sizes.'
   } finally {
@@ -149,7 +152,6 @@ onBeforeUnmount(() => {
       <h3 class="border-b border-zinc-800 px-4 py-3 text-sm font-semibold">Tracked folders</h3>
       <p v-if="!settings && !error" class="p-4 text-sm text-zinc-500">Loading tracked folders…</p>
       <template v-else-if="settings">
-      <p v-if="!settings.enabled" class="border-b border-zinc-800 px-4 py-3 text-sm text-zinc-500">Automatic refresh is off. You can turn it on in Settings.</p>
       <p v-if="settings.roots.length === 0" class="p-4 text-sm text-zinc-500">Folders appear here after you use Calculate size with automatic refresh on.</p>
       <ul v-else ref="rootsList" class="divide-y divide-zinc-800">
         <li v-for="root in settings.roots" :key="root">
