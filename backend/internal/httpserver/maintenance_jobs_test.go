@@ -21,6 +21,13 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 			t.Fatal(err)
 		}
 	}
+	if os.Geteuid() != 0 {
+		blocked := filepath.Join(root, "manual", "unreadable")
+		if err := os.Mkdir(blocked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
+	}
 	database := filepath.Join(t.TempDir(), "tasks.db")
 	manager, err := operations.Open(database, 100, 2)
 	if err != nil {
@@ -84,6 +91,10 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 	var status filesystem.ManagedSizeStatus
 	if err := json.Unmarshal(body, &status); err != nil || status.Root != "/Files/manual" || status.Size != nil {
 		t.Fatalf("restored status: %s, %v", body, err)
+	}
+	if os.Geteuid() != 0 && (status.Status != "attention" || len(status.Issues) != 1 ||
+		status.Issues[0].Path != "/Files/manual/unreadable" || !strings.Contains(status.Issues[0].Reason, "permission denied")) {
+		t.Fatalf("unreadable entry and reason were not restored after restart: %s", body)
 	}
 	request(server, http.MethodDelete, "/api/fs/jobs/managed-sizes?path=/Files/manual", "", http.StatusOK)
 	body = request(server, http.MethodGet, "/api/fs/jobs/managed-sizes?path=/Files/manual", "", http.StatusOK)

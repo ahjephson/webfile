@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -85,6 +86,7 @@ type FolderSizeOptions struct {
 type FolderScanReport struct {
 	Skipped          int
 	Examples         []string
+	Issues           foldersizecache.ScanIssues
 	CacheWarning     string
 	CacheWriteFailed bool
 	err              error
@@ -283,6 +285,10 @@ func (s *Service) CalculateFolderSizes(ctx context.Context, virtualPath string, 
 		if !details.SizeRefreshing {
 			select {
 			case details.ScanReport = <-options.report:
+				details.ScanReport.Issues.Entries = slices.Clone(details.ScanReport.Issues.Entries)
+				for index, issue := range details.ScanReport.Issues.Entries {
+					details.ScanReport.Issues.Entries[index].Path = VirtualJoin(details.Path, issue.Path)
+				}
 			default:
 			}
 			if details.ScanReport.err != nil {
@@ -423,12 +429,13 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	if job.cacheDescendants {
 		skipped = func(path string, err error) {
 			report.Skipped++
+			relative, _ := filepath.Rel(abs, path)
+			reason := clienterror.Diagnostic(err)
+			if reason == "" {
+				reason = "Could not read the item."
+			}
+			report.Issues.Add(foldersizecache.ScanIssue{Path: filepath.ToSlash(relative), Reason: reason})
 			if len(report.Examples) < 5 {
-				relative, _ := filepath.Rel(abs, path)
-				reason := clienterror.Diagnostic(err)
-				if reason == "" {
-					reason = "Could not read the item."
-				}
 				report.Examples = append(report.Examples, fmt.Sprintf("%q: %s", filepath.ToSlash(relative), reason))
 			}
 		}

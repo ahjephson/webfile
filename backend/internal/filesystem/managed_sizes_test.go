@@ -52,7 +52,7 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 			if err != nil || details.Size != 15 {
 				t.Fatalf("manual calculation: %+v, %v", details, err)
 			}
-			if err := service.EnrollManagedSize(details.Path, false, save); err != nil {
+			if err := service.EnrollManagedSize(details.Path, false, details.ScanReport.Issues, save); err != nil {
 				t.Fatal(err)
 			}
 			before, err := service.ManagedSizeStatus(t.Context(), "/Files/media/films")
@@ -68,7 +68,7 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 			}
 			if err := service.RefreshManagedSize(t.Context(), work, "refresh", func(value ManagedSizeProgress) {
 				progress = value
-			}); err != nil {
+			}, save); err != nil {
 				t.Fatal(err)
 			}
 			service.FinishManagedSize(work, nil)
@@ -94,7 +94,7 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 			if work == nil || !work.full {
 				t.Fatalf("expected the age-based verification to be due, got %+v", work)
 			}
-			if err := service.RefreshManagedSize(t.Context(), work, "periodic", func(ManagedSizeProgress) {}); err != nil {
+			if err := service.RefreshManagedSize(t.Context(), work, "periodic", func(ManagedSizeProgress) {}, save); err != nil {
 				t.Fatal(err)
 			}
 			service.FinishManagedSize(work, nil)
@@ -145,12 +145,85 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 				checked = true
 			}
 		}
-	}); err != nil {
+	}, func(ManagedSizeSettings) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	service.FinishManagedSize(work, nil)
 	final, err := service.ManagedSizeStatus(t.Context(), "/Files")
 	if !checked || err != nil || final.Size == nil || *final.Size != 6 {
 		t.Fatalf("completed child checkpoint=%v, final=%+v, error=%v", checked, final, err)
+	}
+}
+
+func TestManagedRefreshReportsUnreadableDescendantsAndClearsAfterRepair(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user to enforce directory permissions")
+	}
+	service, disk := testService(t)
+	blocked := filepath.Join(disk, "media", "tv", "blocked")
+	healthy := filepath.Join(disk, "media", "films")
+	for _, directory := range []string{blocked, healthy} {
+		if err := os.MkdirAll(directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "entry"), []byte("abc"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const scope = "/Files/media"
+	const affected = scope + "/tv/blocked"
+	var saved ManagedSizeSettings
+	save := func(settings ManagedSizeSettings) error { saved = settings; return nil }
+	if err := service.SetManagedSizesEnabled(true, save); err != nil {
+		t.Fatal(err)
+	}
+	details, err := service.CalculateFolderSizes(t.Context(), scope, "manual")
+	if err != nil || details.Size != 6 {
+		t.Fatalf("initial total: %+v, %v", details, err)
+	}
+	if err := service.EnrollManagedSize(scope, false, details.ScanReport.Issues, save); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
+	refresh := func() error {
+		t.Helper()
+		service.InvalidateFolderSizes(affected)
+		work := service.nextManagedSize(time.Now().Add(managedSizeDebounce + time.Second))
+		if work == nil {
+			t.Fatal("changed folder was not scheduled")
+		}
+		err := service.RefreshManagedSize(t.Context(), work, "refresh", func(ManagedSizeProgress) {}, save)
+		service.FinishManagedSize(work, err)
+		return err
+	}
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh(); err == nil {
+		t.Fatal("refresh should report the incomplete result")
+	}
+	for _, selected := range []string{scope, scope + "/tv"} {
+		status, err := service.ManagedSizeStatus(t.Context(), selected)
+		if err != nil || status.Status != "attention" || len(status.Issues) != 1 ||
+			status.Issues[0].Path != affected || !strings.Contains(status.Issues[0].Reason, "permission denied") ||
+			status.Diagnostic != "Showing the last complete total." {
+			t.Fatalf("status for %s: %+v, %v", selected, status, err)
+		}
+	}
+	if report := saved.Issues[scope]; len(report.Entries) != 1 || report.Entries[0].Path != affected {
+		t.Fatalf("saved issue report: %+v", report)
+	}
+	if status, err := service.ManagedSizeStatus(t.Context(), scope+"/films"); err != nil || status.Status == "attention" || len(status.Issues) != 0 {
+		t.Fatalf("unaffected sibling: %+v, %v", status, err)
+	}
+	if err := os.Chmod(blocked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := service.ManagedSizeStatus(t.Context(), scope); err != nil || status.Status != "up_to_date" ||
+		len(status.Issues) != 0 || len(saved.Issues[scope].Entries) != 0 {
+		t.Fatalf("repaired folder: %+v, %v", status, err)
 	}
 }

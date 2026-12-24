@@ -26,6 +26,8 @@ export interface ManagedSizeStatus {
   calculated_at?: string
   diagnostic?: string
   job_id?: string
+  issues?: { path: string; reason: string }[]
+  more_issues?: boolean
 }
 
 export interface FileEntry extends FolderSizeState {

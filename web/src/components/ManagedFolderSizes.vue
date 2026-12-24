@@ -182,9 +182,19 @@ onBeforeUnmount(() => {
         <dt v-if="pathStatus.calculated_at" class="text-zinc-500">Last calculated</dt>
         <dd v-if="pathStatus.calculated_at">{{ dateTime.format(new Date(pathStatus.calculated_at)) }}</dd>
       </dl>
-      <p v-if="pathStatus.diagnostic" class="text-sm">{{ pathStatus.diagnostic }}</p>
+      <p v-if="pathStatus.diagnostic" class="whitespace-pre-wrap break-words text-sm">{{ pathStatus.diagnostic }}</p>
+      <section v-if="pathStatus.issues?.length" class="space-y-2" aria-label="Entries that could not be included">
+        <h4 class="text-sm font-semibold">Entries that could not be included</h4>
+        <ul class="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
+          <li v-for="issue in pathStatus.issues" :key="issue.path" class="space-y-1 px-3 py-2 text-sm">
+            <p class="break-all font-medium">{{ issue.path }}</p>
+            <p class="text-zinc-500">{{ issue.reason }}</p>
+          </li>
+        </ul>
+        <p v-if="pathStatus.more_issues" class="text-sm text-zinc-500">More entries were omitted. This list shows examples.</p>
+      </section>
       <div class="flex flex-wrap gap-2">
-        <Button v-if="pathStatus.job_id && props.hasJob(pathStatus.job_id)" label="View refresh job" icon="pi pi-arrow-right" outlined size="small" @click="emit('open-job', pathStatus.job_id)" />
+        <Button v-if="pathStatus.job_id && props.hasJob(pathStatus.job_id)" label="View size job" icon="pi pi-arrow-right" outlined size="small" @click="emit('open-job', pathStatus.job_id)" />
         <Button v-if="pathStatus.root === pathStatus.path && settings?.roots.includes(pathStatus.path)"
           label="Stop refreshing" icon="pi pi-times" text severity="secondary" size="small" :disabled="busy" @click="stopRefreshing(pathStatus.path)" />
       </div>

@@ -42,9 +42,12 @@ type managedSizeScan struct {
 	results  map[string]foldersizecache.Entry
 	updates  []foldersizecache.Update
 	flushed  time.Time
+
+	previousIssueDirs map[string]struct{}
+	issues            foldersizecache.ScanIssues
 }
 
-func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork, id string, report func(ManagedSizeProgress)) error {
+func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork, id string, report func(ManagedSizeProgress), save func(ManagedSizeSettings) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(s.folderSizeContext, cancel)
@@ -60,9 +63,13 @@ func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork,
 	m.mu.Lock()
 	if tracked := m.roots[work.Path]; tracked != nil && tracked.work == work {
 		tracked.jobID, tracked.started = id, scan.started
+		scan.previousIssueDirs = tracked.issueDirs
 	}
 	m.mu.Unlock()
 	err = scan.run(ctx)
+	if err == nil {
+		err = scan.saveIssues(ctx, save)
+	}
 	if errors.Is(err, errManagedSizeChanged) {
 		return errors.Join(context.Canceled, errManagedSizeChanged)
 	}
@@ -227,11 +234,8 @@ func (scan *managedSizeScan) directory(ctx context.Context, p, absolute string, 
 			return foldersizecache.Entry{}, err
 		}
 		if found && old.Successful && !old.Incomplete {
-			scan.markIssue(p, "Some entries could not be read. Showing the last complete total.")
 			return total, nil
 		}
-	} else {
-		scan.markIssue(p, "")
 	}
 	scan.updates = append(scan.updates, foldersizecache.Update{Path: absolute, Entry: total, NotAfter: scan.started})
 	if len(scan.updates) >= managedSizeWriteBatch || time.Since(scan.flushed) >= time.Second {
@@ -305,7 +309,8 @@ func (scan *managedSizeScan) addEntries(ctx context.Context, p, absolute string,
 			continue
 		}
 		child := children[target]
-		fresh := child.Successful && !child.Incomplete && !child.Dirty && !child.Restored &&
+		_, hadIssues := scan.previousIssueDirs[virtual]
+		fresh := !hadIssues && child.Successful && !child.Incomplete && !child.Dirty && !child.Restored &&
 			now.Sub(child.CalculatedAt) < cache.Policy.FreshFor && child.DirectoryModified.Equal(info.ModTime())
 		if verify || !fresh {
 			child, err = scan.directory(ctx, virtual, target, verify, true)
@@ -330,20 +335,24 @@ func (scan *managedSizeScan) unreadable(ctx context.Context, p, absolute string,
 	return total, lookupErr
 }
 
-func (scan *managedSizeScan) markIssue(p, diagnostic string) {
+func (scan *managedSizeScan) saveIssues(ctx context.Context, save func(ManagedSizeSettings) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	slices.SortFunc(scan.issues.Entries, func(a, b foldersizecache.ScanIssue) int { return strings.Compare(a.Path, b.Path) })
 	m := &scan.service.managedSizes
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if root := m.roots[scan.work.Path]; root != nil && root.work == scan.work && root.version == scan.work.version {
-		if diagnostic == "" {
-			delete(root.issues, p)
-		} else if len(root.issues) < maxManagedChanges || root.issues[p] != "" {
-			if root.issues == nil {
-				root.issues = make(map[string]string)
-			}
-			root.issues[p] = diagnostic
-		}
+	scope := scan.work.Path
+	root := m.roots[scope]
+	if root == nil || root.work != scan.work || root.version != scan.work.version {
+		return errManagedSizeChanged
 	}
+	if _, err := m.saveIssuesLocked(scope, root, scan.issues, save); err != nil {
+		return clienterror.WithDiagnostic(clienterror.New("could not save managed size diagnostics", clienterror.FolderSizeFailed),
+			"Could not save the list of unreadable entries. "+clienterror.Diagnostic(err))
+	}
+	return nil
 }
 
 func (scan *managedSizeScan) issue(p string, err error) {
@@ -351,8 +360,7 @@ func (scan *managedSizeScan) issue(p string, err error) {
 	if reason == "" {
 		reason = "The filesystem entry could not be read."
 	}
-	scan.markIssue(path.Dir(p), reason)
-	scan.markIssue(p, reason)
+	scan.issues.Add(foldersizecache.ScanIssue{Path: p, Reason: reason})
 	scan.progress.Failed++
 	scan.progress.Path, scan.progress.Diagnostic = p, reason
 	scan.report(scan.progress)

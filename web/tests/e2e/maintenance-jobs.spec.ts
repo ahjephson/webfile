@@ -82,7 +82,10 @@ test('browses to a managed child and returns to its refresh job', async ({ page 
   await page.route('**/api/fs/jobs/managed-sizes**', route => {
     const path = new URL(route.request().url()).searchParams.get('path')
     if (path) return route.fulfill({ json: {
-      path, root, status: 'up_to_date', size: 2048, calculated_at: time, job_id: 'refresh',
+      path, root, status: 'attention', size: 2048, calculated_at: time, job_id: 'refresh',
+      diagnostic: 'Showing the last complete total.',
+      issues: [{ path: `${child}/unreadable`, reason: 'Could not open the file or folder: permission denied.' }],
+      more_issues: true,
     } })
     return route.fulfill({ json: { enabled: true, roots: [root] } })
   })
@@ -125,8 +128,12 @@ test('browses to a managed child and returns to its refresh job', async ({ page 
   const status = panel.getByRole('article', { name: 'Folder refresh status' })
   await expect(panel.getByRole('heading', { name: child, exact: true })).toBeVisible()
   await expect(panel.getByRole('region', { name: 'Tracked folders' })).toBeHidden()
-  await expect(status).toContainText('Up to date', { timeout: 3000 })
+  await expect(status).toContainText('Needs attention', { timeout: 3000 })
   await expect(status).toContainText('2 KiB')
+  const issues = status.getByRole('region', { name: 'Entries that could not be included' })
+  await expect(issues).toContainText(`${child}/unreadable`)
+  await expect(issues).toContainText('permission denied')
+  await expect(issues).toContainText('More entries were omitted')
   await jobs.getByRole('button', { name: 'Close', exact: true }).click()
   await openJobs(page)
   const search = jobs.getByRole('searchbox', { name: 'Search tasks and jobs' })
@@ -134,7 +141,7 @@ test('browses to a managed child and returns to its refresh job', async ({ page 
   await jobs.getByLabel('Filter by status').selectOption('completed')
   await folderSizesTab.click()
   await expect(panel.getByRole('heading', { name: child, exact: true })).toBeVisible()
-  await status.getByRole('button', { name: 'View refresh job' }).click()
+  await status.getByRole('button', { name: 'View size job' }).click()
   await expect(jobs.getByRole('article')).toContainText('124 directories updated')
   await jobs.getByRole('button', { name: 'Back to results' }).click()
   await expect(search).toHaveValue('another folder')

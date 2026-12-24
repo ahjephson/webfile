@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"webfile/internal/filesystem"
 	"webfile/internal/operations"
@@ -18,7 +19,8 @@ func (s *Server) initManagedSizes() {
 	}
 	s.files.RestoreManagedSizes(filesystem.ManagedSizeSettings(settings))
 	for _, operation := range s.ops.List() {
-		if operation.Kind == operations.ManagedSizeJobKind && len(operation.Sources) == 1 {
+		if len(operation.Sources) == 1 && (operation.Kind == operations.ManagedSizeJobKind ||
+			operation.Kind == "calculate_size" && len(legacySizeWarnings(operation)) > 0) {
 			s.files.RestoreManagedSizeJob(operation.Sources[0], operation.ID)
 		}
 	}
@@ -50,7 +52,7 @@ func (s *Server) startManagedSize(work *filesystem.ManagedSizeWork) {
 			}
 		}
 		report(filesystem.ManagedSizeProgress{})
-		runErr = s.files.RefreshManagedSize(ctx, work, reporter.ID(), report)
+		runErr = s.files.RefreshManagedSize(ctx, work, reporter.ID(), report, s.saveManagedSizes(ctx))
 		return runErr
 	})
 	s.files.SetManagedSizeJob(work, op.ID)
@@ -91,10 +93,30 @@ func (s *Server) managedSizes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		if status.Status == "attention" && status.Path == status.Root && status.Size != nil && len(status.Issues) == 0 {
+			// Older jobs saved their path and reason together as warning text.
+			// Keep those details available until a new scan records structured issues.
+			if job, ok := s.ops.Get(status.JobID); ok {
+				if warnings := legacySizeWarnings(job); len(warnings) > 0 {
+					status.Diagnostic = strings.Join(warnings, "\n")
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, status)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.files.ManagedSizeSettings())
+}
+
+func legacySizeWarnings(job operations.Operation) []string {
+	var warnings []string
+	for _, diagnostic := range job.Diagnostics {
+		if diagnostic.Warning && (job.Kind == operations.ManagedSizeJobKind && diagnostic.Phase == "refreshing" ||
+			job.Kind == "calculate_size" && diagnostic.Phase == "scanning" && strings.HasPrefix(diagnostic.Detail, "Unreadable entries: ")) {
+			warnings = append(warnings, diagnostic.Detail)
+		}
+	}
+	return warnings
 }
 
 func (s *Server) setManagedSizes(w http.ResponseWriter, r *http.Request) {

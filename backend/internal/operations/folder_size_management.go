@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"webfile/internal/foldersizecache"
 )
 
 type FolderSizeManagement struct {
-	Enabled bool     `json:"enabled"`
-	Roots   []string `json:"roots"`
+	Enabled bool                                  `json:"enabled"`
+	Roots   []string                              `json:"roots"`
+	Issues  map[string]foldersizecache.ScanIssues `json:"issues,omitempty"`
 }
 
 func (m *Manager) LoadFolderSizeManagement(ctx context.Context) (FolderSizeManagement, error) {
