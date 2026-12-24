@@ -57,13 +57,13 @@ test('looks up a managed child and returns to its refresh job', async ({ page })
   const folderSizesTab = jobs.getByRole('button', { name: 'Folder sizes', exact: true })
   await folderSizesTab.click()
   const panel = jobs.getByRole('region', { name: 'Managed folder sizes' })
-  await expect(panel.getByRole('switch', { name: 'Automatically refresh folder sizes' })).toBeChecked()
+  await expect(panel.getByRole('switch', { name: 'Automatically refresh folder sizes' })).toHaveCount(0)
   await panel.getByRole('searchbox', { name: 'Folder path' }).fill('/Files/media/TV')
   await panel.getByRole('button', { name: 'Look up' }).click()
   const status = panel.getByRole('article', { name: 'Folder refresh status' })
   await expect(panel.getByRole('heading', { name: '/Files/media/TV' })).toBeVisible()
   await expect(panel.getByRole('region', { name: 'Tracked folders' })).toBeHidden()
-  await expect(status).toContainText('Up to date')
+  await expect(status).toContainText('Up to date', { timeout: 3000 })
   await expect(status).toContainText('2 KiB')
   await jobs.getByRole('button', { name: 'Close', exact: true }).click()
   await openJobs(page)
@@ -80,6 +80,44 @@ test('looks up a managed child and returns to its refresh job', async ({ page })
   await expect(panel.getByRole('region', { name: 'Tracked folders' })).toBeVisible()
   await panel.getByRole('button', { name: '/Files/media', exact: true }).click()
   await expect(panel.getByRole('button', { name: 'Stop refreshing' })).toBeVisible()
+})
+
+test('automatic folder size refresh is saved from Settings only', async ({ page }) => {
+  let enabled = false
+  const changes: boolean[] = []
+  await page.route('**/api/fs/jobs/managed-sizes', route => {
+    if (route.request().method() === 'PUT') {
+      enabled = route.request().postDataJSON().enabled
+      changes.push(enabled)
+    }
+    return route.fulfill({ json: { enabled, roots: ['/Files/media'] } })
+  })
+  await page.goto('/')
+  const settingsButton = page.getByRole('button', { name: 'Settings', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
+  const toggle = dialog.getByRole('switch', { name: 'Automatically refresh folder sizes', exact: true })
+  await settingsButton.click()
+  await expect(toggle).toBeEnabled()
+  await toggle.check()
+  expect(changes).toEqual([])
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  await settingsButton.click()
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await toggle.check()
+  await dialog.getByRole('button', { name: 'Save settings', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  expect(changes).toEqual([true])
+
+  const jobs = await openJobs(page)
+  await jobs.getByRole('button', { name: 'Folder sizes', exact: true }).click()
+  await expect(jobs.getByRole('button', { name: '/Files/media', exact: true })).toBeVisible()
+  await expect(jobs.getByRole('switch', { name: 'Automatically refresh folder sizes' })).toHaveCount(0)
+  await jobs.getByRole('button', { name: 'Close', exact: true }).click()
+  await settingsButton.click()
+  await expect(toggle).toBeChecked()
 })
 
 test('managed sizes show warnings only when they need attention', async ({ page }) => {

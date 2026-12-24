@@ -850,12 +850,17 @@ function applyPreferences(preferences: UserPreferences) {
   preferencesLoaded = wasLoaded
 }
 
-async function saveSettings(preferences: UserPreferences) {
+async function saveSettings(preferences: UserPreferences, managedSizeEnabled?: boolean) {
   if (settingsSaving.value) return
   settingsSaving.value = true
   try {
     const saved = normalizePreferences(await persistPreferences(preferences))
     applyPreferences(saved)
+    if (managedSizeEnabled !== undefined) {
+      await api.setManagedSizes(managedSizeEnabled)
+      if (detailsVisible.value) detailsSizeRevision.value++
+      void refreshInvalidatedDirectory()
+    }
     await workspace.thumbnails.load()
     settingsVisible.value = false
     toast.add({ severity: 'success', summary: 'Settings saved', life: 2000 })

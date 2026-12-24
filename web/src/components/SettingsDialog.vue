@@ -5,6 +5,7 @@ import Dialog from '@/components/AppDialog.vue'
 import InputNumber from 'primevue/inputnumber'
 import Select from 'primevue/select'
 import ToggleSwitch from 'primevue/toggleswitch'
+import { api } from '@/api/client'
 import type { UserPreferences } from '@/preferences'
 import { archiveFormatOptions } from '@/utils/archives'
 
@@ -16,10 +17,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:visible': [value: boolean]
-  save: [preferences: UserPreferences]
+  save: [preferences: UserPreferences, managedSizeEnabled?: boolean]
 }>()
 
 const draft = ref<UserPreferences>({ ...props.preferences, thumbnails: { ...props.preferences.thumbnails } })
+const savedManagedSizeEnabled = ref<boolean>()
+const managedSizeEnabled = ref(false)
+const managedSizeLoadError = ref(false)
 const themeOptions = [
   { label: 'System', value: 'system' },
   { label: 'Light', value: 'light' },
@@ -49,9 +53,20 @@ const extractExistingOptions = [
   { label: 'Overwrite existing files', value: 'overwrite' },
 ]
 
-watch(() => props.visible, visible => {
+watch(() => props.visible, (visible, _, onCleanup) => {
   if (!visible) return
   draft.value = { ...props.preferences, thumbnails: { ...props.preferences.thumbnails } }
+  savedManagedSizeEnabled.value = undefined
+  managedSizeEnabled.value = false
+  managedSizeLoadError.value = false
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  void api.managedSizeSettings(request.signal).then(settings => {
+    if (request.signal.aborted) return
+    savedManagedSizeEnabled.value = managedSizeEnabled.value = settings.enabled
+  }).catch(() => {
+    if (!request.signal.aborted) managedSizeLoadError.value = true
+  })
 })
 
 function close() {
@@ -61,7 +76,8 @@ function close() {
 
 function save() {
   if (props.saving) return
-  emit('save', { ...draft.value, thumbnails: { ...draft.value.thumbnails } })
+  const changed = savedManagedSizeEnabled.value !== undefined && savedManagedSizeEnabled.value !== managedSizeEnabled.value
+  emit('save', { ...draft.value, thumbnails: { ...draft.value.thumbnails } }, changed ? managedSizeEnabled.value : undefined)
 }
 </script>
 
@@ -140,6 +156,21 @@ function save() {
             <InputNumber v-model="draft.thumbnails.max_queued" :min="1" :max="10000" :allow-empty="false" :disabled="!draft.thumbnails.videos_enabled" show-buttons input-class="w-20" aria-label="Maximum queued videos" />
           </label>
         </div>
+      </section>
+
+      <section aria-labelledby="folder-size-settings-heading">
+        <h2 id="folder-size-settings-heading" class="mb-3 text-sm font-semibold text-zinc-100">Folder sizes</h2>
+        <div class="webfile-section-list rounded-lg border border-zinc-800">
+          <label class="settings-row">
+            <span>
+              <strong>Automatically refresh folder sizes</strong>
+              <small>Keep folders and their subfolders up to date after you use Calculate size.</small>
+            </span>
+            <ToggleSwitch v-model="managedSizeEnabled" :disabled="savedManagedSizeEnabled === undefined || saving"
+              aria-label="Automatically refresh folder sizes" />
+          </label>
+        </div>
+        <p v-if="managedSizeLoadError" role="status" class="mt-2 text-xs webfile-text-error">Could not load the automatic refresh setting.</p>
       </section>
 
       <section aria-labelledby="editor-settings-heading">

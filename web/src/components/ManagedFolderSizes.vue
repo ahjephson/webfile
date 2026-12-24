@@ -2,7 +2,6 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
-import ToggleSwitch from 'primevue/toggleswitch'
 import { api } from '@/api/client'
 import type { ManagedSizeSettings, ManagedSizeStatus } from '@/types/files'
 
@@ -60,10 +59,11 @@ async function loadSettings() {
 }
 
 function selectPath(path: string) {
-  if (!path.trim()) return
-  selected.value = query.value = path.trim()
+  const target = path.trim()
+  if (!target) return
+  selected.value = query.value = target
   detail.value = true
-  void lookup(selected.value)
+  void lookup(target)
   if (window.matchMedia('(max-width: 639px)').matches) void nextTick(() => heading.value?.focus())
 }
 
@@ -102,17 +102,17 @@ async function lookup(path: string, refresh = false) {
   }
 }
 
-async function change(enabled: boolean, root?: string) {
+async function stopRefreshing(root: string) {
   if (busy.value) return
   busy.value = true
   settingsRequest?.abort()
   error.value = ''
   try {
-    settings.value = root ? await api.stopManagingSize(root) : await api.setManagedSizes(enabled)
+    settings.value = await api.stopManagingSize(root)
     emit('changed')
     if (selected.value) await lookup(selected.value)
   } catch {
-    error.value = 'Could not change folder size refresh settings.'
+    error.value = 'Could not stop refreshing this folder.'
   } finally {
     busy.value = false
   }
@@ -137,15 +137,6 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="flex min-h-0 flex-1 flex-col gap-3" aria-label="Managed folder sizes">
-    <div class="shrink-0 items-center justify-between gap-3 rounded-lg border border-zinc-800 px-4 py-3"
-      :class="selected && detail ? 'hidden sm:flex' : 'flex'">
-      <div class="space-y-1">
-        <h2 class="text-sm font-semibold">Automatically refresh folder sizes</h2>
-        <p class="text-xs text-zinc-500">Updates folders and subfolders after you use Calculate size.</p>
-      </div>
-      <ToggleSwitch :model-value="settings?.enabled ?? false" :disabled="!settings || busy"
-        aria-label="Automatically refresh folder sizes" @update:model-value="change($event)" />
-    </div>
     <form ref="pathForm" class="shrink-0 items-center gap-2" :class="selected && detail ? 'hidden sm:flex' : 'flex'" @submit.prevent="selectPath(query)">
       <InputText v-model="query" class="min-w-0 flex-1" type="search" aria-label="Folder path"
         placeholder="Enter a folder path" size="small" />
@@ -157,13 +148,16 @@ onBeforeUnmount(() => {
       :class="selected && detail ? 'hidden sm:block' : ''" aria-label="Tracked folders">
       <h3 class="border-b border-zinc-800 px-4 py-3 text-sm font-semibold">Tracked folders</h3>
       <p v-if="!settings && !error" class="p-4 text-sm text-zinc-500">Loading tracked folders…</p>
-      <p v-else-if="settings?.roots.length === 0" class="p-4 text-sm text-zinc-500">Folders appear here after a manual size calculation while automatic refresh is on.</p>
-      <ul v-else-if="settings" ref="rootsList" class="divide-y divide-zinc-800">
+      <template v-else-if="settings">
+      <p v-if="!settings.enabled" class="border-b border-zinc-800 px-4 py-3 text-sm text-zinc-500">Automatic refresh is off. You can turn it on in Settings.</p>
+      <p v-if="settings.roots.length === 0" class="p-4 text-sm text-zinc-500">Folders appear here after you use Calculate size with automatic refresh on.</p>
+      <ul v-else ref="rootsList" class="divide-y divide-zinc-800">
         <li v-for="root in settings.roots" :key="root">
           <button class="folder-row block w-full break-all px-4 py-3 text-left text-sm" type="button"
             :aria-current="selected === root ? 'true' : undefined" @click="selectPath(root)">{{ root }}</button>
         </li>
       </ul>
+      </template>
     </section>
     <section class="min-h-0 space-y-4 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800 p-4"
       :class="selected && detail ? '' : 'hidden sm:block'" aria-label="Selected folder">
@@ -183,7 +177,7 @@ onBeforeUnmount(() => {
       <div class="flex flex-wrap gap-2">
         <Button v-if="pathStatus.job_id && props.hasJob(pathStatus.job_id)" label="View refresh job" icon="pi pi-arrow-right" outlined size="small" @click="emit('open-job', pathStatus.job_id)" />
         <Button v-if="pathStatus.root === pathStatus.path && settings?.roots.includes(pathStatus.path)"
-          label="Stop refreshing" icon="pi pi-times" text severity="secondary" size="small" :disabled="busy" @click="change(false, pathStatus.path)" />
+          label="Stop refreshing" icon="pi pi-times" text severity="secondary" size="small" :disabled="busy" @click="stopRefreshing(pathStatus.path)" />
       </div>
       </article>
       <p v-else-if="lookupError" role="alert" class="webfile-text-error text-sm">{{ lookupError }}</p>
