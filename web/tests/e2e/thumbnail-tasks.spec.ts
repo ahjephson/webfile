@@ -52,7 +52,7 @@ test('bulk removal confirms the count and clears matching finished jobs', async 
   const status = jobs.getByLabel('Filter by status')
   const sort = jobs.getByLabel('Sort by date')
   await search.fill('/Files/Media/')
-  const action = jobs.getByRole('button', { name: 'More job actions', exact: true })
+  const action = jobs.getByRole('button', { name: 'Actions', exact: true })
   const clear = page.getByRole('menuitem', { name: 'Clear history', exact: true })
   const clearHistory = async () => {
     await action.click()
@@ -141,7 +141,7 @@ test('thumbnail history loads only on Jobs and clears matches across pages', asy
   await dialog.getByRole('button', { name: 'Next', exact: true }).click()
   await expect(taskRow(dialog, 'second.mp4')).toBeVisible()
   await expect(taskRow(dialog, 'first.mp4')).toHaveCount(0)
-  const more = dialog.getByRole('button', { name: 'More job actions', exact: true })
+  const more = dialog.getByRole('button', { name: 'Actions', exact: true })
   await more.click()
   await page.getByRole('menuitem', { name: 'Clear history', exact: true }).click()
   const confirm = page.getByRole('alertdialog', { name: 'Clear matching job history' })

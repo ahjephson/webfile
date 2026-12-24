@@ -299,12 +299,22 @@ const moreMenu = ref<InstanceType<typeof Menu> | null>(null)
 const moreMenuId = useId()
 const moreExpanded = ref(false)
 let moreTrigger: HTMLElement | undefined
-const jobActions = computed(() => [{
-  label: 'Clear history', icon: 'pi pi-trash',
-  disabled: !(matchingHistory.value || needsFailures.value && currentFailureCursor.value) ||
-    preparingBulkRemoval.value || needsFailures.value && (loadingFailures.value || loadError.value),
-  command: () => { void confirmClearMatchingJobHistory() },
-}])
+const jobActions = computed(() => [
+  {
+    label: 'Generate video thumbnails…', icon: 'pi pi-images',
+    command: () => {
+      moreTrigger?.focus({ preventScroll: true })
+      thumbnailStartError.value = ''
+      thumbnailPicker.value = true
+    },
+  },
+  {
+    label: 'Clear history', icon: 'pi pi-trash',
+    disabled: !(matchingHistory.value || needsFailures.value && currentFailureCursor.value) ||
+      preparingBulkRemoval.value || needsFailures.value && (loadingFailures.value || loadError.value),
+    command: () => { void confirmClearMatchingJobHistory() },
+  },
+])
 
 function toggleJobActions(event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) moreTrigger = event.currentTarget
@@ -542,12 +552,10 @@ function statusClass(row: Row) {
           <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
           <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
         </div>
-        <div v-if="state.tab === 'jobs'" class="ml-auto flex shrink-0 items-center gap-1.5" role="group" aria-label="Job actions">
-          <Button label="Generate video thumbnails…" icon="pi pi-images" size="small"
-            @click="thumbnailStartError = ''; thumbnailPicker = true" />
-          <Button icon="pi pi-ellipsis-h" size="small" severity="secondary" outlined aria-label="More job actions" aria-haspopup="menu"
+        <div v-if="state.tab === 'jobs'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Job actions">
+          <Button label="Actions" icon="pi pi-chevron-down" icon-pos="right" size="small" severity="secondary" outlined aria-haspopup="menu"
             :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleJobActions" />
-          <Menu :id="moreMenuId" ref="moreMenu" popup :model="jobActions" :base-z-index="1100" aria-label="Job history actions"
+          <Menu :id="moreMenuId" ref="moreMenu" popup :model="jobActions" :base-z-index="1100" aria-label="Job actions"
             @show="moreExpanded = true" @hide="moreExpanded = false" />
         </div>
         <div v-else-if="state.tab === 'history'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Task history actions">
