@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { openJobs, selectTask, taskRow } from './task-views'
+import { openJobs, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
 test('queues a recursive thumbnail scan from the Jobs folder picker', async ({ page }) => {
@@ -30,6 +30,7 @@ test('queues a recursive thumbnail scan from the Jobs folder picker', async ({ p
 })
 
 test('looks up a managed child and returns to its refresh job', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 })
   const time = new Date().toISOString()
   const job = { id: 'refresh', kind: 'refresh_folder_sizes', sources: ['/Files/media'],
     state: 'running', message: '124 directories updated', updated_at: time, started_at: time, cancellable: true }
@@ -43,21 +44,35 @@ test('looks up a managed child and returns to its refresh job', async ({ page })
   })
   await page.goto('/')
   const jobs = await openJobs(page)
-  await jobs.getByRole('button', { name: 'Managed folder sizes', exact: true }).click()
+  const search = jobs.getByRole('searchbox', { name: 'Search tasks and jobs' })
+  await search.fill('another folder')
+  await jobs.getByLabel('Filter by status').selectOption('completed')
+  const folderSizesTab = jobs.getByRole('button', { name: 'Folder sizes', exact: true })
+  await folderSizesTab.click()
   const panel = jobs.getByRole('region', { name: 'Managed folder sizes' })
   await expect(panel.getByRole('switch', { name: 'Automatically refresh folder sizes' })).toBeChecked()
   await panel.getByRole('searchbox', { name: 'Folder path' }).fill('/Files/media/TV')
   await panel.getByRole('button', { name: 'Look up' }).click()
   const status = panel.getByRole('article', { name: 'Folder refresh status' })
-  await expect(status).toContainText('/Files/media/TV')
+  await expect(panel.getByRole('heading', { name: '/Files/media/TV' })).toBeVisible()
+  await expect(panel.getByRole('region', { name: 'Tracked folders' })).toBeHidden()
   await expect(status).toContainText('Up to date')
   await expect(status).toContainText('2 KiB')
   await jobs.getByRole('button', { name: 'Close', exact: true }).click()
   await openJobs(page)
-  await expect(status).toContainText('/Files/media/TV')
+  await expect(search).toHaveValue('another folder')
+  await folderSizesTab.click()
+  await expect(panel.getByRole('heading', { name: '/Files/media/TV' })).toBeVisible()
   await status.getByRole('button', { name: 'View refresh job' }).click()
-  const details = await selectTask(jobs, 'Refresh folder sizes media')
-  await expect(details).toContainText('124 directories updated')
+  await expect(jobs.getByRole('article')).toContainText('124 directories updated')
+  await jobs.getByRole('button', { name: 'Back to results' }).click()
+  await expect(search).toHaveValue('another folder')
+  await expect(jobs.getByLabel('Filter by status')).toHaveValue('completed')
+  await folderSizesTab.click()
+  await panel.getByRole('button', { name: 'Back to results' }).click()
+  await expect(panel.getByRole('region', { name: 'Tracked folders' })).toBeVisible()
+  await panel.getByRole('button', { name: '/Files/media', exact: true }).click()
+  await expect(panel.getByRole('button', { name: 'Stop refreshing' })).toBeVisible()
 })
 
 test('managed sizes show warnings only when they need attention', async ({ page }) => {

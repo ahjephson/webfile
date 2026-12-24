@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import ToggleSwitch from 'primevue/toggleswitch'
@@ -7,13 +7,18 @@ import { api } from '@/api/client'
 import type { ManagedSizeSettings, ManagedSizeStatus } from '@/types/files'
 
 const query = defineModel<string>('query', { required: true })
+const selected = defineModel<string>('selection', { required: true })
+const detail = defineModel<boolean>('detail', { required: true })
 const props = defineProps<{ hasJob: (id: string) => boolean }>()
 const emit = defineEmits<{ 'open-job': [id: string]; changed: [] }>()
 const settings = ref<ManagedSizeSettings>()
 const pathStatus = ref<ManagedSizeStatus>()
 const error = ref('')
+const lookupError = ref('')
 const busy = ref(false)
-const selected = ref('')
+const heading = ref<HTMLElement>()
+const rootsList = ref<HTMLElement>()
+const pathForm = ref<HTMLFormElement>()
 let request: AbortController | undefined
 let settingsRequest: AbortController | undefined
 let timer: ReturnType<typeof setInterval> | undefined
@@ -54,12 +59,27 @@ async function loadSettings() {
   }
 }
 
+function selectPath(path: string) {
+  if (!path.trim()) return
+  selected.value = query.value = path.trim()
+  detail.value = true
+  void lookup(selected.value)
+  if (window.matchMedia('(max-width: 639px)').matches) void nextTick(() => heading.value?.focus())
+}
+
+function backToFolders() {
+  detail.value = false
+  void nextTick(() => {
+    const target = rootsList.value?.querySelector<HTMLElement>('[aria-current="true"]') ?? pathForm.value?.querySelector('input')
+    target?.focus({ preventScroll: true })
+  })
+}
+
 async function lookup(path: string, refresh = false) {
   if (!path.trim()) return
   if (!refresh) {
-    selected.value = query.value = path.trim()
     pathStatus.value = undefined
-    error.value = ''
+    lookupError.value = ''
     request?.abort()
   } else if (request) {
     return
@@ -70,12 +90,12 @@ async function lookup(path: string, refresh = false) {
     const result = await api.managedSizeStatus(path.trim(), pending.signal)
     if (!pending.signal.aborted) {
       pathStatus.value = result
-      error.value = ''
+      lookupError.value = ''
     }
   } catch (err) {
     if (!pending.signal.aborted) {
       pathStatus.value = undefined
-      error.value = err instanceof Error ? err.message : 'Could not look up this folder.'
+      lookupError.value = err instanceof Error ? err.message : 'Could not look up this folder.'
     }
   } finally {
     if (request === pending) request = undefined
@@ -100,7 +120,7 @@ async function change(enabled: boolean, root?: string) {
 
 onMounted(() => {
   void loadSettings()
-  if (query.value) void lookup(query.value)
+  if (selected.value) void lookup(selected.value)
   timer = setInterval(() => {
     if (busy.value) return
     void loadSettings()
@@ -116,23 +136,40 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain" aria-label="Managed folder sizes">
-    <div class="flex items-start justify-between gap-3 rounded-lg border border-zinc-800 p-4">
+  <section class="flex min-h-0 flex-1 flex-col gap-3" aria-label="Managed folder sizes">
+    <div class="shrink-0 items-center justify-between gap-3 rounded-lg border border-zinc-800 px-4 py-3"
+      :class="selected && detail ? 'hidden sm:flex' : 'flex'">
       <div class="space-y-1">
-        <h2 class="font-semibold">Managed folder sizes</h2>
-        <p class="text-sm text-zinc-500">Keep folders and subfolders up to date after you use Calculate size.</p>
+        <h2 class="text-sm font-semibold">Automatically refresh folder sizes</h2>
+        <p class="text-xs text-zinc-500">Updates folders and subfolders after you use Calculate size.</p>
       </div>
       <ToggleSwitch :model-value="settings?.enabled ?? false" :disabled="!settings || busy"
         aria-label="Automatically refresh folder sizes" @update:model-value="change($event)" />
     </div>
-    <form class="flex flex-wrap items-center gap-2" @submit.prevent="lookup(query)">
+    <form ref="pathForm" class="shrink-0 items-center gap-2" :class="selected && detail ? 'hidden sm:flex' : 'flex'" @submit.prevent="selectPath(query)">
       <InputText v-model="query" class="min-w-0 flex-1" type="search" aria-label="Folder path"
         placeholder="Enter a folder path" size="small" />
-      <Button label="Look up" type="submit" icon="pi pi-search" size="small" :disabled="!query.trim()" />
+      <Button data-dialog-primary label="Look up" type="submit" icon="pi pi-search" size="small" :disabled="!query.trim()" />
     </form>
     <p v-if="error" role="alert" class="webfile-text-error text-sm">{{ error }}</p>
-    <article v-if="pathStatus" class="space-y-2 rounded-lg border border-zinc-800 p-4" aria-label="Folder refresh status">
-      <h3 class="break-all font-semibold">{{ pathStatus.path }}</h3>
+    <div class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+    <section class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
+      :class="selected && detail ? 'hidden sm:block' : ''" aria-label="Tracked folders">
+      <h3 class="border-b border-zinc-800 px-4 py-3 text-sm font-semibold">Tracked folders</h3>
+      <p v-if="!settings && !error" class="p-4 text-sm text-zinc-500">Loading tracked folders…</p>
+      <p v-else-if="settings?.roots.length === 0" class="p-4 text-sm text-zinc-500">Folders appear here after a manual size calculation while automatic refresh is on.</p>
+      <ul v-else-if="settings" ref="rootsList" class="divide-y divide-zinc-800">
+        <li v-for="root in settings.roots" :key="root">
+          <button class="folder-row block w-full break-all px-4 py-3 text-left text-sm" type="button"
+            :aria-current="selected === root ? 'true' : undefined" @click="selectPath(root)">{{ root }}</button>
+        </li>
+      </ul>
+    </section>
+    <section class="min-h-0 space-y-4 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800 p-4"
+      :class="selected && detail ? '' : 'hidden sm:block'" aria-label="Selected folder">
+      <Button v-if="selected" label="Back to results" icon="pi pi-arrow-left" text size="small" class="sm:!hidden" @click="backToFolders" />
+      <h3 v-if="selected" ref="heading" tabindex="-1" class="break-all text-lg font-semibold">{{ pathStatus?.path ?? selected }}</h3>
+      <article v-if="pathStatus" class="space-y-3" aria-label="Folder refresh status">
       <p class="text-sm" :class="{ 'webfile-text-error': pathStatus.status === 'attention' }">{{ labels[pathStatus.status] }}</p>
       <dl v-if="pathStatus.root" class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         <dt class="text-zinc-500">Managed by</dt>
@@ -143,18 +180,21 @@ onBeforeUnmount(() => {
         <dd v-if="pathStatus.calculated_at">{{ dateTime.format(new Date(pathStatus.calculated_at)) }}</dd>
       </dl>
       <p v-if="pathStatus.diagnostic" class="text-sm">{{ pathStatus.diagnostic }}</p>
-      <Button v-if="pathStatus.job_id && props.hasJob(pathStatus.job_id)" label="View refresh job" icon="pi pi-arrow-right" text size="small" @click="emit('open-job', pathStatus.job_id)" />
-    </article>
-    <div v-if="settings" class="space-y-2">
-      <h3 class="text-sm font-semibold">Tracked folders</h3>
-      <p v-if="settings.roots.length === 0" class="text-sm text-zinc-500">Folders appear here after a manual size calculation while automatic refresh is on.</p>
-      <ul v-else class="divide-y divide-zinc-800 rounded-lg border border-zinc-800">
-        <li v-for="root in settings.roots" :key="root" class="flex items-center justify-between gap-2 px-3 py-2">
-          <button class="min-w-0 break-all text-left text-sm hover:underline" type="button" @click="lookup(root)">{{ root }}</button>
-          <Button label="Stop refreshing" class="shrink-0" text severity="secondary" size="small" :aria-label="`Stop refreshing ${root}`"
-            :disabled="busy" @click="change(false, root)" />
-        </li>
-      </ul>
+      <div class="flex flex-wrap gap-2">
+        <Button v-if="pathStatus.job_id && props.hasJob(pathStatus.job_id)" label="View refresh job" icon="pi pi-arrow-right" outlined size="small" @click="emit('open-job', pathStatus.job_id)" />
+        <Button v-if="pathStatus.root === pathStatus.path && settings?.roots.includes(pathStatus.path)"
+          label="Stop refreshing" icon="pi pi-times" text severity="secondary" size="small" :disabled="busy" @click="change(false, pathStatus.path)" />
+      </div>
+      </article>
+      <p v-else-if="lookupError" role="alert" class="webfile-text-error text-sm">{{ lookupError }}</p>
+      <p v-else class="text-sm text-zinc-500">{{ selected ? 'Looking up folder…' : 'Select a tracked folder or look up a path to see its refresh status.' }}</p>
+    </section>
     </div>
   </section>
 </template>
+
+<style scoped>
+.folder-row:hover { background: var(--p-content-hover-background); }
+.folder-row[aria-current="true"] { background: var(--webfile-processing-bg); }
+.folder-row:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: -2px; }
+</style>

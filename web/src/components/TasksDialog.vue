@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
+import Menu from 'primevue/menu'
 import { useToast } from 'primevue/usetoast'
 import Dialog from './AppDialog.vue'
 import DestinationDialog from './DestinationDialog.vue'
@@ -14,10 +15,10 @@ import { compareThumbnailTimestamps } from '@/composables/useThumbnailJobs'
 import type { JobHistoryRef, FileOperation, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, isMaintenanceJob, operationLabel, operationStateLabel } from '@/utils/workItems'
 
-type Tab = 'history' | 'jobs'
+type Tab = 'history' | 'jobs' | 'sizes'
 type Filter = 'all' | 'active' | 'attention' | 'completed'
-type View = { query: string; filter: Filter; oldestFirst: boolean; selection: string; detail: boolean; scroll: number }
-type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[]; managed: boolean; managedPath: string }
+type View = { query: string; filter: Filter; oldestFirst: boolean; selection: string; detail: boolean; scroll: number; linked: boolean }
+type State = { tab: Tab; history: View; jobs: View; failureCursors: ThumbnailFailureCursor[]; managedPath: string; managedSelection: string; managedDetail: boolean }
 type Row = {
   key: string
   label: string
@@ -64,6 +65,7 @@ function loadState(): State {
       oldestFirst: saved?.oldestFirst === true,
       selection: typeof saved?.selection === 'string' ? saved.selection : '',
       detail: saved?.detail === true,
+      linked: saved?.linked === true,
       scroll: typeof saved?.scroll === 'number' && Number.isFinite(saved.scroll) ? Math.max(0, saved.scroll) : 0,
     }
   }
@@ -72,21 +74,23 @@ function loadState(): State {
     const failureCursors = Array.isArray(saved?.failureCursors) ? saved.failureCursors.filter(
       (item: Partial<ThumbnailFailureCursor> | null) => typeof item?.path === 'string' && typeof item?.updated_at === 'string',
     ) : []
-    return { tab: saved?.tab === 'jobs' ? 'jobs' : 'history', history: view(saved?.history), jobs: view(saved?.jobs), failureCursors,
-      managed: saved?.managed === true, managedPath: typeof saved?.managedPath === 'string' ? saved.managedPath : '' }
+    const managedPath = typeof saved?.managedPath === 'string' ? saved.managedPath : ''
+    return { tab: saved?.tab === 'sizes' || saved?.tab === 'jobs' && saved?.managed === true ? 'sizes' : saved?.tab === 'jobs' ? 'jobs' : 'history',
+      history: view(saved?.history), jobs: view(saved?.jobs), failureCursors, managedPath,
+      managedSelection: typeof saved?.managedSelection === 'string' ? saved.managedSelection : managedPath,
+      managedDetail: saved?.managedDetail === true || saved?.managed === true && !!managedPath }
   } catch {
-    return { tab: 'history', history: view(), jobs: view(), failureCursors: [], managed: false, managedPath: '' }
+    return { tab: 'history', history: view(), jobs: view(), failureCursors: [], managedPath: '', managedSelection: '', managedDetail: false }
   }
 }
 
 const state = ref(loadState())
-const view = computed(() => state.value[state.value.tab])
+const view = computed(() => state.value.tab === 'history' ? state.value.history : state.value.jobs)
 const failures = ref<ThumbnailFailure[]>([])
 const checkedFailureVersions = ref(new Set<string>())
 const nextFailurePage = ref<ThumbnailFailureCursor>()
 const currentFailureCursor = computed(() => state.value.failureCursors.at(-1))
-const managing = computed(() => state.value.tab === 'jobs' && state.value.managed)
-const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && !managing.value && ['all', 'attention'].includes(state.value.jobs.filter))
+const needsFailures = computed(() => props.visible && state.value.tab === 'jobs' && ['all', 'attention'].includes(state.value.jobs.filter))
 const thumbnailPicker = ref(false)
 const thumbnailStarting = ref(false)
 const thumbnailStartError = ref('')
@@ -108,14 +112,11 @@ async function queueThumbnailScan(path: string) {
 }
 
 function openOperationJob(id: string) {
-  state.value.managed = false
   selectTab('jobs')
-  state.value.jobs.filter = 'all'
-  state.value.jobs.query = ''
-  state.value.failureCursors = []
-  resetScroll()
   state.value.jobs.selection = `operation:${id}`
   state.value.jobs.detail = true
+  state.value.jobs.linked = true
+  focusNarrowDetail()
 }
 const loadingFailures = ref(false)
 const loadError = ref(false)
@@ -294,11 +295,26 @@ const rows = computed(() => {
     Number(right.active) - Number(left.active) || direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp)))
 })
 const matchingHistory = computed(() => matchingLocalHistory.value.length + (needsFailures.value ? failures.value.length : 0))
+const moreMenu = ref<InstanceType<typeof Menu> | null>(null)
+const moreMenuId = useId()
+const moreExpanded = ref(false)
+let moreTrigger: HTMLElement | undefined
+const jobActions = computed(() => [{
+  label: 'Clear history', icon: 'pi pi-trash',
+  disabled: !(matchingHistory.value || needsFailures.value && currentFailureCursor.value) ||
+    preparingBulkRemoval.value || needsFailures.value && (loadingFailures.value || loadError.value),
+  command: () => { void confirmClearMatchingJobHistory() },
+}])
 
-async function confirmClearMatchingJobHistory(event: MouseEvent) {
+function toggleJobActions(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) moreTrigger = event.currentTarget
+  moreMenu.value?.toggle(event)
+}
+
+async function confirmClearMatchingJobHistory() {
   if (preparingBulkRemoval.value) return
-  const trigger = event.currentTarget
-  if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+  const trigger = moreTrigger
+  trigger?.focus({ preventScroll: true })
   const jobs: JobHistoryRef[] = matchingLocalHistory.value.flatMap(row => 'operation' in row
     ? [{ kind: row.operation.kind as JobHistoryRef['kind'], id: row.operation.id, updated_at: row.operation.updated_at }] : [])
   if (needsFailures.value) {
@@ -326,7 +342,7 @@ async function confirmClearMatchingJobHistory(event: MouseEvent) {
         preparingBulkRemoval.value = false
       }
       await nextTick()
-      if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true })
+      trigger?.focus({ preventScroll: true })
     }
   }
   if (!jobs.length) return
@@ -382,7 +398,8 @@ function failureRef(failure: ThumbnailFailure): JobHistoryRef {
   return { kind: 'video_thumbnail', id: failure.id, updated_at: failure.updated_at }
 }
 
-const selected = computed(() => rows.value.find(row => row.key === view.value.selection))
+const selected = computed(() => rows.value.find(row => row.key === view.value.selection) ??
+  (state.value.tab === 'jobs' && view.value.linked ? localJobs.value.find(row => row.key === view.value.selection) : undefined))
 const selectedOperation = computed(() => selected.value && 'operation' in selected.value ? selected.value.operation : undefined)
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
 const thumbnailPhase = computed(() => {
@@ -416,6 +433,7 @@ watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
     clock.value = Date.now()
     undoTimer ??= setInterval(() => { clock.value = Date.now() }, 1000)
   } else {
+    moreMenu.value?.hide()
     thumbnailPicker.value = false
     failuresRequest?.abort()
     bulkRemoveRequest?.abort()
@@ -460,6 +478,7 @@ onBeforeUnmount(() => {
 
 function selectTab(tab: Tab) {
   if (state.value.tab === tab) return
+  moreMenu.value?.hide()
   state.value.tab = tab
   restoreScroll.value = true
 }
@@ -467,6 +486,11 @@ function selectTab(tab: Tab) {
 function selectRow(row: Row) {
   view.value.selection = row.key
   view.value.detail = true
+  view.value.linked = false
+  focusNarrowDetail()
+}
+
+function focusNarrowDetail() {
   if (narrowScreen.matches) requestAnimationFrame(() => detailHeading.value?.focus())
 }
 
@@ -477,7 +501,8 @@ function backToList() {
     const container = list.value
     if (!container) return
     container.scrollTop = view.value.scroll
-    container.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true })
+    const target = container.querySelector<HTMLElement>('[aria-current="true"]') ?? container
+    target.focus({ preventScroll: true })
   })
 }
 
@@ -511,33 +536,32 @@ function statusClass(row: Row) {
     :content-style="{ display: 'flex', flexDirection: 'column', flex: '1', minHeight: '0', overflow: 'hidden' }"
     @update:visible="emit('update:visible', $event)">
     <div class="flex min-h-0 flex-1 flex-col gap-3">
-      <div class="flex items-center justify-between gap-2 border-b border-zinc-800 pb-2">
-        <div class="flex gap-2" role="group" aria-label="Tasks view">
-          <Button label="Task history" icon="pi pi-history" size="small" severity="secondary" :outlined="state.tab === 'history'"
-            :text="state.tab !== 'history'" :aria-pressed="state.tab === 'history'" @click="selectTab('history')" />
-          <Button label="Jobs" icon="pi pi-cog" size="small" severity="secondary" :outlined="state.tab === 'jobs'"
-            :text="state.tab !== 'jobs'" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')" />
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-zinc-800 pb-3">
+        <div class="tasks-navigation grid w-full grid-cols-[1fr_auto_1fr] gap-1 rounded-lg p-1 sm:flex sm:w-auto" role="group" aria-label="Tasks view">
+          <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'history'" @click="selectTab('history')">Task history</button>
+          <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
+          <button type="button" class="tasks-tab" :aria-pressed="state.tab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
         </div>
-        <Button v-if="state.tab === 'jobs' && !managing && (matchingHistory || needsFailures && currentFailureCursor)" v-tooltip.top="'Clear matching job history'"
-          severity="secondary" text size="small" class="shrink-0" aria-label="Clear history"
-          :disabled="preparingBulkRemoval || needsFailures && (loadingFailures || loadError)" @click="confirmClearMatchingJobHistory">
-          <i class="pi pi-trash" aria-hidden="true" />
-          <span class="hidden sm:inline">Clear history</span>
-        </Button>
+        <div v-if="state.tab === 'jobs'" class="ml-auto flex shrink-0 items-center gap-1.5" role="group" aria-label="Job actions">
+          <Button label="Generate video thumbnails…" icon="pi pi-images" size="small"
+            @click="thumbnailStartError = ''; thumbnailPicker = true" />
+          <Button icon="pi pi-ellipsis-h" size="small" severity="secondary" outlined aria-label="More job actions" aria-haspopup="menu"
+            :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleJobActions" />
+          <Menu :id="moreMenuId" ref="moreMenu" popup :model="jobActions" :base-z-index="1100" aria-label="Job history actions"
+            @show="moreExpanded = true" @hide="moreExpanded = false" />
+        </div>
+        <div v-else-if="state.tab === 'history'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Task history actions">
+          <Button v-tooltip.top="'Clear task history'" icon="pi pi-trash" severity="secondary" text size="small"
+            aria-label="Clear task history" :disabled="!history.length" @click="emit('clear-history')" />
+        </div>
       </div>
 
-      <div v-if="state.tab === 'jobs'" class="flex flex-wrap items-center gap-2">
-        <Button label="Generate video thumbnails…" icon="pi pi-images" size="small" severity="secondary" outlined
-          @click="thumbnailStartError = ''; thumbnailPicker = true" />
-        <Button label="Managed folder sizes" icon="pi pi-folder" size="small" severity="secondary" :outlined="managing"
-          :text="!managing" :aria-pressed="managing" @click="state.managed = !state.managed" />
-      </div>
-      <ManagedFolderSizes v-if="managing && visible" v-model:query="state.managedPath"
-        :has-job="id => operations.some(job => job.id === id)" @open-job="openOperationJob"
-        @changed="emit('management-changed')" />
-      <template v-else>
-      <div class="flex-wrap items-center gap-2" :class="selected && view.detail ? 'hidden sm:flex' : 'flex'">
-        <InputText v-model="view.query" class="min-w-0 flex-1" type="search" aria-label="Search tasks and jobs" placeholder="Search name or path" maxlength="200" size="small" @update:model-value="resetScroll" />
+      <ManagedFolderSizes v-if="state.tab === 'sizes' && visible" v-model:query="state.managedPath" v-model:selection="state.managedSelection"
+        v-model:detail="state.managedDetail" :has-job="id => operations.some(job => job.id === id)"
+        @open-job="openOperationJob" @changed="emit('management-changed')" />
+      <template v-else-if="state.tab !== 'sizes'">
+      <div class="tasks-filters shrink-0 items-center gap-2" :class="selected && view.detail ? 'hidden sm:grid' : 'grid'" role="group" aria-label="Search and filters">
+        <InputText v-model="view.query" class="col-span-2 min-w-0 sm:col-span-1" type="search" aria-label="Search tasks and jobs" placeholder="Search name or path" maxlength="200" size="small" @update:model-value="resetScroll" />
         <select v-model="view.filter" class="tasks-select" aria-label="Filter by status" @change="resetScroll">
           <option value="all">All statuses</option>
           <option v-if="state.tab === 'jobs'" value="active">Active and queued</option>
@@ -548,8 +572,6 @@ function statusClass(row: Row) {
           <option :value="false">Newest first</option>
           <option :value="true">Oldest first</option>
         </select>
-        <Button v-if="state.tab === 'history' && history.length" v-tooltip.top="'Clear task history'" icon="pi pi-trash"
-          severity="secondary" text size="small" aria-label="Clear task history" @click="emit('clear-history')" />
       </div>
 
       <div v-if="state.tab === 'jobs' && loadError" class="flex items-center gap-2 text-sm" role="status">
@@ -557,10 +579,10 @@ function statusClass(row: Row) {
         <Button label="Retry" text size="small" @click="refreshFailures" />
       </div>
 
-      <div class="grid min-h-0 flex-1 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div :key="state.tab" ref="list" class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
           :class="{ 'hidden sm:block': selected && view.detail }" :aria-label="state.tab === 'history' ? 'Task history results' : 'Job results'"
-          role="region" @scroll.passive="saveScroll">
+          role="region" tabindex="-1" @scroll.passive="saveScroll">
           <p v-if="!rows.length" class="p-5 text-sm text-zinc-500">
             {{ state.tab === 'jobs' && loadingFailures ? 'Loading jobs…' : view.query || view.filter !== 'all' ? 'No matches.' : state.tab === 'history' ? 'No file task history yet.' : 'No jobs to show.' }}
           </p>
@@ -647,7 +669,8 @@ function statusClass(row: Row) {
           <p v-else class="text-sm text-zinc-500">{{ state.tab === 'jobs' ? 'Select a job to see its progress or failure details.' : 'Select a task to see its result and available actions.' }}</p>
         </section>
       </div>
-      <div v-if="needsFailures && (currentFailureCursor || nextFailurePage)" class="flex items-center justify-between gap-2 text-xs text-zinc-500" aria-label="Thumbnail failure pages">
+      <div v-if="needsFailures && (currentFailureCursor || nextFailurePage)" class="shrink-0 items-center justify-between gap-2 text-xs text-zinc-500"
+        :class="selected && view.detail ? 'hidden sm:flex' : 'flex'" aria-label="Thumbnail failure pages">
         <span>Thumbnail failures · Page {{ state.failureCursors.length + 1 }}</span>
         <div class="flex gap-1">
           <Button label="Previous" size="small" text :disabled="loadingFailures || !currentFailureCursor" @click="changeFailurePage(false)" />
@@ -663,7 +686,30 @@ function statusClass(row: Row) {
 </template>
 
 <style scoped>
+.tasks-navigation { background: var(--p-content-hover-background); }
+.tasks-tab {
+  min-width: 0;
+  padding: 0.42rem 0.65rem;
+  border-radius: var(--p-border-radius-md);
+  color: var(--p-text-muted-color);
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.tasks-tab:hover { color: var(--p-text-color); }
+.tasks-tab[aria-pressed="true"] {
+  background: var(--p-content-background);
+  box-shadow: 0 0 0 1px var(--p-content-border-color);
+  color: var(--p-text-color);
+}
+.tasks-tab:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: 1px; }
+.tasks-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 640px) {
+  .tasks-filters { grid-template-columns: minmax(0, 1fr) 10rem 8.5rem; }
+}
 .tasks-select {
+  width: 100%;
+  min-width: 0;
   padding: 0.4rem 0.5rem;
   border: 1px solid var(--p-content-border-color);
   border-radius: var(--p-border-radius-md);
