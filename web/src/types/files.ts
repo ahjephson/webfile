@@ -177,6 +177,7 @@ export interface UploadSession {
 export type OperationState = 'queued' | 'preparing' | 'awaiting_input' | 'running' | 'cancelling' | 'cleaning_up' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 
 export interface FileOperation {
+  diagnostics?: { phase?: string; detail?: string; warning?: boolean }[]
   undo_available?: boolean
   undo_expires_at?: string
   undo_reason?: string

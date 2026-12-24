@@ -2,15 +2,61 @@ package filesystem
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"webfile/internal/clienterror"
 	"webfile/internal/foldersizecache"
 )
+
+func TestManualFolderSizeReportsCacheWritesThatFailed(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		t.Run(fmt.Sprintf("direct=%t", direct), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "tree", "child"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			policy, _ := foldersizecache.DefaultOptions().Policy()
+			policy.DirectSQLite = direct
+			path := filepath.Join(t.TempDir(), "sizes.db")
+			cache, err := foldersizecache.OpenSQLite(ctx, path, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
+			defer service.Close()
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`CREATE TRIGGER block_cache_insert BEFORE INSERT ON folder_sizes
+				BEGIN SELECT RAISE(ABORT, 'private trigger detail'); END`); err != nil {
+				t.Fatal(err)
+			}
+			details, err := service.CalculateFolderSizes(ctx, "/Files/tree", "manual")
+			if direct && (err == nil || !strings.Contains(clienterror.Diagnostic(err), "Could not save the calculated total")) ||
+				!direct && (err != nil || !strings.Contains(details.ScanReport.CacheWarning, "available in memory")) {
+				t.Fatalf("details=%+v, error=%v", details, err)
+			}
+			if reason := details.ScanReport.CacheWarning + clienterror.Diagnostic(err); !strings.Contains(reason, "SQLite error code") || strings.Contains(reason, "private trigger detail") {
+				t.Fatalf("missing or unsafe SQLite reason: %q", reason)
+			}
+		})
+	}
+}
 
 func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -31,7 +77,7 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
-	sizes, err := s.scanFolderSizes(context.Background(), folder, true, nil)
+	sizes, err := s.scanFolderSizes(context.Background(), folder, true, nil, nil)
 	if size := sizes[folder]; err != nil || size.Size != 8 || !size.Incomplete {
 		t.Fatalf("size = %+v, error = %v; want 8 and incomplete", size, err)
 	}
@@ -46,12 +92,12 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 	if err != nil || len(entries) != 1 || !entries[0].SizeIncomplete || entries[0].Size != 8 || entries[0].SizeStatus != "ready" {
 		t.Fatalf("cached listing = %+v, error = %v", entries, err)
 	}
-	if _, err := s.scanFolderSizes(context.Background(), blocked, true, nil); err == nil {
+	if _, err := s.scanFolderSizes(context.Background(), blocked, true, nil, nil); err == nil {
 		t.Fatalf("unreadable scan root should fail: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.scanFolderSizes(ctx, folder, true, nil); !errors.Is(err, context.Canceled) {
+	if _, err := s.scanFolderSizes(ctx, folder, true, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled scan should fail: %v", err)
 	}
 	if err := os.Chmod(blocked, 0700); err != nil {
@@ -82,7 +128,7 @@ func TestFolderSizeRejectsSubstitutedParentSymlink(t *testing.T) {
 	if err := os.Symlink(outside, parent); err != nil {
 		t.Fatal(err)
 	}
-	if sizes, err := s.scanFolderSizes(context.Background(), folder, true, nil); len(sizes) != 0 || err == nil {
+	if sizes, err := s.scanFolderSizes(context.Background(), folder, true, nil, nil); len(sizes) != 0 || err == nil {
 		t.Fatalf("substituted parent scan = %+v, %v; want unavailable without outside sizes", sizes, err)
 	}
 }
@@ -238,7 +284,7 @@ func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
 	}
 	ctx := context.Background()
 	parentPath := filepath.Join(root, "parent")
-	candidates, err := s.scanFolderSizes(ctx, parentPath, false, nil)
+	candidates, err := s.scanFolderSizes(ctx, parentPath, false, nil, nil)
 	if err != nil || len(candidates) != 1 || candidates[parentPath].Size != 10 {
 		t.Fatalf("automatic scan should collect only the complete root total: %+v, %v", candidates, err)
 	}
@@ -401,7 +447,7 @@ func TestManualFolderSizeCheckpointsSurviveInterruption(t *testing.T) {
 					if path == second {
 						<-ctx.Done()
 					}
-				})
+				}, nil)
 				flush()
 				scanErr <- err
 			}()

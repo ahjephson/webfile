@@ -20,6 +20,70 @@ import (
 	"webfile/internal/operations"
 )
 
+func TestDiscoveryFailureRemainsInHistoryAfterRestart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged scanner")
+	}
+	target, root := testDownloadServer(t)
+	defer target.files.Close()
+	blocked := filepath.Join(root, "blocked")
+	if err := os.Mkdir(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blocked, 0700) })
+	db := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := operations.Open(db, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	NewWorker(target.files, nil, nil, nil, manager, t.TempDir())
+	settings := target.files.ThumbnailSettings()
+	settings.ScanVideoThumbnails = true
+	if err := target.files.ConfigureThumbnails(settings); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		page, err := manager.ListThumbnailFailures(t.Context(), "", "", false, nil, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Failures) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("discovery failure was not recorded")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	settings.ScanVideoThumbnails = false
+	if err := target.files.ConfigureThumbnails(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := operations.Open(db, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close(t.Context())
+	server := NewWorker(target.files, nil, nil, nil, reopened, t.TempDir())
+	response := httptest.NewRecorder()
+	server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/fs/thumbnails/failures?search=Thumbnail+discovery", nil))
+	var page operations.ThumbnailFailurePage
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || len(page.Failures) != 1 {
+		t.Fatalf("history=%s, err=%v", response.Body, err)
+	}
+	failure := page.Failures[0]
+	if failure.Phase != "discovering" || failure.Path != "/Files" ||
+		!strings.Contains(failure.Diagnostic, "/Files/blocked") || !strings.Contains(failure.Diagnostic, "permission denied") ||
+		strings.Contains(failure.Diagnostic, root) {
+		t.Fatalf("unexpected discovery failure: %+v", failure)
+	}
+}
+
 func TestFailedVideoThumbnailAppearsInJobHistory(t *testing.T) {
 	for _, test := range []struct {
 		phase, probe, ffmpeg, detail string

@@ -439,6 +439,8 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 		args = append(args, "./"+filepath.Base(input.path))
 	}
 	cmd := exec.CommandContext(ctx, e.cfg.Executable, args...)
+	var stderr archiveDiagnosticTail
+	cmd.Stderr = &stderr
 	cmd.Dir = fmt.Sprintf("/proc/self/fd/%d", inputDir.Fd())
 	cmd.ExtraFiles = []*os.File{outputDir}
 	for _, input := range pinned {
@@ -457,7 +459,7 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
 			return clienterror.New("configured archive creation tool could not start", clienterror.ArchiveToolUnavailable)
 		}
-		return fmt.Errorf("archive creation tool failed: %w", err)
+		return archiveToolFailure(err, stderr.String())
 	}
 	for _, input := range pinned {
 		if err := archiveSourceUnchanged(input.file, input.info); err != nil {

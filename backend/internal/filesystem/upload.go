@@ -152,7 +152,7 @@ func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src
 		return UploadSession{}, false, ErrInvalidPath
 	}
 	if length < 0 {
-		return UploadSession{}, false, errors.New("content length is required")
+		return UploadSession{}, false, clienterror.WithDiagnostic(errors.New("content length is required"), "The upload chunk had no Content-Length.")
 	}
 	var cancel context.CancelFunc
 	var stopClose func() bool
@@ -188,7 +188,7 @@ func (m *UploadManager) Append(ctx context.Context, id string, offset int64, src
 		return rec.UploadSession, false, &UploadOffsetError{Expected: current}
 	}
 	if length > rec.Size-current {
-		return UploadSession{}, false, errors.New("chunk exceeds declared upload size")
+		return UploadSession{}, false, clienterror.WithDiagnostic(errors.New("chunk exceeds declared upload size"), "The chunk exceeded the size declared for this upload.")
 	}
 	verifyPrefix := current > 0 && (attempt == "" || rec.VerifiedAttempt != attempt)
 	if verifyPrefix {

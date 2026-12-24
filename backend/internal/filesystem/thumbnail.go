@@ -43,6 +43,7 @@ const (
 )
 
 var ErrThumbnailTooLarge = errors.New("image is too large to thumbnail")
+var errUnsupportedThumbnail = clienterror.New("file type does not support thumbnails", clienterror.ThumbnailUnsupported)
 
 type Thumbnail struct {
 	Data        []byte
@@ -280,7 +281,7 @@ func (s *Service) inspectThumbnailSource(ctx context.Context, virtualPath string
 		contentType = "image/jpeg"
 	default:
 		_ = file.Close()
-		return thumbnailSource{}, nil, errors.New("file type does not support thumbnails")
+		return thumbnailSource{}, nil, errUnsupportedThumbnail
 	}
 	key := thumbnailKey(file, info, contentType, width, height)
 	return thumbnailSource{

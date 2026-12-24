@@ -39,9 +39,17 @@ type ThumbnailFailurePage struct {
 }
 
 func init() {
-	sqlite.MustRegisterDeterministicScalarFunction("webfile_thumbnail_matches", 3, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-		name, search, locale := args[0].(string), args[1].(string), args[2].(string)
-		return strings.Contains(thumbnailSearchLower(locale).String("Video thumbnail · "+path.Base(name)+" "+name), search), nil
+	sqlite.MustRegisterDeterministicScalarFunction("webfile_thumbnail_matches", 4, func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+		name, phase, search, locale := args[0].(string), args[1].(string), args[2].(string), args[3].(string)
+		label := "Video thumbnail"
+		displayName := path.Base(name)
+		if phase == "discovering" {
+			label = "Thumbnail discovery"
+			if name == "/" {
+				displayName = "All folders"
+			}
+		}
+		return strings.Contains(thumbnailSearchLower(locale).String(label+" · "+displayName+" "+name), search), nil
 	})
 }
 
@@ -107,7 +115,7 @@ WHERE updated_at BETWEEN ? AND ?`
 		args = append(args, cursor.UpdatedAt.UnixNano(), cursor.Path)
 	}
 	if search = strings.TrimSpace(search); search != "" {
-		query += " AND webfile_thumbnail_matches(path, ?, ?)"
+		query += " AND webfile_thumbnail_matches(path, phase, ?, ?)"
 		args = append(args, thumbnailSearchLower(locale).String(search), locale)
 	}
 	query += " ORDER BY updated_at " + order + ", path " + order + " LIMIT ?"

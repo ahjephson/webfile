@@ -339,7 +339,7 @@ func (e *Extractor) PasswordRequired(ctx context.Context, archivePath string, mu
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, ctxErr
 		}
-		return false, fmt.Errorf("archive inspection failed: %w: %s", err, sanitizeToolError(string(output.tail)))
+		return false, archiveToolFailure(err, string(output.tail))
 	}
 	return false, nil
 }
@@ -494,7 +494,7 @@ func (e *Extractor) runTool(ctx context.Context, archivePath, stage, password st
 		if promptSeen && password == "" {
 			return ErrPasswordRequired
 		}
-		return fmt.Errorf("archive tool failed: %w: %s", processErr, sanitizeToolError(output.String()))
+		return archiveToolFailure(processErr, output.String())
 	}
 	if report != nil && lastPercent != 100 {
 		report(Progress{Phase: "extracting", Percent: 100, PercentKnown: true, Message: "Archive extracted"})

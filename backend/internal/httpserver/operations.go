@@ -309,7 +309,17 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 		}, func(ctx context.Context, reporter operations.Reporter) error {
 			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: "Calculating folder size"})
 			details, err := s.files.CalculateFolderSizes(ctx, source, reporter.ID())
+			if scan := details.ScanReport; scan.Skipped > 0 {
+				reporter.Warn("scanning", fmt.Sprintf("Unreadable entries: %d. Paths are relative to the selected folder.\n%s",
+					scan.Skipped, strings.Join(scan.Examples, "\n")))
+			}
+			if details.ScanReport.CacheWarning != "" {
+				reporter.Warn("saving_cache", details.ScanReport.CacheWarning)
+			}
 			if err != nil {
+				if details.ScanReport.CacheWriteFailed {
+					reporter.Report(operations.ProgressUpdate{Phase: "saving_cache", Message: "Saving folder size"})
+				}
 				return err
 			}
 			message := filesystem.FormatBytes(details.Size)

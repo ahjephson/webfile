@@ -6,9 +6,25 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"webfile/internal/clienterror"
 )
+
+func TestCachePublicationDiagnosticPreservesErrnoWithoutHostPath(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeCacheFailure(recorder, &os.PathError{Op: "write", Path: "/private/cache/blob", Err: syscall.ENOSPC})
+	response := recorder.Result()
+	defer response.Body.Close()
+	detail := clienterror.Diagnostic(cacheResponseError(response, "write"))
+	if !strings.Contains(detail, "no space left on device") || strings.Contains(detail, "/private") ||
+		strings.Contains(recorder.Body.String(), "/private") {
+		t.Fatalf("unexpected diagnostic: %q, body=%s", detail, recorder.Body)
+	}
+}
 
 func TestCapabilitiesForConcurrentElevatedWorkersAreIndependent(t *testing.T) {
 	authorizer := NewAuthorizer()

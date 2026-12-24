@@ -187,19 +187,25 @@ function operationRow(operation: FileOperation): Row {
     key: `operation:${operation.id}`, label: operationLabel(operation),
     path: [...paths].join(' · '), status: operationStateLabel(operation),
     timestamp: operation.finished_at || operation.updated_at, active: isActiveOperation(operation),
-    attention: operation.state === 'failed' || operation.state === 'interrupted' || !!operation.cleanup_error,
+    attention: operation.state === 'failed' || operation.state === 'interrupted' || !!operation.cleanup_error || !!operation.diagnostics?.some(item => item.warning),
     completed: operation.state === 'completed', operation,
   }
 }
 
 function thumbnailRow(thumbnail: VideoThumbnailJob | ThumbnailFailure): Row {
   const active = 'state' in thumbnail && isActiveThumbnailJob(thumbnail)
+  const discovery = thumbnailFailurePhase(thumbnail) === 'discovering'
+  const name = thumbnail.path.split('/').pop() || 'All folders'
   return {
     key: active ? `thumbnail:${thumbnail.id}` : `thumbnail-failure:${thumbnail.path}`,
-    label: `Video thumbnail · ${thumbnail.path.split('/').pop()}`, path: thumbnail.path,
+    label: `${discovery ? 'Thumbnail discovery' : 'Video thumbnail'} · ${name}`, path: thumbnail.path,
     status: active ? thumbnail.state : 'failed', timestamp: thumbnail.updated_at,
     active, attention: !active, completed: false, thumbnail,
   }
+}
+
+function thumbnailFailurePhase(thumbnail: VideoThumbnailJob | ThumbnailFailure) {
+  return 'state' in thumbnail ? thumbnail.failure_phase || thumbnail.state : thumbnail.phase
 }
 
 function filteredRows(items: Row[]) {
@@ -342,12 +348,13 @@ const selectedOperation = computed(() => selected.value && 'operation' in select
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
 const thumbnailPhase = computed(() => {
   const thumbnail = selectedThumbnail.value
-  const phase = thumbnail && ('state' in thumbnail ? thumbnail.failure_phase || thumbnail.state : thumbnail.phase)
+  const phase = thumbnail && thumbnailFailurePhase(thumbnail)
   switch (phase) {
     case 'settling': return 'Preparing source'
     case 'probing': return 'Checking source'
     case 'generating': return 'Generating video thumbnail'
     case 'publishing': return 'Saving to thumbnail cache'
+    case 'discovering': return 'Scanning folders for videos'
     case 'queued': return 'Waiting in queue'
     default: return ''
   }
@@ -538,6 +545,15 @@ function statusClass(row: Row) {
               <p v-if="selected.active && selectedOperation.state === 'queued' && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
               <p v-if="selectedOperation.error" class="webfile-text-error break-words text-sm">{{ selectedOperation.error }}</p>
               <p v-if="selectedOperation.cleanup_error" class="webfile-text-error break-words text-sm">Cleanup: {{ selectedOperation.cleanup_error }}</p>
+              <template v-if="selectedOperation.diagnostics?.length">
+                <div v-for="(item, index) in selectedOperation.diagnostics" :key="index" class="space-y-1">
+                  <h3 class="text-sm font-medium">
+                    {{ item.warning ? 'Warning' : 'Failure details' }}<template v-if="item.phase"> · {{ item.phase.replaceAll('_', ' ') }}</template>
+                  </h3>
+                  <p v-if="item.detail && item.detail !== selectedOperation.error" class="select-text whitespace-pre-wrap break-words text-sm">{{ item.detail }}</p>
+                  <p v-if="!item.detail" class="text-sm text-zinc-500">Check the server logs for task {{ selectedOperation.id }}.</p>
+                </div>
+              </template>
               <p v-if="selectedOperation.undo_reason" class="text-sm text-zinc-500">{{ selectedOperation.undo_reason }}</p>
               <p v-if="canUndo(selectedOperation) && selectedOperation.undo_expires_at" class="text-sm text-zinc-500">Undo available until {{ dateTime.format(new Date(selectedOperation.undo_expires_at)) }}</p>
               <OperationDetails :operation="selectedOperation" :show-result="!selected.active" />
@@ -559,11 +575,12 @@ function statusClass(row: Row) {
               <p v-if="thumbnailPhase" class="text-sm text-zinc-500">{{ thumbnailPhase }}</p>
               <p v-if="selectedThumbnail.error" class="webfile-text-error break-words text-sm">{{ selectedThumbnail.error }}</p>
               <div v-if="selectedThumbnail.diagnostic" class="space-y-2">
-                <h3 class="text-sm font-medium">Tool output</h3>
+                <h3 class="text-sm font-medium">{{ ['probing', 'generating'].includes(thumbnailFailurePhase(selectedThumbnail)) ? 'Tool output' : 'Failure details' }}</h3>
                 <pre class="select-text whitespace-pre-wrap break-all rounded-md border border-zinc-800 p-3 text-xs">{{ selectedThumbnail.diagnostic }}</pre>
               </div>
+              <p v-else-if="selected.status === 'failed'" class="text-sm text-zinc-500">Check the server logs for job {{ selectedThumbnail.id }}.</p>
               <p v-if="'failure_history' in selectedThumbnail && selectedThumbnail.failure_history === 'unavailable'" class="text-sm text-zinc-500">Could not save this failure to history.</p>
-              <p v-if="'occurrences' in selectedThumbnail && selectedThumbnail.occurrences > 1" class="text-sm text-zinc-500">Failures recorded for this file: {{ selectedThumbnail.occurrences }}</p>
+              <p v-if="'occurrences' in selectedThumbnail && selectedThumbnail.occurrences > 1" class="text-sm text-zinc-500">{{ selectedThumbnail.phase === 'discovering' ? 'Failed scans recorded' : 'Failures recorded for this file' }}: {{ selectedThumbnail.occurrences }}</p>
               <template v-if="'occurrences' in selectedThumbnail">
                 <p v-if="dismissError === selectedThumbnail.path" role="status" class="webfile-text-error text-sm">Could not dismiss thumbnail failure.</p>
                 <Button label="Dismiss" aria-label="Dismiss" icon="pi pi-times" text severity="secondary" size="small" :loading="dismissing" @click="dismissFailure(selectedThumbnail)" />

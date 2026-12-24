@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     kind TEXT NOT NULL,
     sources_json TEXT NOT NULL,
     skipped_sources_json TEXT NOT NULL DEFAULT '[]',
+    diagnostics_json TEXT NOT NULL DEFAULT '[]',
     destination TEXT NOT NULL,
     state TEXT NOT NULL,
     phase TEXT NOT NULL,
@@ -161,6 +162,7 @@ func ensureTaskColumns(db *sql.DB) error {
 		"queue_position":       "INTEGER NOT NULL DEFAULT 0",
 		"paused":               "INTEGER NOT NULL DEFAULT 0",
 		"skipped_sources_json": "TEXT NOT NULL DEFAULT '[]'",
+		"diagnostics_json":     "TEXT NOT NULL DEFAULT '[]'",
 	} {
 		if !columns[name] {
 			if _, err := db.Exec("ALTER TABLE tasks ADD COLUMN " + name + " " + definition); err != nil {
@@ -193,6 +195,10 @@ func (s *Store) Upsert(operation Operation, recordEvent bool) error {
 	if err != nil {
 		return err
 	}
+	diagnostics, err := json.Marshal(operation.Diagnostics)
+	if err != nil {
+		return err
+	}
 	finished := any(nil)
 	if operation.FinishedAt != nil {
 		finished = formatTime(*operation.FinishedAt)
@@ -206,12 +212,13 @@ func (s *Store) Upsert(operation Operation, recordEvent bool) error {
 INSERT INTO tasks (
     id, kind, sources_json, destination, state, phase, message, error,
     progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
-    cleanup_policy, cleanup_error, started_at, updated_at, finished_at, paused, skipped_sources_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    cleanup_policy, cleanup_error, started_at, updated_at, finished_at, paused, skipped_sources_json, diagnostics_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     kind = excluded.kind,
     sources_json = excluded.sources_json,
     skipped_sources_json = excluded.skipped_sources_json,
+    diagnostics_json = excluded.diagnostics_json,
     destination = excluded.destination,
     state = excluded.state,
     phase = excluded.phase,
@@ -235,7 +242,7 @@ ON CONFLICT(id) DO UPDATE SET
 		operation.Message, operation.Error, operation.ProgressDone, operation.ProgressTotal, operation.ProgressUnit,
 		operation.BytesDone, operation.BytesTotal, operation.ItemsDone, operation.ItemsTotal, operation.QueuePosition,
 		operation.Cancellable, operation.CleanupPolicy, operation.CleanupError,
-		formatTime(operation.StartedAt), formatTime(operation.UpdatedAt), finished, operation.Paused, string(skippedSources))
+		formatTime(operation.StartedAt), formatTime(operation.UpdatedAt), finished, operation.Paused, string(skippedSources), string(diagnostics))
 	if err != nil {
 		return err
 	}
@@ -307,7 +314,7 @@ func (s *Store) list(tail string, limit int) ([]Operation, error) {
 	rows, err := s.db.Query(`
 SELECT id, kind, sources_json, destination, state, phase, message, error,
        progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
-       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json
+       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json
 FROM tasks LEFT JOIN task_checkpoints checkpoint ON tasks.id=checkpoint.task_id AND checkpoint.name='input'
 LEFT JOIN task_checkpoints undo_checkpoint ON tasks.id=undo_checkpoint.task_id AND undo_checkpoint.name='undo'
 `+tail, limit)
@@ -325,16 +332,20 @@ LEFT JOIN task_checkpoints undo_checkpoint ON tasks.id=undo_checkpoint.task_id A
 		var finishedAt sql.NullString
 		var input string
 		var undoJSON string
+		var diagnosticsJSON string
 		if err := rows.Scan(
 			&operation.ID, &operation.Kind, &sources, &operation.Destination, &state, &operation.Phase,
 			&operation.Message, &operation.Error, &operation.ProgressDone, &operation.ProgressTotal,
 			&operation.ProgressUnit, &operation.BytesDone, &operation.BytesTotal,
 			&operation.ItemsDone, &operation.ItemsTotal, &operation.QueuePosition, &operation.Cancellable, &operation.CleanupPolicy,
-			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources,
+			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON,
 		); err != nil {
 			return nil, err
 		}
 		operation.State = State(state)
+		if err := json.Unmarshal([]byte(diagnosticsJSON), &operation.Diagnostics); err != nil {
+			return nil, err
+		}
 		if err := json.Unmarshal([]byte(skippedSources), &operation.SkippedSources); err != nil {
 			return nil, err
 		}

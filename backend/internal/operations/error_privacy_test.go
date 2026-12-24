@@ -35,6 +35,9 @@ func TestTaskErrorPrivacyAcrossEventsHistoryAndRestart(t *testing.T) {
 	if failed.Error != string(clienterror.NotFound) {
 		t.Fatalf("failure: %#v", failed)
 	}
+	if len(failed.Diagnostics) != 1 || failed.Diagnostics[0].Detail != "Could not read file metadata: no such file or directory." {
+		t.Fatalf("missing structured failure reason: %+v", failed.Diagnostics)
+	}
 	select {
 	case <-time.After(2 * time.Second):
 		t.Fatal("missing failure event")
@@ -63,7 +66,8 @@ func TestTaskErrorPrivacyAcrossEventsHistoryAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close(context.Background())
-	if history := reopened.List(); len(history) != 1 || history[0].Error != string(clienterror.NotFound) {
+	if history := reopened.List(); len(history) != 1 || history[0].Error != string(clienterror.NotFound) ||
+		len(history[0].Diagnostics) != 1 || history[0].Diagnostics[0] != failed.Diagnostics[0] {
 		t.Fatalf("history: %#v", history)
 	}
 }

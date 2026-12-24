@@ -38,22 +38,33 @@ const (
 	ArchiveUnsupportedSource Message = "The selection contains a symbolic link or special file. Archive creation supports regular files and folders."
 	ArchiveSourceChanged     Message = "A source file changed during compression. Review it and try again."
 	ArchiveToolUnavailable   Message = "7-Zip is unavailable. Ask your administrator to check the archive tool configuration."
+	ArchiveToolFailed        Message = "7-Zip could not complete the archive operation."
 	ThumbnailToolUnavailable Message = "A video thumbnail tool (FFmpeg or ffprobe) is unavailable. Ask your administrator to check the installation."
 	ThumbnailProbe           Message = "Could not read the video duration. The file may be damaged or unsupported."
 	ThumbnailGenerate        Message = "FFmpeg could not generate a thumbnail from this video."
 	ThumbnailPublish         Message = "Could not save the generated thumbnail to the cache."
+	ThumbnailDiscovery       Message = "Video thumbnail discovery could not check every item."
+	ThumbnailUnsupported     Message = "The file type does not support thumbnails."
+	FolderSizeFailed         Message = "Could not calculate the folder size."
 )
 
 type diagnostic struct {
 	text    string
 	message Message
+	cause   error
 }
 
 func (e *diagnostic) Error() string          { return e.text }
 func (e *diagnostic) ClientMessage() Message { return e.message }
+func (e *diagnostic) Unwrap() error          { return e.cause }
 
 // New keeps an internal diagnostic and an explicitly selected public message.
-func New(text string, message Message) error { return &diagnostic{text, message} }
+func New(text string, message Message) error { return &diagnostic{text: text, message: message} }
+
+// Wrap adds a public summary while preserving the typed cause.
+func Wrap(err error, message Message) error {
+	return &diagnostic{text: err.Error(), message: message, cause: err}
+}
 
 func Text(err error) string {
 	if err == nil {
@@ -96,8 +107,8 @@ func Stored(text string) string {
 	case "", Unknown, NotFound, Permission, Exists, NoSpace, Quota, ReadOnly,
 		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete,
 		Recovery, Cleanup, Unavailable, UndoChanged, UploadPrefixMismatch, EditorExchangeUnavailable, ArchiveWithinSource, ArchiveDuplicateNames,
-		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable,
-		ThumbnailToolUnavailable, ThumbnailProbe, ThumbnailGenerate, ThumbnailPublish:
+		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable, ArchiveToolFailed,
+		ThumbnailToolUnavailable, ThumbnailProbe, ThumbnailGenerate, ThumbnailPublish, ThumbnailDiscovery, ThumbnailUnsupported, FolderSizeFailed:
 		return text
 	default:
 		return string(Unknown)

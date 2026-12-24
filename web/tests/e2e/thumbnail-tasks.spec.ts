@@ -141,6 +141,40 @@ test('thumbnail history loads only on Jobs and clears matches across pages', asy
   await expect(taskRow(dialog, 'second.mp4')).toBeVisible()
 })
 
+test('history shows partial scan, discovery, and file-task reasons after reopening', async ({ page }) => {
+  const timestamp = '2026-12-20T00:00:00Z'
+  const partial = {
+    id: 'partial', kind: 'calculate_size', sources: ['/Files/Media'], state: 'completed', started_at: timestamp, updated_at: timestamp,
+    message: '8 B · some items could not be accessed',
+    diagnostics: [{ phase: 'scanning', detail: 'Could not read 1 entry.\n"blocked": permission denied.', warning: true }],
+  }
+  const copy = {
+    id: 'copy', kind: 'copy', sources: ['/Files/movie.mp4'], state: 'failed', started_at: timestamp, updated_at: timestamp,
+    error: 'There is not enough free disk space to complete the operation.',
+    diagnostics: [{ phase: 'copying', detail: 'Could not write the file: no space left on device.' }],
+  }
+  const discovery = {
+    id: 'scan', path: '/Files', phase: 'discovering', error: 'Video thumbnail discovery could not check every item.',
+    diagnostic: 'Could not check 1 entry.\n"/Files/blocked": permission denied.', updated_at: timestamp, occurrences: 1,
+  }
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [partial, copy] } }))
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => route.fulfill({ json: { failures: [discovery] } }))
+  await page.goto('/')
+  const jobs = await openJobs(page)
+  await expect(await selectTask(jobs, 'Calculate size Media')).toContainText('"blocked": permission denied.')
+  await expect(await selectTask(jobs, 'Thumbnail discovery · Files')).toContainText('"/Files/blocked": permission denied.')
+  await page.reload()
+  await openJobs(page)
+  await expect(jobs.getByRole('article')).toContainText('Scanning folders for videos')
+  await expect(jobs.getByRole('article')).toContainText('"/Files/blocked": permission denied.')
+  await jobs.getByRole('button', { name: 'Task history', exact: true }).click()
+  const details = await selectTask(jobs, 'Copy movie.mp4')
+  await expect(details).toContainText('Failure details · copying')
+  await expect(details).toContainText('Could not write the file: no space left on device.')
+})
+
 test('thumbnail jobs reconcile a lost terminal event while the modal stays open', async ({ page }) => {
   let finished = false
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/Files', entries: [], single_root_path: '/Files' } }))

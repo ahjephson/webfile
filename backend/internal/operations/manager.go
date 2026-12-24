@@ -58,6 +58,7 @@ type Operation struct {
 	Phase          string          `json:"phase,omitempty"`
 	Message        string          `json:"message,omitempty"`
 	Error          string          `json:"error,omitempty"`
+	Diagnostics    []Diagnostic    `json:"diagnostics,omitempty"`
 	ProgressDone   int64           `json:"progress_done"`
 	ProgressTotal  int64           `json:"progress_total"`
 	ProgressUnit   ProgressUnit    `json:"progress_unit,omitempty"`
@@ -87,6 +88,23 @@ type ProgressUpdate struct {
 	BytesTotal    int64
 	ItemsDone     int64
 	ItemsTotal    int64
+}
+
+type Diagnostic struct {
+	Phase   string `json:"phase,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Warning bool   `json:"warning,omitempty"`
+}
+
+func (r Reporter) Warn(phase, detail string) {
+	r.manager.mu.Lock()
+	defer r.manager.mu.Unlock()
+	if rec := r.manager.records[r.id]; rec != nil && activeState(rec.op.State) && len(rec.op.Diagnostics) < 8 {
+		rec.op.Diagnostics = append(rec.op.Diagnostics, Diagnostic{Phase: phase, Detail: detail, Warning: true})
+		rec.op.advanceUpdatedAt(time.Now())
+		r.manager.persistLocked(rec, false)
+		r.manager.broadcastLocked(rec.op)
+	}
 }
 
 // advanceUpdatedAt keeps responses and realtime updates ordered even if the
@@ -309,6 +327,7 @@ func Open(databasePath string, maxKeep, maxConcurrent int) (*Manager, error) {
 			operation.Paused = false
 			operation.Input = nil
 			operation.State = StateInterrupted
+			operation.Diagnostics = append(operation.Diagnostics, Diagnostic{Phase: operation.Phase, Detail: "The worker restarted before the task finished."})
 			operation.Phase = "interrupted"
 			operation.Message = "Interrupted by worker restart"
 			operation.Cancellable = false
@@ -648,6 +667,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 			rec.op.Message = "Cancelled"
 		case err != nil:
 			rec.op.State = StateFailed
+			rec.op.Diagnostics = append(rec.op.Diagnostics, Diagnostic{Phase: rec.op.Phase, Detail: clienterror.Diagnostic(err)})
 			rec.op.Phase = "failed"
 			slog.Error("task failed", "id", id, "kind", kind, "err", err)
 			rec.op.Error = clienterror.Text(err)
@@ -748,6 +768,7 @@ func (m *Manager) upsertExternalLocked(id, kind string, sources []string, destin
 		resetTransferRate(rec)
 	}
 	rec.op.AttemptID = attempt
+	rec.op.Diagnostics = nil
 	rec.op.Kind = kind
 	rec.op.Sources = append([]string(nil), sources...)
 	rec.op.Destination = destination
@@ -837,6 +858,7 @@ func (m *Manager) FailExternal(id string, observed time.Time, err error) {
 
 func (m *Manager) failExternalLocked(rec *record, err error) {
 	rec.op.Paused = false
+	rec.op.Diagnostics = []Diagnostic{{Phase: rec.op.Phase, Detail: clienterror.Diagnostic(err)}}
 	rec.op.State, rec.op.Phase = StateFailed, "failed"
 	slog.Error("external task failed", "id", rec.op.ID, "kind", rec.op.Kind, "err", err)
 	rec.op.Error, rec.op.Message = clienterror.Text(err), "Upload stopped"
@@ -1166,7 +1188,7 @@ func (m *Manager) Close(ctx context.Context) error {
 			rec.op.Paused = false
 			rec.op.Input = nil
 			rec.op.State = StateInterrupted
-
+			rec.op.Diagnostics = append(rec.op.Diagnostics, Diagnostic{Phase: rec.op.Phase, Detail: "The worker shut down before the task finished."})
 			rec.op.Phase = "interrupted"
 			rec.op.Message = "Interrupted by worker shutdown"
 			rec.op.Cancellable = false
@@ -1422,6 +1444,7 @@ func cloneOperation(op Operation) Operation {
 	out.Input = append(json.RawMessage(nil), op.Input...)
 	out.Sources = append([]string(nil), op.Sources...)
 	out.SkippedSources = append([]string(nil), op.SkippedSources...)
+	out.Diagnostics = append([]Diagnostic(nil), op.Diagnostics...)
 	if op.BytesPerSecond != nil {
 		rate := *op.BytesPerSecond
 		out.BytesPerSecond = &rate

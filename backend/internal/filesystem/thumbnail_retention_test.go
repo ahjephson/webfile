@@ -3,6 +3,7 @@ package filesystem
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"testing"
 	"time"
 )
@@ -40,11 +41,12 @@ func TestThumbnailFailureIsVisibleWhileHistoryIsBeingSaved(t *testing.T) {
 			defer unsubscribe()
 			go func() {
 				defer close(finished)
-				q.discardSettling(job, errors.New("bad video"))
+				q.discardSettling(job, &fs.PathError{Op: "open", Path: "/private/video.mp4", Err: fs.ErrPermission})
 			}()
 			<-recording
 			pending := <-updates
-			if got := q.snapshot(); pending.FailureHistory != "pending" || len(got) != 1 || got[0] != pending {
+			if got := q.snapshot(); pending.FailureHistory != "pending" ||
+				pending.Diagnostic != "Could not open the file or folder: permission denied." || len(got) != 1 || got[0] != pending {
 				t.Fatalf("pending event=%+v, snapshot=%+v", pending, got)
 			}
 			close(release)

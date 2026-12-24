@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"webfile/internal/clienterror"
 )
 
 type Client struct {
@@ -39,7 +41,7 @@ func (c *Client) Get(ctx context.Context, key string) (Item, bool, error) {
 		return Item{}, false, nil
 	}
 	if response.StatusCode != http.StatusOK {
-		return Item{}, false, fmt.Errorf("thumbnail cache get: %s", response.Status)
+		return Item{}, false, cacheResponseError(response, "read")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxThumbnailBytes+1))
 	if err != nil {
@@ -71,7 +73,7 @@ func (c *Client) Has(ctx context.Context, key string) (bool, error) {
 	case http.StatusNotFound:
 		return false, nil
 	default:
-		return false, fmt.Errorf("thumbnail cache head: %s", response.Status)
+		return false, cacheResponseError(response, "lookup")
 	}
 }
 
@@ -87,9 +89,17 @@ func (c *Client) Put(ctx context.Context, key string, item Item) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("thumbnail cache put: %s", response.Status)
+		return cacheResponseError(response, "write")
 	}
 	return nil
+}
+
+func cacheResponseError(response *http.Response, action string) error {
+	detail := fmt.Sprintf("Thumbnail cache %s failed (HTTP %d).", action, response.StatusCode)
+	if cause := response.Header.Get(cacheDiagnosticHeader); cause != "" {
+		detail += " " + cause
+	}
+	return clienterror.WithDiagnostic(errors.New(detail), detail)
 }
 
 func (c *Client) Move(ctx context.Context, from, to string) error {

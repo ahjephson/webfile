@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"webfile/internal/clienterror"
 	"webfile/internal/foldersizecache"
 )
 
@@ -31,6 +32,8 @@ type Details struct {
 	Owner      string    `json:"owner"`
 	Group      string    `json:"group"`
 	LinkTarget string    `json:"link_target,omitempty"`
+
+	ScanReport FolderScanReport `json:"-"`
 	folderSizeState
 }
 
@@ -46,6 +49,7 @@ type folderSizeState struct {
 	SizeRetryAt      *time.Time `json:"size_retry_at,omitempty"`
 
 	SizeCacheLimitReached bool `json:"-"`
+	sizeDiagnostic        string
 }
 
 const folderSizeLeaseTTL = 3 * time.Second
@@ -60,17 +64,28 @@ type folderSizeJob struct {
 	checkpointCtx    context.Context
 	stopCheckpoints  context.CancelFunc
 	flushOnCancel    bool
+	checkpointError  error
 }
 
 type folderSizeLease struct {
 	until            time.Time
 	cacheDescendants bool
+	report           chan FolderScanReport
 }
 
 type FolderSizeOptions struct {
 	Refresh          bool
 	Lease            string
 	cacheDescendants bool
+	report           chan FolderScanReport
+}
+
+type FolderScanReport struct {
+	Skipped          int
+	Examples         []string
+	CacheWarning     string
+	CacheWriteFailed bool
+	err              error
 }
 
 type FolderSizeDiagnostics struct {
@@ -246,7 +261,7 @@ func (s *Service) CalculateFolderSizes(ctx context.Context, virtualPath string, 
 	defer s.CancelFolderSizeLease(lease)
 	poll := time.NewTicker(500 * time.Millisecond)
 	defer poll.Stop()
-	options := FolderSizeOptions{Refresh: true, Lease: lease, cacheDescendants: true}
+	options := FolderSizeOptions{Refresh: true, Lease: lease, cacheDescendants: true, report: make(chan FolderScanReport, 1)}
 	for {
 		details, err := s.DetailsWithFolderSizeOptions(ctx, virtualPath, options)
 		if err != nil {
@@ -256,10 +271,24 @@ func (s *Service) CalculateFolderSizes(ctx context.Context, virtualPath string, 
 			return Details{}, syscall.ENOTDIR
 		}
 		if !details.SizeRefreshing {
+			select {
+			case details.ScanReport = <-options.report:
+			default:
+			}
+			if details.ScanReport.err != nil {
+				return details, details.ScanReport.err
+			}
 			if details.SizeStatus == "ready" && details.SizeError == "" {
 				return details, nil
 			}
-			return Details{}, errors.New(details.SizeError)
+			reason := details.sizeDiagnostic
+			if reason == "" {
+				switch details.SizeError {
+				case "folder-size service is closed", "folder-size cache is unavailable", "folder-size queue is busy; try again":
+					reason = details.SizeError
+				}
+			}
+			return details, clienterror.WithDiagnostic(clienterror.New(details.SizeError, clienterror.FolderSizeFailed), reason)
 		}
 		options.Refresh = false
 		select {
@@ -302,7 +331,7 @@ func (s *Service) folderSize(ctx context.Context, abs string, modified time.Time
 			if ctx.Err() == nil {
 				slog.Warn("read folder-size cache", "err", err)
 			}
-			return 0, folderSizeState{SizeStatus: "error", SizeError: "folder-size cache is unavailable"}
+			return 0, folderSizeState{SizeStatus: "error", SizeError: "folder-size cache is unavailable", sizeDiagnostic: clienterror.Diagnostic(err)}
 		}
 		entry, cached = totals[abs]
 		entry, cached = s.withFolderSizeFailure(abs, entry, cached, now)
@@ -344,7 +373,7 @@ func (s *Service) folderSize(ctx context.Context, abs string, modified time.Time
 	if job != nil && lease != "" {
 		// Keep a slot available for the queued manual task even with many Details viewers.
 		if previous, found := job.leases[lease]; len(job.leases) < 63 || found || options.cacheDescendants && len(job.leases) < 64 {
-			job.leases[lease] = folderSizeLease{until: now.Add(folderSizeLeaseTTL), cacheDescendants: previous.cacheDescendants || options.cacheDescendants}
+			job.leases[lease] = folderSizeLease{until: now.Add(folderSizeLeaseTTL), cacheDescendants: previous.cacheDescendants || options.cacheDescendants, report: options.report}
 		}
 		if job.timer == nil {
 			job.timer = time.AfterFunc(folderSizeLeaseTTL, func() { s.expireFolderSizeLeases(abs, job) })
@@ -365,6 +394,21 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	var sizes map[string]foldersizecache.Entry
 	var err error
 	var started time.Time
+	var report FolderScanReport
+	var skipped func(string, error)
+	if job.cacheDescendants {
+		skipped = func(path string, err error) {
+			report.Skipped++
+			if len(report.Examples) < 5 {
+				relative, _ := filepath.Rel(abs, path)
+				reason := clienterror.Diagnostic(err)
+				if reason == "" {
+					reason = "Could not read the item."
+				}
+				report.Examples = append(report.Examples, fmt.Sprintf("%q: %s", filepath.ToSlash(relative), reason))
+			}
+		}
+	}
 	select {
 	case s.folderSizeSlots <- struct{}{}:
 		started = time.Now()
@@ -373,9 +417,12 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 		if job.cacheDescendants {
 			checkpoint, finishCheckpoints = s.folderSizeCheckpoints(abs, job, started)
 		}
-		sizes, err = s.scanFolderSizes(job.ctx, abs, job.cacheDescendants, checkpoint)
+		sizes, err = s.scanFolderSizes(job.ctx, abs, job.cacheDescendants, checkpoint, skipped)
 		if finishCheckpoints != nil {
 			finishCheckpoints()
+			if job.checkpointError != nil {
+				report.CacheWarning = "Could not save some completed subfolders. " + clienterror.Diagnostic(job.checkpointError)
+			}
 		}
 		<-s.folderSizeSlots
 	case <-job.ctx.Done():
@@ -388,6 +435,14 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	}
 	defer func() {
 		if s.folderSizePending[abs] == job {
+			for _, lease := range job.leases {
+				if lease.report != nil {
+					select {
+					case lease.report <- report:
+					default:
+					}
+				}
+			}
 			delete(s.folderSizePending, abs)
 		}
 		s.folderSizeMu.Unlock()
@@ -395,8 +450,16 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	if s.folderSizePending[abs] != job {
 		return
 	}
+	if job.ctx.Err() == nil && err != nil {
+		report.err = err
+	}
 	if s.folderSizeCache.Direct() {
-		s.finishDirectFolderSize(abs, job, sizes, started, err)
+		if persistErr := s.finishDirectFolderSize(abs, job, sizes, started, err); persistErr != nil {
+			report.CacheWriteFailed = true
+			report.err = clienterror.WithDiagnostic(
+				clienterror.New(persistErr.Error(), clienterror.FolderSizeFailed),
+				"Could not save the calculated total. "+clienterror.Diagnostic(persistErr))
+		}
 		return
 	}
 	if job.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
@@ -441,16 +504,18 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 		s.folderSizeMu.Unlock()
 		if err := s.folderSizeCache.Persist(s.folderSizeContext, persisted); err != nil && s.folderSizeContext.Err() == nil {
 			slog.Warn("persist folder-size cache", "err", err)
+			report.CacheWarning = "Calculated totals are available in memory but could not be saved to SQLite. " + clienterror.Diagnostic(err)
 		}
 		s.folderSizeMu.Lock()
 	}
 }
 
 // Called with folderSizeMu held. The job stays pending while SQLite publishes the results.
-func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes map[string]foldersizecache.Entry, started time.Time, scanErr error) {
+func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes map[string]foldersizecache.Entry, started time.Time, scanErr error) error {
 	if job.ctx.Err() != nil {
-		return
+		return nil
 	}
+	var persistErr error
 	finished := time.Now()
 	if scanErr == nil {
 		cacheDescendants := false
@@ -478,7 +543,7 @@ func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes m
 			for path, size := range sizes {
 				if job.ctx.Err() != nil {
 					s.folderSizeMu.Lock()
-					return
+					return nil
 				}
 				if _, active := pending[path]; active {
 					continue
@@ -490,25 +555,27 @@ func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes m
 		err := s.folderSizeCache.Persist(job.ctx, updates)
 		s.folderSizeMu.Lock()
 		if s.folderSizePending[abs] != job {
-			return
+			return nil
 		}
 		if err == nil {
 			s.folderSizeFailures.Remove(abs)
-			return
+			return nil
 		}
 		if job.ctx.Err() != nil {
-			return
+			return nil
 		}
 		slog.Warn("persist folder-size cache", "err", err)
+		persistErr = err
 		scanErr = errors.New("could not save folder size in the SQLite cache")
 	}
 	s.folderSizeFailures.Set(abs, foldersizecache.Entry{
 		Error: scanErr.Error(), CalculatedAt: finished,
 		RetryAfter: finished.Add(min(time.Minute, s.folderSizeCache.Policy.FreshFor)),
 	})
+	return persistErr
 }
 
-func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool, checkpoint func(string, foldersizecache.Entry)) (map[string]foldersizecache.Entry, error) {
+func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool, checkpoint func(string, foldersizecache.Entry), skipped func(string, error)) (map[string]foldersizecache.Entry, error) {
 	type directory struct {
 		path      string
 		size      foldersizecache.Entry
@@ -575,6 +642,9 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 			current := &stack[len(stack)-1]
 			current.size.Incomplete = true
 			current.cacheable = false
+			if skipped != nil {
+				skipped(path, err)
+			}
 			return nil
 		}
 		parent := filepath.Dir(path)
@@ -602,6 +672,9 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 		info, err := entry.Info()
 		if err != nil {
 			total.Incomplete = true
+			if skipped != nil {
+				skipped(path, err)
+			}
 			return nil
 		}
 		total.Size += info.Size()

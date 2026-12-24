@@ -20,9 +20,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"webfile/internal/clienterror"
 )
 
 const maxThumbnailBytes = 16 << 20
+const cacheDiagnosticHeader = "X-WebFile-Cache-Diagnostic"
 
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -191,7 +194,7 @@ func (s *Store) Handler() http.Handler {
 	mux.HandleFunc("HEAD /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		found, err := s.Has(r.Context(), r.PathValue("key"))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeCacheFailure(w, err)
 			return
 		}
 		if !found {
@@ -203,7 +206,7 @@ func (s *Store) Handler() http.Handler {
 	mux.HandleFunc("GET /cache/{key}", func(w http.ResponseWriter, r *http.Request) {
 		item, ok, err := s.Get(r.Context(), r.PathValue("key"))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeCacheFailure(w, err)
 			return
 		}
 		if !ok {
@@ -222,7 +225,7 @@ func (s *Store) Handler() http.Handler {
 			return
 		}
 		if err := s.Put(r.Context(), r.PathValue("key"), Item{Data: data, ContentType: r.Header.Get("Content-Type")}); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeCacheFailure(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -250,6 +253,13 @@ func (s *Store) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux
+}
+
+func writeCacheFailure(w http.ResponseWriter, err error) {
+	if detail := clienterror.Diagnostic(err); detail != "" {
+		w.Header().Set(cacheDiagnosticHeader, detail)
+	}
+	http.Error(w, "thumbnail cache operation failed", http.StatusBadRequest)
 }
 
 type peerUIDContextKey struct{}

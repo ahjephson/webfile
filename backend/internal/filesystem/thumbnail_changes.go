@@ -53,8 +53,20 @@ func (s *Service) queueThumbnailChange(ctx context.Context, change thumbnailChan
 		}
 	}
 	if change.tree {
+		var issues thumbnailDiscoveryIssues
 		walk := thumbnailWalk{service: s, beforeGrant: s.videoQueue.waitForScanIdle, visit: s.scanVideoThumbnail}
-		return walk.directory(ctx, root, excluded, change.path, absolute)
+		walk.onIssue = issues.add
+		err := walk.directory(ctx, root, excluded, change.path, absolute)
+		if ctx.Err() == nil {
+			issues.record(s.videoQueue, CleanVirtual(root.Name))
+		}
+		return err
 	}
-	return s.scanVideoThumbnail(ctx, change.path, absolute)
+	err = s.scanVideoThumbnail(ctx, change.path, absolute)
+	if err != nil && ctx.Err() == nil {
+		var issues thumbnailDiscoveryIssues
+		issues.add(change.path, err)
+		issues.record(s.videoQueue, CleanVirtual(root.Name))
+	}
+	return err
 }

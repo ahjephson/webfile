@@ -25,7 +25,9 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 			if len(batch) == 0 {
 				return
 			}
-			s.publishFolderSizeCheckpoints(root, job, started, batch)
+			if err := s.publishFolderSizeCheckpoints(root, job, started, batch); err != nil && job.checkpointError == nil {
+				job.checkpointError = err
+			}
 			clear(batch)
 			batch = batch[:0]
 		}
@@ -79,12 +81,12 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 	return checkpoint, finish
 }
 
-func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, started time.Time, batch []foldersizecache.Update) {
+func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, started time.Time, batch []foldersizecache.Update) error {
 	now := time.Now()
 	s.folderSizeMu.Lock()
 	if s.folderSizePending[root] != job || job.checkpointCtx.Err() != nil {
 		s.folderSizeMu.Unlock()
-		return
+		return nil
 	}
 	cache := s.folderSizeCache
 	persisted := batch[:0]
@@ -106,22 +108,23 @@ func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, 
 	}
 	s.folderSizeMu.Unlock()
 	if len(persisted) == 0 {
-		return
+		return nil
 	}
 	if err := cache.Persist(job.checkpointCtx, persisted); err != nil {
 		if job.checkpointCtx.Err() == nil {
 			slog.Warn("persist folder-size checkpoints", "err", err)
+			return err
 		}
-		return
+		return nil
 	}
 	if cache.Direct() {
-		return
+		return nil
 	}
 	// Preload mode only advertises a checkpoint after the disk commit.
 	s.folderSizeMu.Lock()
 	defer s.folderSizeMu.Unlock()
 	if s.folderSizePending[root] != job || job.checkpointCtx.Err() != nil {
-		return
+		return nil
 	}
 	now = time.Now()
 	for _, update := range persisted {
@@ -130,4 +133,5 @@ func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, 
 			cache.Set(update.Path, update.Entry)
 		}
 	}
+	return nil
 }

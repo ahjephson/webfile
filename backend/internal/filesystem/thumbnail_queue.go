@@ -347,7 +347,9 @@ func (q *videoThumbnailQueue) discardSettling(job *videoThumbnailJob, err error)
 	delete(q.ids, job.view.ID)
 	q.clearBackgroundLocked(job)
 	close(job.done)
-	failure, record := q.trackFailureLocked(q.snapshotLocked(job)), q.recordFailure
+	view := q.snapshotLocked(job)
+	view.Diagnostic = clienterror.Diagnostic(err)
+	failure, record := q.trackFailureLocked(view), q.recordFailure
 	q.mu.Unlock()
 	q.saveFailure(failure, record)
 }
@@ -472,7 +474,7 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 			q.setState(job, "publishing", "")
 			_, err = q.service.storeThumbnail(ctx, source, data)
 			if err != nil && clienterror.Text(err) == string(clienterror.Unknown) {
-				err = clienterror.New(err.Error(), clienterror.ThumbnailPublish)
+				err = clienterror.WithDiagnostic(clienterror.New(err.Error(), clienterror.ThumbnailPublish), clienterror.Diagnostic(err))
 			}
 		}
 		if err == nil && q.sourceChanged(job, expected) {
@@ -492,7 +494,7 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 			slog.Error("thumbnail job failed", "id", job.view.ID, "err", err)
 		}
 		var toolErr *thumbnailToolError
-		detail := ""
+		detail := clienterror.Diagnostic(err)
 		if state == "failed" && errors.As(err, &toolErr) {
 			detail = toolErr.detail
 		}
@@ -500,6 +502,17 @@ func (q *videoThumbnailQueue) run(job *videoThumbnailJob) {
 		return
 	}
 	q.finish(job, "ready", "", expected.key)
+}
+
+func (q *videoThumbnailQueue) reportDiscoveryFailure(path, detail string) {
+	q.mu.Lock()
+	now := time.Now().UTC()
+	view, record := q.trackFailureLocked(VideoThumbnailJob{
+		ID: videoThumbnailJobID("discovery:" + path), Path: path, State: "failed", FailurePhase: "discovering",
+		Error: string(clienterror.ThumbnailDiscovery), Diagnostic: detail, UpdatedAt: now, FinishedAt: &now,
+	}), q.recordFailure
+	q.mu.Unlock()
+	q.saveFailure(view, record)
 }
 
 func (q *videoThumbnailQueue) sourceChanged(job *videoThumbnailJob, expected thumbnailSource) bool {
