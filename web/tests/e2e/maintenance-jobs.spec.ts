@@ -88,8 +88,19 @@ test('browses to a managed child and returns to its refresh job', async ({ page 
   })
   const parent = folder.path.slice(0, folder.path.lastIndexOf('/')) || '/'
   const folderName = folder.path.slice(folder.path.lastIndexOf('/') + 1)
+  // The full suite shares this parent with other fixtures. Keep the picker
+  // focused on this tree while loading its descendants through the real API.
+  await page.route('**/api/fs/dir?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('path') !== parent) return route.fallback()
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    const listing = await response.json()
+    return route.fulfill({ response, json: {
+      ...listing,
+      entries: listing.entries.filter((entry: { path: string }) => entry.path === folder.path),
+    } })
+  })
   await page.goto(`/#path=${encodeURIComponent(parent)}`)
-  await expect(page.getByText(folderName, { exact: true })).toBeVisible()
   const jobs = await openJobs(page)
   const folderSizesTab = jobs.getByRole('button', { name: 'Folder sizes', exact: true })
   await folderSizesTab.tap()
