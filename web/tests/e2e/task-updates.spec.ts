@@ -344,7 +344,8 @@ for (const action of ['clear', 'remove']) {
     const history = await openTaskHistory(page)
     await expect(taskRow(history, 'Upload finished.txt')).toBeVisible()
     if (action === 'clear') {
-      await page.getByRole('button', { name: 'Clear task history', exact: true }).click()
+      await history.getByRole('button', { name: 'Actions', exact: true }).click()
+      await page.getByRole('menuitem', { name: 'Clear task history', exact: true }).click()
       await page.getByRole('alertdialog', { name: 'Clear task history' }).getByRole('button', { name: 'Clear history', exact: true }).click()
     } else {
       const selected = await selectTask(history, 'Upload finished.txt')

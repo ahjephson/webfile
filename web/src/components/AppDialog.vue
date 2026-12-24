@@ -22,7 +22,8 @@ function focusContent() {
   const field = available('.p-dialog-content [aria-invalid="true"], .p-dialog-content :invalid') ??
     available('.p-dialog-content input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), .p-dialog-content textarea, .p-dialog-content [role="combobox"], .p-dialog-content [contenteditable="true"]')
   const primary = available('[data-dialog-primary]')
-  const target = (props.confirmation ? primary : field) ?? field ?? cancel ?? primary ?? available('.p-dialog-footer button')
+  const initial = root.querySelector<HTMLElement>('[data-dialog-autofocus]')
+  const target = initial ?? (props.confirmation ? primary : field) ?? field ?? cancel ?? primary ?? available('.p-dialog-footer button')
   target?.focus()
   if (target instanceof HTMLInputElement && target.dataset.selectOnOpen !== undefined) target.select()
 }

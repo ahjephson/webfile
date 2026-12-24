@@ -53,6 +53,7 @@ const emit = defineEmits<{
   'removed-job-history': [jobs: JobHistoryRef[]]
   'job-started': [operation: FileOperation]
   'management-changed': []
+  'open-folder-size-settings': []
 }>()
 const confirm = useAppConfirm()
 const toast = useToast()
@@ -301,24 +302,40 @@ const moreMenu = ref<InstanceType<typeof Menu> | null>(null)
 const moreMenuId = useId()
 const moreExpanded = ref(false)
 let moreTrigger: HTMLElement | undefined
-const jobActions = computed(() => [
-  {
-    label: 'Generate video thumbnails…', icon: 'pi pi-images',
+const tabActions = computed(() => {
+  if (activeTab.value === 'history') return [{
+    label: 'Clear task history', icon: 'pi pi-trash', disabled: !history.value.length,
     command: () => {
       moreTrigger?.focus({ preventScroll: true })
-      thumbnailStartError.value = ''
-      thumbnailPicker.value = true
+      emit('clear-history')
     },
-  },
-  {
-    label: 'Clear history', icon: 'pi pi-trash',
-    disabled: !(matchingHistory.value || needsFailures.value && currentFailureCursor.value) ||
-      preparingBulkRemoval.value || needsFailures.value && (loadingFailures.value || loadError.value),
-    command: () => { void confirmClearMatchingJobHistory() },
-  },
-])
+  }]
+  if (activeTab.value === 'sizes') return [{
+    label: 'Folder size settings…', icon: 'pi pi-cog',
+    command: () => {
+      moreTrigger?.focus({ preventScroll: true })
+      emit('open-folder-size-settings')
+    },
+  }]
+  return [
+    {
+      label: 'Generate video thumbnails…', icon: 'pi pi-images',
+      command: () => {
+        moreTrigger?.focus({ preventScroll: true })
+        thumbnailStartError.value = ''
+        thumbnailPicker.value = true
+      },
+    },
+    {
+      label: 'Clear history', icon: 'pi pi-trash',
+      disabled: !(matchingHistory.value || needsFailures.value && currentFailureCursor.value) ||
+        preparingBulkRemoval.value || needsFailures.value && (loadingFailures.value || loadError.value),
+      command: () => { void confirmClearMatchingJobHistory() },
+    },
+  ]
+})
 
-function toggleJobActions(event: MouseEvent) {
+function toggleActions(event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) moreTrigger = event.currentTarget
   moreMenu.value?.toggle(event)
 }
@@ -432,7 +449,10 @@ const detailHeading = ref<HTMLElement | null>(null)
 const restoreScroll = ref(true)
 const narrowScreen = window.matchMedia('(max-width: 639px)')
 
-watch(activeTab, () => { restoreScroll.value = true })
+watch(activeTab, () => {
+  moreMenu.value?.hide()
+  restoreScroll.value = true
+})
 
 watch([list, activeTab, () => rows.value.length, loadingFailures], () => {
   if (!restoreScroll.value || !list.value?.clientHeight || list.value.scrollHeight - list.value.clientHeight < view.value.scroll) return
@@ -567,15 +587,11 @@ function statusClass(row: Row) {
           <button type="button" class="tasks-tab" :aria-pressed="activeTab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
           <button v-if="managedSizesEnabled" type="button" class="tasks-tab" :aria-pressed="activeTab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
         </div>
-        <div v-if="activeTab === 'jobs'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Job actions">
+        <div class="ml-auto flex shrink-0 items-center">
           <Button label="Actions" icon="pi pi-chevron-down" icon-pos="right" size="small" severity="secondary" outlined aria-haspopup="menu"
-            :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleJobActions" />
-          <Menu :id="moreMenuId" ref="moreMenu" popup :model="jobActions" :base-z-index="1100" aria-label="Job actions"
+            :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleActions" />
+          <Menu :id="moreMenuId" ref="moreMenu" popup :model="tabActions" :base-z-index="1100" aria-label="Actions"
             @show="moreExpanded = true" @hide="moreExpanded = false" />
-        </div>
-        <div v-else-if="activeTab === 'history'" class="ml-auto flex shrink-0 items-center" role="group" aria-label="Task history actions">
-          <Button v-tooltip.top="'Clear task history'" icon="pi pi-trash" severity="secondary" text size="small"
-            aria-label="Clear task history" :disabled="!history.length" @click="emit('clear-history')" />
         </div>
       </div>
 

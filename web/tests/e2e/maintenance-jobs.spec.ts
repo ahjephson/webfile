@@ -2,6 +2,39 @@ import { expect, test } from '@playwright/test'
 import { openJobs, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
+test('shares the Actions button position across tabs on a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 })
+  await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: ['/Files/media'] } }))
+  await page.goto('/')
+  const dialog = await openJobs(page)
+  const actions = dialog.getByRole('button', { name: 'Actions', exact: true })
+  const folderSizes = dialog.getByRole('button', { name: 'Folder sizes', exact: true })
+  await expect(folderSizes).toBeVisible()
+
+  await actions.click()
+  const position = await actions.boundingBox()
+  expect(position).not.toBeNull()
+  await expect(page.getByRole('menuitem', { name: 'Generate video thumbnails…', exact: true })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Clear history', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await dialog.getByRole('button', { name: 'Task history', exact: true }).click()
+  expect(await actions.boundingBox()).toEqual(position)
+  await actions.click()
+  await expect(page.getByRole('menuitem', { name: 'Clear task history', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await folderSizes.click()
+  expect(await actions.boundingBox()).toEqual(position)
+  await actions.click()
+  await page.getByRole('menuitem', { name: 'Folder size settings…', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await expect(settings.getByRole('heading', { name: 'Folder sizes', exact: true })).toBeFocused()
+  await settings.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(folderSizes).toHaveAttribute('aria-pressed', 'true')
+  await expect(actions).toBeFocused()
+})
+
 test('queues a recursive thumbnail scan from the Jobs folder picker', async ({ page }) => {
   const folder = await featureFixture(page, 'thumbnail-scan')
   const child = `${folder.path}/media`

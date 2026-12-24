@@ -3120,7 +3120,8 @@ test('task drawer separates active work from persistent history', async ({ page 
   await expect(taskRow(history, 'Extract archive.zip')).toHaveCount(0)
   await expect(taskRow(history, 'Move document.txt')).toBeVisible()
 
-  await history.getByRole('button', { name: 'Clear task history', exact: true }).click()
+  await history.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Clear task history', exact: true }).click()
   const confirmation = page.getByRole('alertdialog', { name: 'Clear task history' })
   await expect(confirmation).toContainText('Active tasks and job history will be kept')
   await confirmation.getByRole('button', { name: 'Clear history' }).click()
