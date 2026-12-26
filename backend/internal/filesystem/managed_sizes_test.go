@@ -16,8 +16,10 @@ import (
 )
 
 func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"memory", "preload", "direct"} {
 		t.Run(backend, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			write := func(name string, size int) {
 				t.Helper()
@@ -119,6 +121,7 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 }
 
 func TestManagedChildDiagnosticRepairQueuesParentRollup(t *testing.T) {
+	t.Parallel()
 	service, disk := testService(t)
 	child := filepath.Join(disk, "media", "films")
 	if err := os.MkdirAll(child, 0700); err != nil {
@@ -174,6 +177,7 @@ func TestManagedChildDiagnosticRepairQueuesParentRollup(t *testing.T) {
 }
 
 func TestManagedTruncatedDiagnosticsAllowTargetedRefresh(t *testing.T) {
+	t.Parallel()
 	service, disk := testService(t)
 	if err := os.MkdirAll(filepath.Join(disk, "media", "films"), 0700); err != nil {
 		t.Fatal(err)
@@ -230,6 +234,7 @@ func TestManagedTruncatedDiagnosticsAllowTargetedRefresh(t *testing.T) {
 }
 
 func TestManagedRefreshKeepsObservedDiagnosticsWhenInterrupted(t *testing.T) {
+	t.Parallel()
 	for _, interruption := range []string{"cancellation", "save failure"} {
 		t.Run(interruption, func(t *testing.T) {
 			service, _ := testService(t)
@@ -269,6 +274,7 @@ func TestManagedRefreshKeepsObservedDiagnosticsWhenInterrupted(t *testing.T) {
 }
 
 func TestManagedRollupRechecksPreviouslyUnreadableDirectEntries(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged user to enforce directory permissions")
 	}
@@ -301,6 +307,7 @@ func TestManagedRollupRechecksPreviouslyUnreadableDirectEntries(t *testing.T) {
 }
 
 func TestManagedVerificationReplacesItsBaselineAfterWallClockCorrection(t *testing.T) {
+	t.Parallel()
 	service, disk := testService(t)
 	const scope = "/Files"
 	service.RestoreManagedSizes(ManagedSizeSettings{Enabled: true, Roots: []string{scope}})
@@ -323,6 +330,7 @@ func TestManagedVerificationReplacesItsBaselineAfterWallClockCorrection(t *testi
 }
 
 func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, child := range []string{"first", "second"} {
 		if err := os.Mkdir(filepath.Join(root, child), 0700); err != nil {
@@ -377,6 +385,7 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 }
 
 func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		direct     bool
@@ -561,6 +570,7 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 }
 
 func TestManagedVerificationPrioritizesKnownChangesOnCompleteRoot(t *testing.T) {
+	t.Parallel()
 	service, _ := testService(t)
 	defer service.Close()
 	const scope = "/Files/media"
@@ -581,6 +591,7 @@ func TestManagedVerificationPrioritizesKnownChangesOnCompleteRoot(t *testing.T) 
 }
 
 func TestManagedRefreshReportsUnreadableDescendantsAndClearsAfterRepair(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged user to enforce directory permissions")
 	}

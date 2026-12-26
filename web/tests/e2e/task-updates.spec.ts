@@ -2,6 +2,8 @@ import { openTaskHistory, selectTask, taskRow } from './task-views'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
+const taskReconciliationInterval = 5_000
+
 const task = (id: string, state: string, updated = 1) => ({ id, kind: 'upload', sources: [`/docs/${id}.txt`],
   state, phase: state, message: state, bytes_done: 1, bytes_total: 10,
   progress_done: 1, progress_total: 10, progress_unit: 'bytes', cancellable: state === 'running',
@@ -10,6 +12,7 @@ const task = (id: string, state: string, updated = 1) => ({ id, kind: 'upload', 
 for (const rejectedRequest of ['init-response', 'chunk']) {
   for (const blockedReport of [false, true]) {
     test(`proxy 500 on ${rejectedRequest} fails the task${blockedReport ? ' even while failure reports are blocked and after reload' : ''}`, async ({ page }) => {
+      if (blockedReport) await page.clock.install()
       const fixture = await featureFixture(page, 'proxy-upload-failure')
       let reportsBlocked = blockedReport
       let initial: { upload: { id: string; source_modified: number }; operation: { id: string; attempt_id: string } } | undefined
@@ -44,6 +47,7 @@ for (const rejectedRequest of ['init-response', 'chunk']) {
         await expect(history.getByRole('article').locator('[data-task-status]')).toHaveText('failed')
         await expect(upload.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
         reportsBlocked = false
+        await page.clock.fastForward(taskReconciliationInterval)
       }
       await expect.poll(async () => (await readTask()).state, { timeout: 12000 }).toBe('failed')
       expect((await readTask()).error).toBe('The transfer was interrupted. Please try again to resume it.')
@@ -64,7 +68,7 @@ for (const rejectedRequest of ['init-response', 'chunk']) {
 }
 
 test('real task failures expose a useful reason without server paths, including after reload', async ({ page }) => {
-  const fixture = await featureFixture(page, 'task-error-privacy')
+  const fixture = await featureFixture(page, 'task-error-privacy', { openRoot: true })
   const name = `source-${fixture.path.split('/').pop()}.txt`
   await fixture.write(`${fixture.path}/${name}`, 'source')
   const started = await fixture.start('copy', [`${fixture.path}/${name}`], `${fixture.path}/missing-destination`)
@@ -109,6 +113,7 @@ test('upload HTTP 500 reconciles failed history without a WebSocket event', asyn
 
 for (const kind of ['upload', 'copy', 'move', 'delete', 'extract', 'archive']) {
   test(`${kind} reconciles a dropped failure event while tasks remain closed`, async ({ page }) => {
+    await page.clock.install()
     await taskFolder(page)
     let failed = false, reads = 0
     await page.route('**/api/fs/operations', route => {
@@ -117,8 +122,13 @@ for (const kind of ['upload', 'copy', 'move', 'delete', 'extract', 'archive']) {
         error: failed ? 'Filesystem write failed' : undefined, cancellable: !failed }] } })
     })
     await page.goto('/#path=%2Fdocs')
+    await expect(page.getByRole('button', { name: 'Open tasks', exact: true }).getByText('1', { exact: true })).toBeVisible()
+    const poll = page.waitForResponse('**/api/fs/operations')
+    await page.clock.fastForward(taskReconciliationInterval)
+    await (await poll).finished()
     await expect.poll(() => reads).toBeGreaterThanOrEqual(2)
     failed = true
+    await page.clock.fastForward(taskReconciliationInterval)
     await expect(page.getByText(/^(Upload|Copy|Move|Delete|Extract|Archive) failed$/, { exact: true })).toBeVisible({ timeout: 10000 })
     const operation = await selectTask(await openTaskHistory(page), 'lost.txt')
     await expect(operation.locator('[data-task-status]')).toHaveText('failed')
@@ -146,6 +156,7 @@ test('copy and move progress preserve filename casing', async ({ page }) => {
 })
 
 test('a cross-disk move with a retained source warns while the task pane is closed', async ({ page }) => {
+  await page.clock.install()
   await taskFolder(page)
   const running = { ...task('partial-folder', 'running'), kind: 'move', sources: ['/docs/partial-folder'] }
   const detail = 'Source folder /docs/partial-folder was kept because it still contains items.'
@@ -156,6 +167,7 @@ test('a cross-disk move with a retained source warns while the task pane is clos
   operation = { ...running, state: 'completed', phase: 'completed', updated_at: '2000-01-01T00:00:02Z', cancellable: false,
     message: '2 processed · 0 skipped · 1 source folder retained',
     diagnostics: [{ warning: true, phase: 'removing_source', detail }] }
+  await page.clock.fastForward(taskReconciliationInterval)
   await expect(page.getByText('Move completed with warnings', { exact: true })).toBeVisible({ timeout: 10000 })
   const history = await openTaskHistory(page)
   await history.getByLabel('Filter by status').selectOption('attention')
@@ -382,6 +394,7 @@ for (const action of ['clear', 'remove']) {
 }
 
 test('reused upload IDs show each new run and reject stale updates from earlier runs', async ({ page }) => {
+  await page.clock.install()
   const realtime = await taskFolder(page)
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [task('repeat', 'completed')] } }))
   await page.goto('/#path=%2Fdocs')
@@ -398,6 +411,7 @@ test('reused upload IDs show each new run and reject stale updates from earlier 
     await expect(panel.getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(0)
     await expect(taskRow(history, 'Upload repeat.txt')).toBeVisible()
     await expect(page.getByText('Upload complete', { exact: true })).toBeVisible()
+    await page.clock.fastForward(3_000)
     await expect(page.getByText('Upload complete', { exact: true })).toHaveCount(0)
   }
 })

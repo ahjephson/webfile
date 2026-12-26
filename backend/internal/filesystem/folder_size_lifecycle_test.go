@@ -16,6 +16,7 @@ import (
 )
 
 func TestManualFolderSizeReportsCacheWritesThatFailed(t *testing.T) {
+	t.Parallel()
 	for _, direct := range []bool{false, true} {
 		t.Run(fmt.Sprintf("direct=%t", direct), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -59,6 +60,7 @@ func TestManualFolderSizeReportsCacheWritesThatFailed(t *testing.T) {
 }
 
 func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("requires an unprivileged user to enforce directory permissions")
 	}
@@ -110,6 +112,7 @@ func TestFolderSizeContinuesPastInaccessibleChildren(t *testing.T) {
 }
 
 func TestFolderSizeRejectsSubstitutedParentSymlink(t *testing.T) {
+	t.Parallel()
 	s, root := testService(t)
 	parent := filepath.Join(root, "parent")
 	folder := filepath.Join(parent, "folder")
@@ -134,6 +137,7 @@ func TestFolderSizeRejectsSubstitutedParentSymlink(t *testing.T) {
 }
 
 func TestCancelledFolderSizeRequestsLeaveNoQueuedScans(t *testing.T) {
+	t.Parallel()
 	service, root := testService(t)
 	service.folderSizeSlots <- struct{}{}
 	service.folderSizeSlots <- struct{}{}
@@ -166,6 +170,7 @@ func TestCancelledFolderSizeRequestsLeaveNoQueuedScans(t *testing.T) {
 }
 
 func TestFolderSizeLeasesKeepOtherViewersAliveAndBoundTheQueue(t *testing.T) {
+	t.Parallel()
 	service, root := testService(t)
 	service.folderSizeSlots <- struct{}{}
 	service.folderSizeSlots <- struct{}{}
@@ -213,6 +218,7 @@ func TestFolderSizeLeasesKeepOtherViewersAliveAndBoundTheQueue(t *testing.T) {
 }
 
 func TestFolderSizesCarryScanTimeAndInvalidateAfterNestedWrites(t *testing.T) {
+	t.Parallel()
 	s, root := testService(t)
 	if err := os.MkdirAll(filepath.Join(root, "parent", "nested"), 0700); err != nil {
 		t.Fatal(err)
@@ -271,6 +277,7 @@ func TestFolderSizesCarryScanTimeAndInvalidateAfterNestedWrites(t *testing.T) {
 }
 
 func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
+	t.Parallel()
 	s, root := testService(t)
 	for _, dir := range []string{"parent/child/deep", "parent/empty"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
@@ -315,6 +322,7 @@ func TestManualFolderSizeScanCachesDescendantTotals(t *testing.T) {
 }
 
 func TestFirstFolderSizeFailureRetriesAfterBackoff(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"memory", "direct"} {
 		t.Run(backend, func(t *testing.T) {
 			root := t.TempDir()
@@ -365,6 +373,7 @@ func TestFirstFolderSizeFailureRetriesAfterBackoff(t *testing.T) {
 }
 
 func TestManualFolderSizeScanPrefersImmediateChildrenWhenCacheIsFull(t *testing.T) {
+	t.Parallel()
 	s, root := testService(t)
 	s.folderSizeCache.Policy.MaxEntries = 3
 	for name, content := range map[string]string{
@@ -398,8 +407,10 @@ func TestManualFolderSizeScanPrefersImmediateChildrenWhenCacheIsFull(t *testing.
 }
 
 func TestManualFolderSizeCheckpointsSurviveInterruption(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"memory", "preload", "direct"} {
 		t.Run(backend, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			parent := filepath.Join(root, "parent")
 			first := filepath.Join(parent, "a-complete")
@@ -506,6 +517,7 @@ func TestManualFolderSizeCheckpointsSurviveInterruption(t *testing.T) {
 }
 
 func TestBufferedFolderSizeCheckpointsDistinguishCancellationFromInvalidation(t *testing.T) {
+	t.Parallel()
 	for _, invalidate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("invalidate=%t", invalidate), func(t *testing.T) {
 			root := t.TempDir()
@@ -565,6 +577,7 @@ func TestBufferedFolderSizeCheckpointsDistinguishCancellationFromInvalidation(t 
 }
 
 func TestCancelledPreloadCheckpointCannotPublishAfterChildInvalidation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	parent, child := filepath.Join(root, "parent"), filepath.Join(root, "parent", "child")
 	if err := os.MkdirAll(child, 0700); err != nil {
@@ -612,6 +625,7 @@ func TestCancelledPreloadCheckpointCannotPublishAfterChildInvalidation(t *testin
 }
 
 func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
+	t.Parallel()
 	s, root := testService(t)
 	folder := filepath.Join(root, "folder")
 	if err := os.Mkdir(folder, 0700); err != nil {
@@ -632,11 +646,14 @@ func TestListingMarksCachedFoldersStaleAfterExternalChange(t *testing.T) {
 }
 
 func TestSQLiteFolderSizesAreStaleAfterRestartUntilRecalculated(t *testing.T) {
+	t.Parallel()
 	t.Run("preload", func(t *testing.T) { testSQLiteFolderSizesAfterRestart(t, false) })
 	t.Run("direct", func(t *testing.T) { testSQLiteFolderSizesAfterRestart(t, true) })
 }
 
 func testSQLiteFolderSizesAfterRestart(t *testing.T, direct bool) {
+	t.Helper()
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	file := filepath.Join(root, "parent", "child", "file.txt")

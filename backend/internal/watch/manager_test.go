@@ -11,6 +11,7 @@ import (
 )
 
 func TestWatchAliasesShareEventsUntilLastSubscriptionCloses(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(dir, alias); err != nil {
@@ -52,9 +53,11 @@ func TestWatchAliasesShareEventsUntilLastSubscriptionCloses(t *testing.T) {
 }
 
 func TestWatchingReplacementDirectoryContinuesInvalidating(t *testing.T) {
+	t.Parallel()
 	for _, polling := range []PollingMode{PollingAuto, PollingDisabled} {
 		for _, replacement := range []string{"rename", "delete"} {
 			t.Run(string(polling)+"/"+replacement, func(t *testing.T) {
+				t.Parallel()
 				parent := t.TempDir()
 				dir := filepath.Join(parent, "current")
 				if err := os.Mkdir(dir, 0o700); err != nil {
@@ -106,6 +109,7 @@ func TestWatchingReplacementDirectoryContinuesInvalidating(t *testing.T) {
 }
 
 func TestWatchingCurrentDirectoryInvalidatesOnChange(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	manager, err := New()
 	if err != nil {
@@ -134,6 +138,7 @@ func TestWatchingCurrentDirectoryInvalidatesOnChange(t *testing.T) {
 }
 
 func TestDirectoryFingerprintChangesWhenDirectoryContentsChange(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	before, err := directoryFingerprint(dir)
 	if err != nil {
@@ -153,6 +158,7 @@ func TestDirectoryFingerprintChangesWhenDirectoryContentsChange(t *testing.T) {
 }
 
 func TestDirectoryFingerprintIgnoresExtractionStaging(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	before, err := directoryFingerprint(dir)
 	if err != nil {
@@ -171,6 +177,7 @@ func TestDirectoryFingerprintIgnoresExtractionStaging(t *testing.T) {
 }
 
 func TestDisabledPollingUsesOnlyInotify(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	manager, err := New(Options{Polling: PollingDisabled})
 	if err != nil {
@@ -193,6 +200,7 @@ func TestDisabledPollingUsesOnlyInotify(t *testing.T) {
 }
 
 func TestWatchBurstIsCoalescedAfterQuietPeriod(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	manager, err := New(Options{Polling: PollingDisabled})
 	if err != nil {
@@ -223,6 +231,7 @@ func TestWatchBurstIsCoalescedAfterQuietPeriod(t *testing.T) {
 }
 
 func TestWatchingDeletedDirectoryStillInvalidates(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "watched")
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -252,6 +261,7 @@ func TestWatchingDeletedDirectoryStillInvalidates(t *testing.T) {
 }
 
 func TestExplicitInvalidationNotifiesEvenWhenFingerprintIsUnchanged(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	manager, err := New(Options{Polling: PollingDisabled})
 	if err != nil {

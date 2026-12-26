@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { openTaskHistory, selectTask, taskRow } from './task-views'
-import { featureFixture } from './feature-fixture'
+import { featureFixture, fileFixture } from './feature-fixture'
 
 for (const kind of ['copy', 'move'] as const) {
   test(`undo ${kind} from task history after reload`, async ({ page }) => {
@@ -47,7 +47,7 @@ test('saving a file clears the previous undo set across tabs', async ({ page }) 
   await other.goto(`/#path=${encodeURIComponent(destination)}`)
   await selectTask(await openTaskHistory(other), `Copy ${name}`)
   await expect(other.getByRole('button', { name: `Undo Copy ${name}`, exact: true })).toBeVisible()
-  await fixture.write(`${destination}/${name}`, 'edited after copy')
+  await fixture.write(`${destination}/${name}`, 'edited after copy', { overwrite: true })
   await expect(page.getByRole('button', { name: `Undo Copy ${name}`, exact: true })).toHaveCount(0)
   await expect(other.getByRole('button', { name: `Undo Copy ${name}`, exact: true })).toHaveCount(0)
   expect((await page.request.post(`/api/fs/operations/${started.id}/undo`)).status()).toBe(409)
@@ -56,31 +56,33 @@ test('saving a file clears the previous undo set across tabs', async ({ page }) 
   await other.close()
 })
 
-test('only the newest transfer is undoable and delete clears it', async ({ page }) => {
-  const f = await featureFixture(page, 'undo-latest')
+test('only the newest transfer is undoable and delete clears it', async ({ request }) => {
+  const f = await fileFixture(request, 'undo-latest')
   await f.mkdir(`${f.path}/to`)
   await f.write(`${f.path}/first.txt`, 'first')
   await f.write(`${f.path}/second.txt`, 'second')
   await f.write(`${f.path}/delete-me.txt`, 'disposable')
   const first = await f.start('copy', [`${f.path}/first.txt`], `${f.path}/to`)
-  const current = async (id: string) => (await (await page.request.get('/api/fs/operations')).json()).operations.find((op: { id: string }) => op.id === id)
+  const current = async (id: string) => (await (await request.get('/api/fs/operations')).json()).operations.find((op: { id: string }) => op.id === id)
   await expect.poll(async () => (await current(first.id))?.undo_available).toBe(true)
   // Directory reads, previews and downloads preserve the set.
   expect(await f.read(`${f.path}/first.txt`)).toBe('first')
-  expect((await page.request.get(`/api/fs/download?path=${encodeURIComponent(`${f.path}/first.txt`)}`)).ok()).toBe(true)
+  expect((await request.get(`/api/fs/download?path=${encodeURIComponent(`${f.path}/first.txt`)}`)).ok()).toBe(true)
   expect((await current(first.id)).undo_available).toBe(true)
   const second = await f.start('move', [`${f.path}/second.txt`], `${f.path}/to`)
   await expect.poll(async () => (await current(second.id))?.undo_available).toBe(true)
   expect((await current(first.id)).undo_available ?? false).toBe(false)
-  expect((await page.request.post(`/api/fs/operations/${first.id}/undo`)).status()).toBe(409)
+  expect((await request.post(`/api/fs/operations/${first.id}/undo`)).status()).toBe(409)
   await f.start('delete', [`${f.path}/delete-me.txt`], '')
   await expect.poll(async () => (await current(second.id))?.undo_available ?? false).toBe(false)
-  expect((await page.request.post(`/api/fs/operations/${second.id}/undo`)).status()).toBe(409)
+  expect((await request.post(`/api/fs/operations/${second.id}/undo`)).status()).toBe(409)
   expect(await f.read(`${f.path}/to/second.txt`)).toBe('second')
 })
 
 test('the undo button expires locally even if a history response is stale', async ({ page }) => {
-  const expires = new Date(Date.now() + 8000).toISOString()
+  const now = Date.now()
+  await page.clock.install({ time: now })
+  const expires = new Date(now + 8000).toISOString()
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [{
     id: 'expiring-copy', kind: 'copy', sources: ['/file.txt'], destination: '/to', state: 'completed',
@@ -91,5 +93,6 @@ test('the undo button expires locally even if a history response is stale', asyn
   const selected = await selectTask(await openTaskHistory(page), 'Copy file.txt')
   await expect(page.getByRole('button', { name: 'Undo Copy file.txt', exact: true })).toBeVisible()
   await expect(selected).toContainText('Undo available until')
+  await page.clock.fastForward(9000)
   await expect(page.getByRole('button', { name: 'Undo Copy file.txt', exact: true })).toHaveCount(0, { timeout: 12000 })
 })

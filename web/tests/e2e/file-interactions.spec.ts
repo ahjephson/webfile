@@ -189,8 +189,11 @@ for (const view of ['list', 'grid'] as const) {
           Date.now = () => Math.floor(origin + performance.now())
         })
       }
+      // Set the starting view without changing the server's shared preferences.
+      await page.route('**/api/preferences', route => route.request().method() === 'GET'
+        ? route.fulfill({ json: { view_mode: view } })
+        : route.fallback())
       await openConfiguredRoot(page)
-      await chooseView(page, view)
     })
 
     test('touch tap on the checkbox only toggles selection', async ({ page }) => {
@@ -395,7 +398,6 @@ for (const view of ['list', 'grid'] as const) {
       await fixture.mkdir(child)
       await fixture.mkdir(`${child}/nested`)
       await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
-      await chooseView(page, view)
       const entry = page.locator(`[data-drop-directory="${child}"]`)
       const box = await entry.boundingBox()
       if (!box) throw new Error('Touch target is not visible')
@@ -2097,7 +2099,7 @@ test('Calculate size updates a total in the open Details pane', async ({ page })
   const details = page.getByRole('complementary', { name: 'Details' })
   await expect(details.getByText('3 B', { exact: true })).toBeVisible()
 
-  await fixture.write(`${folder}/file.txt`, 'updated')
+  await fixture.write(`${folder}/file.txt`, 'updated', { overwrite: true })
   await row.click({ button: 'right' })
   await menu.getByRole('menuitem', { name: 'Calculate size', exact: true }).click()
   await expect(details.getByText('7 B', { exact: true })).toBeVisible()
@@ -2500,6 +2502,7 @@ test('an image is constrained and hidden until its fitted size is ready', async 
 })
 
 test('image gallery reserves double tap for zoom and keeps immersive mode explicit', async ({ page }) => {
+  await page.clock.install()
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {
       path: '/',
@@ -2527,9 +2530,16 @@ test('image gallery reserves double tap for zoom and keeps immersive mode explic
     return thumbnail ? element.clientHeight >= thumbnail.offsetHeight : false
   })).toBe(true)
 
-  await touchPoint(page, viewport)
-  await touchPoint(page, viewport)
+  const bounds = await viewport.boundingBox()
+  if (!bounds) throw new Error('Gallery touch target is not visible')
+  const x = bounds.x + bounds.width / 2
+  const y = bounds.y + bounds.height / 2
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100))
+  await page.touchscreen.tap(x, y)
+  await page.clock.runFor(80)
+  await page.touchscreen.tap(x, y)
   await expect(page.getByLabel('Zoom level')).toHaveText('100%')
+  await page.clock.resume()
   await expect(preview).toHaveAttribute('data-immersive', 'false')
 
   await page.getByRole('button', { name: 'Enter fullscreen' }).click()

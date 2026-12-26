@@ -19,12 +19,19 @@ stop_local_browsers() {
 }
 
 run_local_browsers() {
-  if (($#)) || [[ -n "${WEBFILE_E2E_SHARD:-}" || -n "${WEBFILE_E2E_PORT:-}" ]]; then
-    echo 'Use --local without selectors, WEBFILE_E2E_SHARD or WEBFILE_E2E_PORT.' >&2
+  local shard_count=2
+  if (($# == 2)) && [[ "$1" == --shards && "$2" =~ ^[1-9]$ ]]; then
+    shard_count="$2"
+  elif (($#)); then
+    echo 'Usage: validate-browser.sh --local [--shards 1-9]' >&2
     return 1
   fi
-  local run_dir port_pair i status=0
-  local projects=(chromium-touch webkit-ipad) ports=() pids=()
+  if [[ -n "${WEBFILE_E2E_SHARD:-}" || -n "${WEBFILE_E2E_PORT:-}" || -n "${WEBFILE_E2E_TEST_LIST:-}" ]]; then
+    echo 'Use --local without WEBFILE_E2E_SHARD, WEBFILE_E2E_PORT or WEBFILE_E2E_TEST_LIST.' >&2
+    return 1
+  fi
+  local run_dir port_list project index shard test_list i=0 status=0
+  local projects=(chromium-touch webkit-ipad) ports=() pids=() labels=()
   mkdir -p "$ROOT/dist/validation"
   run_dir="$(mktemp -d "$ROOT/dist/validation/local.XXXXXX")"
   printf 'Local browser diagnostics: %s\n' "$run_dir"
@@ -33,34 +40,51 @@ run_local_browsers() {
     cat "$run_dir/build.log" >&2
     return 1
   fi
-  port_pair="$(python3 - <<'PY'
+  if ((shard_count > 1)); then
+    python3 "$ROOT/scripts/balance-browser-shards.py" "$run_dir" "$shard_count"
+  fi
+  port_list="$(python3 - "$((shard_count * ${#projects[@]}))" <<'PY'
+from contextlib import ExitStack
 import socket
+import sys
 
-with socket.socket() as chromium, socket.socket() as webkit:
-    chromium.bind(('127.0.0.1', 0))
-    webkit.bind(('127.0.0.1', 0))
-    print(chromium.getsockname()[1], webkit.getsockname()[1])
+with ExitStack() as stack:
+    sockets = [stack.enter_context(socket.socket()) for _ in range(int(sys.argv[1]))]
+    for sock in sockets:
+        sock.bind(('127.0.0.1', 0))
+    print(*(sock.getsockname()[1] for sock in sockets))
 PY
 )"
-  read -r -a ports <<< "$port_pair"
+  read -r -a ports <<< "$port_list"
 
   # Give each runner a process group so cancelling validation also stops its
   # server and Playwright workers.
   set +m
   trap 'stop_local_browsers 130' INT
   trap 'stop_local_browsers 143' TERM
-  for i in "${!projects[@]}"; do
-    printf 'Running %s on port %s\n' "${projects[i]}" "${ports[i]}"
-    WEBFILE_E2E_PORT="${ports[i]}" setsid bash "$ROOT/scripts/validate-browser.sh" \
-      --prebuilt "$run_dir/webfile-dev" "${projects[i]}" > "$run_dir/${projects[i]}.log" 2>&1 &
-    pids[i]=$!
+  for project in "${projects[@]}"; do
+    for ((index=1; index<=shard_count; index++)); do
+      labels[i]="$project"
+      shard='' test_list=''
+      if ((shard_count > 1)); then
+        shard="$index/$shard_count"
+        labels[i]="$project-shard-$index"
+        if [[ -f "$run_dir/$project-$index.list" ]]; then test_list="$run_dir/$project-$index.list"; fi
+      fi
+      printf 'Running %s on port %s\n' "${labels[i]}" "${ports[i]}"
+      WEBFILE_E2E_PORT="${ports[i]}" WEBFILE_E2E_SHARD="$shard" WEBFILE_E2E_TEST_LIST="$test_list" \
+        setsid bash "$ROOT/scripts/validate-browser.sh" \
+        --prebuilt "$run_dir/webfile-dev" "$project" > "$run_dir/${labels[i]}.log" 2>&1 &
+      pids[i]=$!
+      i=$((i + 1))
+    done
   done
-  for i in "${!projects[@]}"; do
+  for i in "${!pids[@]}"; do
     if wait "${pids[i]}"; then
-      printf '%s passed.\n' "${projects[i]}"
+      printf '%s passed.\n' "${labels[i]}"
     else
       status=1
-      printf '%s failed. See %s/%s.log\n' "${projects[i]}" "$run_dir" "${projects[i]}" >&2
+      printf '%s failed. See %s/%s.log\n' "${labels[i]}" "$run_dir" "${labels[i]}" >&2
     fi
     unset 'pids[i]'
   done
@@ -101,6 +125,7 @@ if [[ -n "$binary" ]]; then
   work_dir="$(dirname "$binary")/$project"
 fi
 shard="${WEBFILE_E2E_SHARD:-}"
+test_list="${WEBFILE_E2E_TEST_LIST:-}"
 shard_args=()
 if [[ -n "$shard" ]]; then
   if [[ ! "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
@@ -110,6 +135,13 @@ if [[ -n "$shard" ]]; then
   fi
   work_dir="$work_dir/shard-${BASH_REMATCH[1]}-of-${BASH_REMATCH[2]}"
   shard_args=("--shard=$shard")
+fi
+if [[ -n "$test_list" ]]; then
+  if [[ -z "$shard" || ! -f "$test_list" ]] || ((${#suite_args[@]})); then
+    echo 'Use a browser shard and an existing test list without additional selectors.' >&2
+    exit 1
+  fi
+  shard_args=("--test-list" "$test_list")
 fi
 mkdir -p "$work_dir"
 runtime_dir="$(mktemp -d "/tmp/webfile-$project.XXXXXX")"
@@ -184,6 +216,7 @@ wait_for_server '' "$work_dir/server.log"
     printf 'Full browser validation: %s\n' "$project"
   fi
   if [[ -n "$shard" ]]; then printf 'Browser shard: %s\n' "$shard"; fi
+  if [[ -n "$test_list" ]]; then printf 'Using measured test durations to balance the shard.\n'; fi
   PLAYWRIGHT_JSON_OUTPUT_FILE="$work_dir/results.json" \
     npx playwright test "${suite_args[@]}" "${shard_args[@]}" --project="$project" \
       --output="$work_dir/test-results" \

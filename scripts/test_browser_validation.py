@@ -1,4 +1,5 @@
 """Check browser-runner orchestration and diagnostics without building or serving WebFile."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 
 RUNNER = Path(__file__).resolve().with_name('validate-browser.sh')
+BALANCER = RUNNER.with_name('balance-browser-shards.py')
 REPOSITORY = RUNNER.parent.parent
 
 
@@ -20,6 +22,7 @@ class BrowserValidationTests(unittest.TestCase):
         (self.root / 'web' / 'test-results').mkdir(parents=True)
         (self.root / 'backend').mkdir()
         shutil.copyfile(RUNNER, self.root / 'scripts' / 'validate-browser.sh')
+        shutil.copyfile(BALANCER, self.root / 'scripts' / BALANCER.name)
         shutil.copyfile(REPOSITORY / 'webfile.dev.json', self.root / 'webfile.dev.json')
         self.unrelated = self.root / 'web' / 'test-results' / 'previous-run.txt'
         self.unrelated.write_text('preserve previous diagnostics')
@@ -71,7 +74,7 @@ sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
         self.environment = {**os.environ, 'PATH': str(commands) + os.pathsep + os.environ['PATH'],
                             'TEST_BROWSER_CALLS': str(self.root / 'calls.jsonl'),
                             'TEST_BROWSER_BUILDS': str(self.root / 'builds.txt')}
-        for name in ('WEBFILE_E2E_SHARD', 'WEBFILE_E2E_PREFIX', 'WEBFILE_E2E_PORT'):
+        for name in ('WEBFILE_E2E_SHARD', 'WEBFILE_E2E_PREFIX', 'WEBFILE_E2E_PORT', 'WEBFILE_E2E_TEST_LIST'):
             self.environment.pop(name, None)
 
     def run_validation(self, shard='', selectors=(), fail=''):
@@ -83,8 +86,9 @@ sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
     def calls(self):
         return [json.loads(line) for line in (self.root / 'calls.jsonl').read_text().splitlines()]
 
-    def run_local(self, **environment):
-        return subprocess.run(['bash', str(self.root / 'scripts' / 'validate-browser.sh'), '--local'],
+    def run_local(self, shards='1', **environment):
+        options = [] if shards is None else ['--shards', shards]
+        return subprocess.run(['bash', str(self.root / 'scripts' / 'validate-browser.sh'), '--local', *options],
                               cwd=self.root, env={**self.environment, **environment},
                               capture_output=True, text=True, timeout=15)
 
@@ -126,6 +130,35 @@ sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.root / 'builds.txt').read_text().splitlines(), ['frontend'])
         self.assertFalse((self.root / 'calls.jsonl').exists())
+
+    def test_local_defaults_to_two_isolated_shards_per_browser(self):
+        result = self.run_local(shards=None, TEST_BROWSER_REQUIRE_OVERLAP='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'builds.txt').read_text().splitlines(), ['frontend', 'server'])
+        calls = self.calls()
+        main = [call for call in calls if not call['prefix']]
+        prefix = [call for call in calls if call['prefix']]
+        self.assertEqual(len(main), 4)
+        self.assertEqual(len(prefix), 4)
+        self.assertEqual(len({call['worker_state'] for call in main}), 4)
+        self.assertEqual(len({call['url'] for call in main}), 4)
+        for project in ('chromium-touch', 'webkit-ipad'):
+            args = [arg for call in main if call['project'] == project for arg in call['args'] if arg.startswith('--shard=')]
+            self.assertCountEqual(args, ['--shard=1/2', '--shard=2/2'])
+        self.assertFalse(any(arg.startswith('--shard=') for call in prefix for arg in call['args']))
+
+    def test_balanced_list_only_filters_the_main_run(self):
+        test_list = self.root / 'shard.list'
+        test_list.write_text('base-path.spec.ts\n')
+        self.environment['WEBFILE_E2E_TEST_LIST'] = str(test_list)
+        result = self.run_validation('2/2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main, prefix = self.calls()
+        self.assertIn('--test-list', main['args'])
+        self.assertIn(str(test_list), main['args'])
+        self.assertNotIn('--shard=2/2', main['args'])
+        self.assertNotIn('--test-list', prefix['args'])
+        self.assertIn('/shard-2-of-2/', prefix['report'])
 
     def test_complete_default_suite_and_prefix_keep_separate_diagnostics(self):
         result = self.run_validation()
@@ -189,6 +222,25 @@ sys.exit(1 if failure in (phase, f'{project}:{phase}') else 0)
         result = self.run_validation('4/4', fail='prefix')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(self.calls()), 2)
+
+
+class BrowserShardBalanceTests(unittest.TestCase):
+    def test_balancing_keeps_all_cases_including_new_cases(self):
+        spec = importlib.util.spec_from_file_location('browser_shards', BALANCER)
+        balancer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(balancer)
+        project = 'webkit-ipad'
+        file = 'other.spec.ts'
+        weights = {'slow': 900, 'medium': 600, 'fast': 300}
+        titles = [*weights, 'new test']
+        inventory = {'suites': [{'title': file, 'specs': [
+            {'file': file, 'title': title, 'tests': [{'projectName': project}]} for title in titles
+        ]}]}
+        lists = balancer.shard_lists(inventory, {(project, (file, title)): duration for title, duration in weights.items()}, 2)
+        self.assertEqual(len(lists), 2)
+        selected = [line.rsplit(' › ', 1)[1] for value in lists.values() for line in value.splitlines()]
+        self.assertCountEqual(selected, titles)
+        self.assertNotIn('medium', next(value for value in lists.values() if 'slow' in value))
 
 
 if __name__ == '__main__':

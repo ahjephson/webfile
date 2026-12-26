@@ -186,6 +186,7 @@ test('history shows partial scan, discovery, and file-task reasons after reopeni
 })
 
 test('thumbnail jobs reconcile a lost terminal event while the modal stays open', async ({ page }) => {
+  await page.clock.install()
   let finished = false
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/Files', entries: [], single_root_path: '/Files' } }))
   await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: finished ? [] : [queued] } }))
@@ -193,6 +194,7 @@ test('thumbnail jobs reconcile a lost terminal event while the modal stays open'
   const jobs = await openJobs(page)
   await expect(taskRow(jobs, 'Video thumbnail · movie.mp4')).toBeVisible()
   finished = true
+  await page.clock.fastForward(5_000)
   await expect(taskRow(jobs, 'Video thumbnail · movie.mp4')).toHaveCount(0, { timeout: 10000 })
 })
 

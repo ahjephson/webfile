@@ -89,6 +89,7 @@ func TestThumbnailCreatesBoundedImageAndInvalidatesChangedSource(t *testing.T) {
 
 func TestThumbnailCreatesAndCachesRepresentativeVideoSprite(t *testing.T) {
 	target, root := testService(t)
+	target.videoQueue.settleDelay = 0
 	videoPath := filepath.Join(root, "clip.mp4")
 	if err := os.WriteFile(videoPath, []byte{0, 1, 2, 3, 4, 5}, 0o600); err != nil {
 		t.Fatal(err)
@@ -148,6 +149,7 @@ func TestThumbnailCreatesAndCachesRepresentativeVideoSprite(t *testing.T) {
 
 func TestVideoThumbnailRetriesInvalidColorSpaceWithBT709(t *testing.T) {
 	target, root := testService(t)
+	target.videoQueue.settleDelay = 0
 	videoPath := filepath.Join(root, "reserved-color.mp4")
 	if err := os.WriteFile(videoPath, []byte{0, 1, 2, 3}, 0o600); err != nil {
 		t.Fatal(err)

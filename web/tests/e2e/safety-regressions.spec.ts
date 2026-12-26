@@ -146,6 +146,7 @@ for (const fail of [false, true]) {
 }
 
 test('closing Details while a request is pending does not restart folder-size polling', async ({ page }) => {
+  await page.clock.install()
   await mockFolder(page)
   let release!: () => void
   const released = new Promise<void>(resolve => { release = resolve })
@@ -167,6 +168,6 @@ test('closing Details while a request is pending does not restart folder-size po
   release()
   await handlingComplete
   // Cross the polling interval to catch a late response scheduling new work.
-  await page.waitForTimeout(650)
+  await page.clock.runFor(650)
   expect(reads).toBe(1)
 })

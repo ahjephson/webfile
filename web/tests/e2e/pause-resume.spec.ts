@@ -179,6 +179,7 @@ test('queued holds and running pauses persist after reload', async ({ page }) =>
 
 for (const cancel of [false, true]) {
   test(`a paused upload ${cancel ? 'can be cancelled' : 'resumes from its existing chunk offset'}`, async ({ page }) => {
+    await page.clock.install()
     const fixture = await featureFixture(page, 'pause-upload')
     let release = () => {}
     const hold = new Promise<void>(resolve => { release = resolve })
@@ -198,9 +199,12 @@ for (const cancel of [false, true]) {
     const task = page.getByRole('complementary').getByRole('article').filter({ hasText: 'Upload paused.bin' }).filter({ hasText: fixture.path })
     await task.getByRole('button', { name: 'Pause Upload paused.bin', exact: true }).click()
     await expect(task).toHaveAttribute('data-task-state', 'paused')
+    const pausedChunk = page.waitForResponse(response => response.url().includes('/api/fs/uploads/chunk?') &&
+      new URL(response.url()).searchParams.get('offset') === String(8 * 1024 * 1024))
     release()
+    expect((await (await pausedChunk).json()).code).toBe('operation_paused')
     // Let the browser observe the paused response and reconcile without sending another chunk.
-    await page.waitForTimeout(1300)
+    await page.clock.fastForward(1300)
     expect(lastChunkRequests).toBe(1)
     expect(await fixture.exists(`${fixture.path}/paused.bin`)).toBe(false)
     if (cancel) {

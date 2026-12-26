@@ -2,6 +2,7 @@ package operations
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -112,32 +113,35 @@ func TestTransferRateNewBaselineExcludesPreviouslyCopiedBytes(t *testing.T) {
 }
 
 func TestTransferRateHeartbeatIncludesBlockedFlushTime(t *testing.T) {
-	manager := New(10)
-	now := time.Now()
-	rate := int64(100)
-	rec := &record{op: Operation{ID: "flushing", Kind: "move", State: StateRunning, Phase: "flushing", BytesDone: 100, BytesTotal: 1000, BytesPerSecond: &rate},
-		rateSamples: []transferRateSample{{at: now.Add(-2 * time.Second), bytes: 0}, {at: now.Add(-time.Second), bytes: 100}}, rateHeartbeat: true}
-	manager.records[rec.op.ID] = rec
-	updates, cancel := manager.Subscribe()
-	defer cancel()
-	stopped := make(chan struct{})
-	go func() { manager.updateTransferRate(rec.op.ID); close(stopped) }()
-	defer func() {
-		manager.mu.Lock()
-		rec.op.State = StateCompleted
-		manager.mu.Unlock()
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		manager := New(10)
+		now := time.Now()
+		rate := int64(100)
+		rec := &record{op: Operation{ID: "flushing", Kind: "move", State: StateRunning, Phase: "flushing", BytesDone: 100, BytesTotal: 1000, BytesPerSecond: &rate},
+			rateSamples: []transferRateSample{{at: now.Add(-2 * time.Second), bytes: 0}, {at: now.Add(-time.Second), bytes: 100}}, rateHeartbeat: true}
+		manager.records[rec.op.ID] = rec
+		updates, cancel := manager.Subscribe()
+		defer cancel()
+		stopped := make(chan struct{})
+		go func() { manager.updateTransferRate(rec.op.ID); close(stopped) }()
+		defer func() {
+			manager.mu.Lock()
+			rec.op.State = StateCompleted
+			manager.mu.Unlock()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Error("rate heartbeat did not stop after completion")
+			}
+		}()
 		select {
-		case <-stopped:
+		case update := <-updates:
+			if update.BytesDone != 100 || update.Phase != "flushing" || update.BytesPerSecond == nil || *update.BytesPerSecond >= 50 {
+				t.Fatalf("flush wait was not sampled: %#v", update)
+			}
 		case <-time.After(5 * time.Second):
-			t.Error("rate heartbeat did not stop after completion")
+			t.Fatal("blocked flush never updated its speed")
 		}
-	}()
-	select {
-	case update := <-updates:
-		if update.BytesDone != 100 || update.Phase != "flushing" || update.BytesPerSecond == nil || *update.BytesPerSecond >= 50 {
-			t.Fatalf("flush wait was not sampled: %#v", update)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("blocked flush never updated its speed")
-	}
+	})
 }

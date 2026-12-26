@@ -194,6 +194,11 @@ test('dropdowns consume the first Escape and preserve Enter; closing restores fo
 })
 
 test('checkboxes, buttons, and multiline fields keep their own keyboard behaviour', async ({ page }) => {
+  // Keep Vue's capture and bubble listener timestamps on the same monotonic clock.
+  await page.addInitScript(() => {
+    const origin = performance.timeOrigin
+    Date.now = () => Math.floor(origin + performance.now())
+  })
   const fixture = await featureFixture(page, 'dialog-controls')
   await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
   await page.getByRole('button', { name: 'Search beneath this folder', exact: true }).click()
@@ -204,7 +209,8 @@ test('checkboxes, buttons, and multiline fields keep their own keyboard behaviou
   const checkbox = dialog.getByRole('checkbox', { name: 'Wildcards (* and ?)' })
   await checkbox.press('Space')
   await expect(checkbox).toBeChecked()
-  await checkbox.press('Enter')
+  await expect(checkbox).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(dialog).toBeVisible()
   // Exercise the shared dialog handler with a native multiline field.
   await dialog.locator('form').evaluate(form => {

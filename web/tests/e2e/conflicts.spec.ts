@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
 test('missing source can be skipped and remains visible in task details', async ({ page }) => {
-  const f = await featureFixture(page, 'skip-missing')
+  const f = await featureFixture(page, 'skip-missing', { openRoot: true })
   await f.mkdir(`${f.path}/to`)
   await f.write(`${f.path}/present.txt`, 'keep copying')
   const missing = [`${f.path}/missing.txt`, `${f.path}/also-missing.txt`]
@@ -26,7 +26,7 @@ test('missing source can be skipped and remains visible in task details', async 
 })
 
 test('skip-missing preference lets a move complete without a dialog', async ({ page }) => {
-  const f = await featureFixture(page, 'auto-skip-missing')
+  const f = await featureFixture(page, 'auto-skip-missing', { openRoot: true })
   await f.mkdir(`${f.path}/to`)
   await f.write(`${f.path}/present.txt`, 'move me')
   const missing = `${f.path}/missing.txt`
@@ -40,7 +40,7 @@ test('skip-missing preference lets a move complete without a dialog', async ({ p
 })
 
 test('a delayed history response does not hide a newly waiting conflict', async ({ page }) => {
-  const f = await featureFixture(page, 'history')
+  const f = await featureFixture(page, 'history', { openRoot: true })
   await f.mkdir(`${f.path}/to`)
   await f.write(`${f.path}/item.txt`, 'source')
   await f.write(`${f.path}/to/item.txt`, 'destination')
@@ -66,7 +66,7 @@ test('a delayed history response does not hide a newly waiting conflict', async 
 })
 
 test('copy conflicts survive reconnect and require fresh review of changed destinations', async ({ page }) => {
-  const f = await featureFixture(page, 'conflict')
+  const f = await featureFixture(page, 'conflict', { openRoot: true })
   await f.mkdir(`${f.path}/from`)
   await f.mkdir(`${f.path}/to`)
   await f.write(`${f.path}/from/item.txt`, 'new content')
@@ -76,7 +76,7 @@ test('copy conflicts survive reconnect and require fresh review of changed desti
   await expect(dialog).toBeVisible()
   await page.reload()
   await expect(dialog).toBeVisible()
-  await f.write(`${f.path}/to/item.txt`, 'destination changed while reviewing')
+  await f.write(`${f.path}/to/item.txt`, 'destination changed while reviewing', { overwrite: true })
   await dialog.getByRole('button', { name: 'Replace', exact: true }).click()
   await expect(dialog).toContainText('The source or destination changed')
   expect(await f.read(`${f.path}/to/item.txt`)).toBe('destination changed while reviewing')
@@ -89,7 +89,7 @@ test('copy conflicts survive reconnect and require fresh review of changed desti
 })
 
 test('folder merge retains skipped children and moves other files at narrow widths', async ({ page }) => {
-  const f = await featureFixture(page, 'merge')
+  const f = await featureFixture(page, 'merge', { openRoot: true })
   await f.mkdir(`${f.path}/from`)
   await f.mkdir(`${f.path}/from/folder`)
   await f.mkdir(`${f.path}/to`)
@@ -113,7 +113,7 @@ test('folder merge retains skipped children and moves other files at narrow widt
 })
 
 test('replacement is explicit and file-folder mismatches can be cancelled safely', async ({ page }) => {
-  const f = await featureFixture(page, 'replace')
+  const f = await featureFixture(page, 'replace', { openRoot: true })
   await f.mkdir(`${f.path}/to`)
   await f.write(`${f.path}/item.txt`, 'replacement')
   await f.write(`${f.path}/to/item.txt`, 'original')

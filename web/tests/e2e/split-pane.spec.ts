@@ -33,9 +33,23 @@ const entry = (path: string, directory = false) => ({
   modified: '2000-01-01T00:00:00Z', mode: directory ? 'drwxr-xr-x' : '-rw-r--r--',
 })
 
-async function workspace(page: Page, startSplit = true, beforeListing?: (path: string) => Promise<void>) {
+type WorkspaceStart = 'root' | 'navigate' | { view: 'list' | 'grid' }
+
+async function workspace(page: Page, start: WorkspaceStart = { view: 'list' }, beforeListing?: (path: string) => Promise<void>) {
   const started: StartedOperation[] = []
   const reads = new Map<string, number>()
+  const savedSplit = typeof start === 'object' ? start : undefined
+  if (savedSplit) {
+    const session = await page.request.get('/api/session')
+    expect(session.ok()).toBe(true)
+    const { user } = await session.json()
+    await page.addInitScript(username => {
+      const key = `webfile-workspace:${username}`
+      if (sessionStorage.getItem(key) === null) {
+        sessionStorage.setItem(key, JSON.stringify({ split: true, active: 'right' }))
+      }
+    }, user?.username ?? '')
+  }
   await page.addInitScript(() => {
     const sockets: unknown[] = []
     class MockSocket {
@@ -54,7 +68,7 @@ async function workspace(page: Page, startSplit = true, beforeListing?: (path: s
     Object.assign(window, { __splitSockets: sockets })
   })
   await page.route('**/api/preferences', route => route.fulfill({ json: route.request().method() === 'PUT'
-    ? route.request().postDataJSON() : { view_mode: 'list', show_hidden: false } }))
+    ? route.request().postDataJSON() : { view_mode: savedSplit?.view ?? 'list', show_hidden: false } }))
   await page.route('**/api/fs/dir**', async route => {
     const path = new URL(route.request().url()).searchParams.get('path') ?? '/'
     reads.set(path, (reads.get(path) ?? 0) + 1)
@@ -71,16 +85,18 @@ async function workspace(page: Page, startSplit = true, beforeListing?: (path: s
     return route.fulfill({ json: { ...body, id: `task-${started.length}`, state: 'completed', phase: 'completed',
       created_at: new Date().toISOString(), updated_at: new Date().toISOString(), completed_items: body.sources.length, total_items: body.sources.length } })
   })
-  await page.goto('/')
-  await expect(page.locator('nav[aria-label="Breadcrumb"]')).toHaveAttribute('data-single-root', 'true')
-  await expect(page.getByText('a', { exact: true })).toBeVisible()
   const left = page.locator('[data-pane="left"]')
   const right = page.locator('[data-pane="right"]')
-  if (!startSplit) return { left, right, started, reads }
-  await page.getByRole('button', { name: 'Split view', exact: true }).click()
-  await left.getByText('a', { exact: true }).dblclick()
-  await expect(left.getByRole('button', { name: 'a', exact: true })).toBeVisible()
-  await right.getByText('b', { exact: true }).dblclick()
+  await page.goto(savedSplit ? '/#path=%2FFiles%2Fa&rightPath=%2FFiles%2Fb' : '/')
+  if (!savedSplit) {
+    await expect(left.getByRole('navigation', { name: 'Breadcrumb' })).toHaveAttribute('data-single-root', 'true')
+    await expect(left.getByText('a', { exact: true })).toBeVisible()
+    if (start === 'root') return { left, right, started, reads }
+    await page.getByRole('button', { name: 'Split view', exact: true }).click()
+    await left.getByText('a', { exact: true }).dblclick()
+    await expect(left.getByRole('button', { name: 'a', exact: true })).toBeVisible()
+    await right.getByText('b', { exact: true }).dblclick()
+  }
   // Both folders contain the same filenames. Wait for the destination's rows,
   // not a matching name left over from the listing shared when splitting.
   await expect(left.locator('[data-drop-directory="/Files/a/child"]')).toBeVisible()
@@ -95,7 +111,7 @@ async function transferToOtherPane(page: Page, pane: Locator, mode: 'Copy' | 'Mo
 }
 
 test('opening split view shares an already loaded folder without refetching it', async ({ page }) => {
-  const { left, right, reads } = await workspace(page, false)
+  const { left, right, reads } = await workspace(page, 'root')
   await left.getByText('a', { exact: true }).click()
   const before = [...reads.entries()]
   for (let index = 0; index < 3; index++) {
@@ -110,7 +126,7 @@ test('opening split view shares an already loaded folder without refetching it',
 })
 
 test('reopening split view keeps the current view on the left without reloading or remounting it', async ({ page }) => {
-  const { left, right, reads } = await workspace(page)
+  const { left, right, reads } = await workspace(page, 'navigate')
   await right.getByText('first.txt', { exact: true }).click()
   const viewport = await right.locator('[data-file-viewport]').elementHandle()
   await page.getByRole('button', { name: 'Close split view' }).click()
@@ -133,7 +149,7 @@ test('reopening split view keeps the current view on the left without reloading 
 for (const view of ['list', 'grid'] as const) {
   for (const modifier of ['plain', 'control', 'shift'] as const) {
     test(`${view} single-pane drag uses ${modifier} modifiers for selected files`, async ({ page }) => {
-      const { left, right, started } = await workspace(page, false)
+      const { left, right, started } = await workspace(page, 'root')
       await left.getByText('a', { exact: true }).dblclick()
       await left.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
       const source = left.locator('[data-file-entry]').filter({ hasText: 'first.txt' })
@@ -155,14 +171,13 @@ for (const view of ['list', 'grid'] as const) {
 
   for (const input of ['mouse', 'touch'] as const) {
     test(`full ${view} ${input} current breadcrumb selects the open folder without reloading`, async ({ page }) => {
-      const { left } = await workspace(page)
+      const { left } = await workspace(page, { view })
       let reads = 0
       await page.route('**/api/fs/dir**', route => {
         const path = new URL(route.request().url()).searchParams.get('path')!
         reads++
         return route.fulfill({ json: { path, single_root_path: '/Files', entries: Array.from({ length: 100 }, (_, index) => entry(`${path}/filled-${index}.txt`)) } })
       })
-      await left.getByRole('button', { name: `${view === 'list' ? 'List' : 'Grid'} view`, exact: true }).click()
       await left.getByRole('button', { name: 'Refresh', exact: true }).click()
       const item = left.getByText('filled-0.txt', { exact: true })
       await expect(item).toBeVisible()
@@ -188,8 +203,7 @@ for (const view of ['list', 'grid'] as const) {
     for (const name of ['child', 'first.txt']) {
       test(`${view} ${input} background selects only the current folder and ${name} clears its border`, async ({ page }) => {
         await page.setViewportSize({ width: 1100, height: 1000 })
-        const { left, right } = await workspace(page)
-        await left.getByRole('button', { name: `${view === 'list' ? 'List' : 'Grid'} view`, exact: true }).click()
+        const { left, right } = await workspace(page, { view })
         await left.getByRole('button', { name: 'Show selection controls', exact: true }).click()
         await expect(left).not.toHaveAttribute('data-current-folder-selected', 'true')
         const viewport = left.locator('[data-file-viewport]')
@@ -219,7 +233,7 @@ for (const view of ['list', 'grid'] as const) {
 }
 
 test('panes navigate, select, filter and restore independently with one shared toolbar', async ({ page }) => {
-  const { left, right } = await workspace(page)
+  const { left, right } = await workspace(page, 'navigate')
   await left.getByText('first.txt', { exact: true }).click()
   await right.getByText('second.txt', { exact: true }).click()
   await expect(left).toContainText('1 selected')
@@ -246,7 +260,7 @@ test('panes navigate, select, filter and restore independently with one shared t
 
 for (const editorSide of ['left', 'right'] as const) {
   test(`folder history in the other pane preserves an open ${editorSide} editor`, async ({ page }) => {
-    const panes = await workspace(page)
+    const panes = await workspace(page, 'navigate')
     const editorPane = panes[editorSide]
     const folderPane = panes[editorSide === 'left' ? 'right' : 'left']
     const editorFolder = editorSide === 'left' ? 'a' : 'b'
@@ -279,7 +293,7 @@ for (const editorSide of ['left', 'right'] as const) {
 }
 
 test('unrelated folder history preserves a new unsaved document without a file URL', async ({ page }) => {
-  const { left, right } = await workspace(page)
+  const { left, right } = await workspace(page, 'navigate')
   await left.locator('nav [aria-current="page"]').click()
   await page.getByRole('button', { name: 'New file', exact: true }).click()
   const newDocument = page.getByRole('dialog', { name: 'New document' })
@@ -297,7 +311,7 @@ test('unrelated folder history preserves a new unsaved document without a file U
 })
 
 test('unrelated folder history does not reload a preview, and its own history can close it', async ({ page }) => {
-  const { left, right } = await workspace(page)
+  const { left, right } = await workspace(page, 'navigate')
   let typeReads = 0
   await page.route('**/api/fs/content-type**', route => {
     typeReads++
@@ -392,7 +406,7 @@ test('keyboard paste follows the active pane after using a breadcrumb', async ({
 })
 
 test('keyboard paste works after browser back and leaves the folder filter editable', async ({ page }) => {
-  const { left, started } = await workspace(page, false)
+  const { left, started } = await workspace(page, 'root')
   await left.getByText('a', { exact: true }).dblclick()
   await left.getByText('first.txt', { exact: true }).click()
   await page.keyboard.press('Control+c')
@@ -450,9 +464,7 @@ for (const view of ['list', 'grid'] as const) {
   test(`${view} highlights the hovered folder and uses the pane only for background drops`, async ({ page }) => {
     // Keep Vue's listener timestamps stable while dispatching synthetic drag events.
     await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') })
-    const { left, right, started } = await workspace(page)
-    await left.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
-    await right.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
+    const { left, right, started } = await workspace(page, { view })
     const source = left.locator('[data-file-entry]').filter({ hasText: 'first.txt' })
     const folder = right.locator('[data-file-entry][data-drop-directory="/Files/b/child"]')
     const file = right.locator('[data-file-entry]').filter({ hasText: 'second.txt' })
@@ -490,7 +502,7 @@ for (const view of ['list', 'grid'] as const) {
     let listingRequested!: () => void
     const held = new Promise<void>(resolve => { releaseListing = resolve })
     const requested = new Promise<void>(resolve => { listingRequested = resolve })
-    const ready = workspace(page, true, async path => {
+    const ready = workspace(page, 'navigate', async path => {
       if (path !== '/Files/b') return
       listingRequested()
       await held
@@ -523,9 +535,7 @@ for (const view of ['list', 'grid'] as const) {
 
   for (const modifier of ['plain', 'control', 'shift'] as const) {
     test(`${view} drag uses ${modifier} modifiers at drop time`, async ({ page }) => {
-      const { left, right, started } = await workspace(page)
-      await left.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
-      await right.getByRole('button', { name: `${view === 'grid' ? 'Grid' : 'List'} view`, exact: true }).click()
+      const { left, right, started } = await workspace(page, { view })
       const source = left.locator('[data-file-entry]').filter({ hasText: 'first.txt' })
       const target = right.locator('[data-file-entry]').filter({ hasText: 'child' })
       await drag(page, source, target, modifier === 'control', modifier === 'shift')
