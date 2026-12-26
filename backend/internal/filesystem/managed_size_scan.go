@@ -17,6 +17,7 @@ import (
 
 	"webfile/internal/clienterror"
 	"webfile/internal/foldersizecache"
+	"webfile/internal/taskcontrol"
 	"webfile/internal/thumbnailcache"
 )
 
@@ -61,6 +62,9 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 	defer cancel()
 	stop := context.AfterFunc(s.folderSizeContext, cancel)
 	defer stop()
+	if err := taskcontrol.Wait(ctx); err != nil {
+		return false, err
+	}
 	root, absolute, err := s.BackgroundFolder(work.Path)
 	if err != nil {
 		return false, err
@@ -119,6 +123,9 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 func (scan *managedSizeScan) run(ctx context.Context) error {
 	targets := make(map[string]bool)
 	for _, changed := range scan.work.changes {
+		if err := taskcontrol.Wait(ctx); err != nil {
+			return err
+		}
 		// A disappeared entry contributes through its parent. Walk up to the
 		// nearest surviving directory, without leaving the enrolled subtree.
 		for p := changed; virtualWithin(scan.work.Path, p); p = path.Dir(p) {
@@ -173,6 +180,9 @@ func (scan *managedSizeScan) setCurrent(p string) error {
 }
 
 func (scan *managedSizeScan) permit(ctx context.Context, p string) error {
+	if err := taskcontrol.Wait(ctx); err != nil {
+		return err
+	}
 	if err := scan.setCurrent(p); err != nil {
 		return err
 	}
@@ -185,7 +195,10 @@ func (scan *managedSizeScan) permit(ctx context.Context, p string) error {
 		return err
 	}
 	rate := scan.service.folderSizeCache.Policy.RefreshEntriesPerSecond
-	return scan.permitEntries(ctx, min(managedSizeBatch, max(1, rate/10)))
+	if err := scan.permitEntries(ctx, min(managedSizeBatch, max(1, rate/10))); err != nil {
+		return err
+	}
+	return taskcontrol.Wait(ctx)
 }
 
 func (scan *managedSizeScan) waitForForeground(ctx context.Context) error {
@@ -303,7 +316,7 @@ func (scan *managedSizeScan) addEntries(ctx context.Context, p, absolute string,
 		}
 	}
 	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
+		if err := taskcontrol.Wait(ctx); err != nil {
 			return err
 		}
 		target := filepath.Join(absolute, entry.Name())

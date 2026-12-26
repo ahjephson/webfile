@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { openJobs, openTaskHistory, taskRow } from './task-views'
 
 test('prompts for elevation, reports a failed drop, and lets it be retried', async ({ page }) => {
   let elevated = false
@@ -16,6 +17,7 @@ test('prompts for elevation, reports a failed drop, and lets it be retried', asy
   })
 
   await page.route('**/api/session', route => route.fulfill({ json: session() }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
   await page.route('**/api/elevation', async route => {
     if (route.request().method() === 'POST') {
       submittedPassword = (route.request().postDataJSON() as { password: string }).password
@@ -59,6 +61,8 @@ test('prompts for elevation, reports a failed drop, and lets it be retried', asy
   await page.getByRole('button', { name: 'Drop elevated access' }).click()
   const confirmation = page.getByRole('alertdialog', { name: 'Remove elevated access?' })
   await expect(confirmation).toBeVisible()
+  await expect(confirmation.getByRole('checkbox')).toHaveCount(0)
+  await expect(confirmation.getByRole('button', { name: 'Remove elevation' })).toBeEnabled()
   expect(elevated).toBe(true)
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(confirmation).toBeHidden()
@@ -69,4 +73,264 @@ test('prompts for elevation, reports a failed drop, and lets it be retried', asy
   await page.getByRole('button', { name: 'Drop elevated access' }).click()
   await confirmation.getByRole('button', { name: 'Remove elevation', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Elevate access' })).toBeVisible()
+})
+
+test('requires acknowledgement before dropping access that would stop a running task', async ({ page }) => {
+  let elevated = true
+  let running = false
+  let dropAttempts = 0
+  const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: expiresAt } : {}),
+  } }))
+  await page.route('**/api/elevation', route => {
+    dropAttempts++
+    elevated = false
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: {
+    operations: [{
+      id: 'elevated-copy', kind: 'copy', sources: ['/source.txt'], destination: '/destination',
+      state: running ? 'running' : 'queued', cancellable: true,
+      started_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+    }],
+  } }))
+
+  await page.goto('/')
+  const drop = page.getByRole('button', { name: 'Drop elevated access', exact: true })
+  const dialog = page.getByRole('alertdialog', { name: 'Remove elevated access?' })
+  const acknowledgement = dialog.getByRole('checkbox', { name: /I understand/ })
+  const remove = dialog.getByRole('button', { name: 'Remove elevation' })
+  await drop.click()
+  await expect(remove).toBeEnabled()
+  await expect(acknowledgement).toHaveCount(0)
+
+  // Work starting after the dialog opened must still require acknowledgement.
+  running = true
+  await remove.click()
+  await expect(acknowledgement).toBeVisible()
+  await expect(remove).toBeDisabled()
+  expect(dropAttempts).toBe(0)
+
+  await acknowledgement.check()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await drop.click()
+  await expect(acknowledgement).not.toBeChecked()
+  await expect(remove).toBeDisabled()
+  await acknowledgement.check()
+  await expect(remove).toBeEnabled()
+  await remove.click()
+  await expect(page.getByRole('button', { name: 'Elevate access' })).toBeVisible()
+  expect(dropAttempts).toBe(1)
+})
+
+test('keeps one task view across expiry and warns before stopping a finishing move', async ({ page }) => {
+  const now = Date.now()
+  const timestamp = new Date(now).toISOString()
+  const expiresAt = new Date(now + 60_000).toISOString()
+  let elevated = true
+  let stopped = false
+  let drops = 0
+  await page.clock.install({ time: now })
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: expiresAt } : {}),
+  } }))
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/elevation', route => {
+    drops++
+    stopped = true
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: {
+    operations: [
+      { id: 'normal-active', kind: 'copy', sources: ['/normal-active.txt'], state: 'running', started_at: timestamp, updated_at: timestamp },
+      { id: 'normal-finished', kind: 'copy', sources: ['/normal-finished.txt'], state: 'completed', started_at: timestamp, updated_at: timestamp },
+      { id: 'elevated-finished', kind: 'copy', sources: ['/elevated-finished.txt'], state: 'completed', started_at: timestamp, updated_at: timestamp, elevated: true, elevation_ended: !elevated },
+      { id: 'elevated-active', kind: 'move', sources: ['/elevated-active.txt'], state: stopped ? 'cancelled' : 'running', started_at: timestamp, updated_at: timestamp, cancellable: !stopped, elevated: true, elevation_ended: !elevated },
+    ],
+    elevated_work_in_progress: !stopped,
+  } }))
+
+  await page.goto('/')
+  const pane = page.getByRole('complementary', { name: 'Tasks', exact: true })
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  await expect(pane.getByText(/normal-active\.txt/)).toBeVisible()
+  await expect(pane.getByText(/elevated-active\.txt/)).toBeVisible()
+  await expect(pane.getByText('Elevated', { exact: true })).toBeVisible()
+
+  const history = await openTaskHistory(page)
+  await expect(taskRow(history, 'normal-finished.txt')).toBeVisible()
+  const elevatedHistory = taskRow(history, 'elevated-finished.txt')
+  await expect(elevatedHistory.getByText('Elevated', { exact: true })).toBeVisible()
+  await elevatedHistory.click()
+  await expect(history.getByRole('article').getByText('/elevated-finished.txt', { exact: true })).toBeVisible()
+
+  elevated = false
+  await page.clock.fastForward(61_000)
+  await expect(history).toBeVisible()
+  await expect(history.getByRole('article').getByText('/elevated-finished.txt', { exact: true })).toBeVisible()
+  await expect(page.getByText('Stop elevated work', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(history).toBeHidden()
+  if (!await pane.isVisible()) await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  await expect(pane.getByText('Finishing after elevated access expired')).toBeVisible()
+  await pane.getByRole('button', { name: 'Close', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Drop elevated access', exact: true }).click()
+  const confirmation = page.getByRole('alertdialog', { name: 'Remove elevated access?' })
+  const remove = confirmation.getByRole('button', { name: 'Remove elevation' })
+  await expect(remove).toBeDisabled()
+  expect(drops).toBe(0)
+  await confirmation.getByRole('checkbox').check()
+  await remove.click()
+  await expect(confirmation).toBeHidden()
+  expect(drops).toBe(1)
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  await expect(pane.getByText(/normal-active\.txt/)).toBeVisible()
+  await page.clock.fastForward(6_000)
+  await expect(pane.getByText(/elevated-active\.txt/)).toHaveCount(0)
+})
+
+test('refreshes the open Jobs history when the elevated worker expires', async ({ page }) => {
+  const now = Date.now()
+  const timestamp = new Date(now).toISOString()
+  const expiresAt = new Date(now + 60_000).toISOString()
+  let elevated = true
+  let removals = 0
+  await page.clock.install({ time: now })
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: expiresAt } : {}),
+  } }))
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
+  await page.route('**/api/fs/jobs/remove-history', route => {
+    removals++
+    return route.fulfill({ json: { removed: [] } })
+  })
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => {
+    const worker = elevated ? 'elevated' : 'normal'
+    return route.fulfill({ json: { failures: [{ id: worker, path: `/${worker}-clip.mp4`,
+      updated_at: timestamp, occurrences: 1, phase: 'probing', error: 'Probe failed' }] } })
+  })
+  await page.goto('/')
+  const dialog = await openTaskHistory(page)
+  await dialog.getByRole('button', { name: 'Jobs', exact: true }).click()
+  await expect(taskRow(dialog, 'elevated-clip.mp4')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Actions' }).click()
+  await page.getByRole('menuitem', { name: 'Clear history', exact: true }).click()
+  const clear = page.getByRole('alertdialog', { name: 'Clear matching job history' })
+  await expect(clear).toBeVisible()
+
+  elevated = false
+  await page.clock.fastForward(61_000)
+  await expect(taskRow(dialog, 'normal-clip.mp4')).toBeVisible()
+  await expect(taskRow(dialog, 'elevated-clip.mp4')).toHaveCount(0)
+  await clear.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(clear).toBeHidden()
+  expect(removals).toBe(0)
+  await expect(taskRow(dialog, 'normal-clip.mp4')).toBeVisible()
+})
+
+test('asks for acknowledgement when work starts after the idle check', async ({ page }) => {
+  const expiresAt = new Date(Date.now() + 60_000).toISOString()
+  let elevated = true
+  let stops = 0
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: expiresAt } : {}),
+  } }))
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
+  await page.route('**/api/elevation', route => {
+    if (route.request().headers()['x-webfile-elevation-idle-only'] === '1') {
+      return route.fulfill({ status: 409, json: { code: 'elevated_work_running', error: 'Elevated work is still in progress.' } })
+    }
+    stops++
+    elevated = false
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Drop elevated access', exact: true }).click()
+  const confirm = page.getByRole('alertdialog', { name: 'Remove elevated access?' })
+  const remove = confirm.getByRole('button', { name: 'Remove elevation' })
+  await expect(confirm.getByRole('checkbox')).toHaveCount(0)
+  await remove.click()
+  await expect(confirm.getByRole('checkbox')).toBeVisible()
+  await expect(remove).toBeDisabled()
+  expect(stops).toBe(0)
+  await confirm.getByRole('checkbox').check()
+  await remove.click()
+  await expect(confirm).toBeHidden()
+  expect(stops).toBe(1)
+})
+
+test('retries a failed scope snapshot for a completed elevated archive', async ({ page }) => {
+  const now = Date.now()
+  const finished = new Date(now).toISOString()
+  const expiresAt = new Date(now + 60_000).toISOString()
+  let elevated = true
+  let historyReady = false
+  let unavailableSnapshots = 0
+  await page.clock.install({ time: now })
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: expiresAt } : {}),
+  } }))
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
+  await page.route('**/api/fs/operations', route => {
+    if (!elevated && !historyReady) {
+      unavailableSnapshots++
+      return route.fulfill({ status: 502, json: { error: 'History is temporarily unavailable' } })
+    }
+    return route.fulfill({ json: { operations: [{ id: 'archive', kind: 'archive', sources: ['/archive-source.txt'],
+      state: 'completed', phase: 'completed', started_at: finished, updated_at: finished, finished_at: finished, elevated: true, elevation_ended: !elevated }],
+    elevated_work_in_progress: false } })
+  })
+  await page.goto('/')
+  const dialog = await openTaskHistory(page)
+  await taskRow(dialog, 'archive-source.txt').click()
+  const download = dialog.getByRole('button', { name: 'Download Archive archive-source.txt', exact: true })
+  await expect(download).toBeVisible()
+
+  elevated = false
+  await page.clock.fastForward(61_000)
+  await expect.poll(() => unavailableSnapshots).toBeGreaterThan(0)
+  historyReady = true
+  await page.clock.fastForward(6_000)
+  await expect(download).toHaveCount(0)
+  await expect(taskRow(dialog, 'archive-source.txt')).toBeVisible()
+})
+
+test('refreshes the session when another tab changes the suspension worker scope', async ({ page }) => {
+  const expiresAt = new Date(Date.now() + 60_000).toISOString()
+  let elevated = false
+  let changed = false
+  const reads: string[] = []
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: expiresAt } : {}),
+  } }))
+  await page.route('**/api/fs/jobs/suspension', route => {
+    const scope = route.request().headers()['x-webfile-worker-scope']
+    if (route.request().method() === 'PUT' && !changed) {
+      expect(scope).toBe('normal')
+      changed = true
+      elevated = true
+      return route.fulfill({ status: 409, json: { code: 'worker_scope_changed', error: 'The background worker changed.' } })
+    }
+    reads.push(scope)
+    return route.fulfill({ json: { thumbnails: scope === expiresAt, folder_sizes: false } })
+  })
+  await page.goto('/')
+  const dialog = await openJobs(page)
+  await dialog.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Suspend background thumbnails', exact: true }).click()
+  await expect(dialog.getByText('Background thumbnails suspended', { exact: true })).toBeVisible()
+  expect(reads).toContain('normal')
+  expect(reads).toContain(expiresAt)
 })

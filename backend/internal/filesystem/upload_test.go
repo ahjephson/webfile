@@ -203,6 +203,28 @@ func TestUploadPreservesTrailingFilenameSpace(t *testing.T) {
 	}
 }
 
+func TestElevatedUploadIDsAreDistinctAndStableWithinTheirWorker(t *testing.T) {
+	resolver, err := NewResolver([]Root{{Name: "Files", Path: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal := NewUploadManager(resolver, t.TempDir())
+	first := NewElevatedUploadManager(resolver, t.TempDir())
+	second := NewElevatedUploadManager(resolver, t.TempDir())
+	ids := map[string]bool{}
+	for _, manager := range []*UploadManager{normal, first, second} {
+		initial, err := manager.Init(t.Context(), "/Files", "same.bin", 8, 7)
+		if err != nil || ids[initial.OperationID] {
+			t.Fatalf("upload identity %q is unavailable or shared: %v", initial.OperationID, err)
+		}
+		ids[initial.OperationID] = true
+		resumed, err := manager.Init(t.Context(), "/Files", "same.bin", 8, 7)
+		if err != nil || resumed.OperationID != initial.OperationID {
+			t.Fatalf("resumed identity %q, want %q: %v", resumed.OperationID, initial.OperationID, err)
+		}
+	}
+}
+
 func TestUploadManagerResumesAndCompletes(t *testing.T) {
 	root := t.TempDir()
 	resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})

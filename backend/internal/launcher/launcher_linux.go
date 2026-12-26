@@ -23,6 +23,7 @@ import (
 
 	"webfile/internal/auth"
 	"webfile/internal/identity"
+	"webfile/internal/operations"
 )
 
 type Request struct {
@@ -34,10 +35,12 @@ type Request struct {
 }
 
 type Response struct {
-	OK        bool       `json:"ok"`
-	Socket    string     `json:"socket,omitempty"`
-	Error     string     `json:"error,omitempty"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	OK        bool                   `json:"ok"`
+	Socket    string                 `json:"socket,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+	ExpiresAt *time.Time             `json:"expires_at,omitempty"`
+	Finished  bool                   `json:"finished,omitempty"`
+	Tasks     []operations.Operation `json:"tasks,omitempty"`
 }
 
 type Server struct {
@@ -52,9 +55,10 @@ type Server struct {
 	ElevationTTL    time.Duration
 	ElevationGroups []string
 
-	mu       sync.Mutex
-	workers  map[uint32]workerProcess
-	elevated map[string]workerProcess
+	mu            sync.Mutex
+	workers       map[uint32]workerProcess
+	elevated      map[string]workerProcess
+	finishedTasks map[string][]operations.Operation
 }
 
 type workerProcess struct {
@@ -91,6 +95,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	s.workers = map[uint32]workerProcess{}
 	s.elevated = map[string]workerProcess{}
+	s.finishedTasks = make(map[string][]operations.Operation)
 	if s.ElevationTTL <= 0 {
 		s.ElevationTTL = 5 * time.Minute
 	}
@@ -189,6 +194,21 @@ func (s *Server) handle(conn net.Conn, brokerGID int) {
 		_ = json.NewEncoder(conn).Encode(Response{OK: true})
 		return
 	}
+	if req.Action == "elevation-history" || req.Action == "forget-elevation-history" {
+		if !validToken(req.ElevationToken) {
+			_ = json.NewEncoder(conn).Encode(Response{Error: "invalid elevation request"})
+			return
+		}
+		s.mu.Lock()
+		tasks := s.finishedTasks[req.ElevationToken]
+		_, live := s.elevated[req.ElevationToken]
+		if req.Action == "forget-elevation-history" {
+			delete(s.finishedTasks, req.ElevationToken)
+		}
+		s.mu.Unlock()
+		_ = json.NewEncoder(conn).Encode(Response{OK: true, Finished: !live, Tasks: tasks})
+		return
+	}
 	if req.Action != "ensure" || req.Username == "" || len(req.CacheToken) != 64 {
 		_ = json.NewEncoder(conn).Encode(Response{Error: "unsupported request"})
 		return
@@ -280,6 +300,10 @@ func (s *Server) ensureWorker(id identity.Identity, brokerGID int, cacheSocket, 
 	return socket, nil
 }
 
+func ElevationTaskSocket(workerSocket string) string {
+	return filepath.Join(filepath.Dir(workerSocket), "tasks.sock")
+}
+
 func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token, cacheToken string, expiresAt time.Time) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -299,6 +323,7 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 	userDir := filepath.Join(elevatedDir, token)
 	stateDir := filepath.Join(userDir, "state")
 	socket := filepath.Join(userDir, "worker.sock")
+	taskSocket := ElevationTaskSocket(socket)
 	// The token directory may still hold recovery state from a prior worker.
 	if err := os.Mkdir(userDir, 0o700); err != nil {
 		return "", err
@@ -319,7 +344,7 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 		return "", err
 	}
 	args := []string{"worker", "-config", s.ConfigPath, "-socket", socket, "-username", id.Username, "-home", id.Home, "-state-dir", stateDir, "-thumbnail-cache-socket", s.CacheSocket, "-thumbnail-cache-token", cacheToken,
-		"-elevation-expires-at", expiresAt.Format(time.RFC3339Nano)}
+		"-elevation-expires-at", expiresAt.Format(time.RFC3339Nano), "-elevation-task-socket", taskSocket}
 	cmd := exec.Command(s.Executable, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -336,24 +361,46 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 		_ = os.RemoveAll(userDir)
 		return "", err
 	}
-	if err := os.Chown(socket, 0, brokerGID); err != nil {
+	if err := waitForSocket(taskSocket, cmd, 5*time.Second); err != nil {
 		stopStartedWorker(cmd, userDir)
 		return "", err
 	}
-	if err := os.Chmod(socket, 0o660); err != nil {
-		stopStartedWorker(cmd, userDir)
-		return "", err
+	for _, name := range []string{socket, taskSocket} {
+		if err := os.Chown(name, 0, brokerGID); err != nil {
+			stopStartedWorker(cmd, userDir)
+			return "", err
+		}
+		if err := os.Chmod(name, 0o660); err != nil {
+			stopStartedWorker(cmd, userDir)
+			return "", err
+		}
 	}
 	done := make(chan struct{})
 	s.elevated[token] = workerProcess{cmd: cmd, cacheToken: cacheToken, done: done}
 	go func(c *exec.Cmd, finished chan<- struct{}) {
 		_ = c.Wait()
 		close(finished)
+		read, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		tasks, err := operations.ReadElevatedTaskHistory(read, filepath.Join(stateDir, "tasks.db"))
+		cancel()
+		if err != nil {
+			slog.Warn("read stopped elevated worker's task history", "err", err)
+		}
 		s.mu.Lock()
 		if s.elevated[token].cmd == c {
 			delete(s.elevated, token)
 		}
+		if s.finishedTasks == nil {
+			s.finishedTasks = make(map[string][]operations.Operation)
+		}
+		s.finishedTasks[token] = tasks
 		s.mu.Unlock()
+		// Bound receipts left behind if the broker that issued the grant exits.
+		time.AfterFunc(24*time.Hour, func() {
+			s.mu.Lock()
+			delete(s.finishedTasks, token)
+			s.mu.Unlock()
+		})
 		if err := s.recoverElevation(context.Background(), userDir); err != nil {
 			slog.Warn("recover elevated compression staging", "err", err)
 		}
@@ -385,11 +432,6 @@ func (s *Server) stopElevated(token, reason string) {
 			<-worker.done
 		}
 	}
-	s.mu.Lock()
-	if s.elevated[token].cmd == worker.cmd {
-		delete(s.elevated, token)
-	}
-	s.mu.Unlock()
 	slog.Info("filesystem elevation stopped", slog.String("reason", reason))
 }
 
@@ -485,24 +527,43 @@ func ClientElevate(ctx context.Context, socketPath, username, password, elevatio
 }
 
 func ClientDropElevation(ctx context.Context, socketPath, elevationToken string) error {
+	_, err := clientElevationTaskRequest(ctx, socketPath, elevationToken, "drop-elevation")
+	return err
+}
+
+func ClientElevationHistory(ctx context.Context, socketPath, token string) ([]operations.Operation, bool, error) {
+	res, err := clientElevationTaskRequest(ctx, socketPath, token, "elevation-history")
+	return res.Tasks, res.Finished, err
+}
+
+func ClientForgetElevationHistory(ctx context.Context, socketPath, token string) error {
+	_, err := clientElevationTaskRequest(ctx, socketPath, token, "forget-elevation-history")
+	return err
+}
+
+func clientElevationTaskRequest(ctx context.Context, socketPath, elevationToken, action string) (Response, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socketPath)
 	if err != nil {
-		return err
+		return Response{}, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if err := json.NewEncoder(conn).Encode(Request{Action: "drop-elevation", ElevationToken: elevationToken}); err != nil {
-		return err
+	deadline := time.Now().Add(10 * time.Second)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
+	_ = conn.SetDeadline(deadline)
+	if err := json.NewEncoder(conn).Encode(Request{Action: action, ElevationToken: elevationToken}); err != nil {
+		return Response{}, err
 	}
 	var res Response
 	if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&res); err != nil {
-		return err
+		return Response{}, err
 	}
 	if !res.OK {
-		return errors.New(res.Error)
+		return Response{}, errors.New(res.Error)
 	}
-	return nil
+	return res, nil
 }
 
 func validToken(value string) bool {

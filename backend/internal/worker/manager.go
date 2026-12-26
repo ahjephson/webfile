@@ -4,6 +4,7 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"webfile/internal/config"
 	"webfile/internal/identity"
 	"webfile/internal/launcher"
+	"webfile/internal/operations"
 	"webfile/internal/thumbnailcache"
 )
 
@@ -30,6 +32,7 @@ type Process struct {
 	Socket     string
 	Cmd        *exec.Cmd
 	Proxy      *httputil.ReverseProxy
+	TaskProxy  *httputil.ReverseProxy
 	remote     bool
 	cacheToken string
 	done       <-chan struct{}
@@ -175,7 +178,68 @@ func (m *Manager) Elevate(ctx context.Context, id identity.Identity, password st
 	}
 	m.elevatedTokens[token] = cacheToken
 	m.mu.Unlock()
-	return &Process{Identity: id, Socket: socket, Proxy: proxyForSocket(socket), ElevationExpiresAt: expiresAt, remote: true}, token, nil
+	return &Process{Identity: id, Socket: socket, Proxy: proxyForSocket(socket),
+		TaskProxy: proxyForSocket(launcher.ElevationTaskSocket(socket)), ElevationExpiresAt: expiresAt, remote: true}, token, nil
+}
+
+func (m *Manager) ElevationHistory(ctx context.Context, token string) ([]operations.Operation, bool, error) {
+	return launcher.ClientElevationHistory(ctx, m.launcherSocket, token)
+}
+
+func (m *Manager) ForgetElevationHistory(ctx context.Context, token string) error {
+	m.releaseElevationCache(token)
+	return launcher.ClientForgetElevationHistory(ctx, m.launcherSocket, token)
+}
+
+func (p *Process) Tasks(ctx context.Context, query string) ([]operations.Operation, error) {
+	proxy, path := p.Proxy, "/api/fs/operations"
+	if p.TaskProxy != nil {
+		proxy, path = p.TaskProxy, "/internal/tasks"
+	}
+	if proxy == nil || proxy.Transport == nil {
+		return nil, errors.New("task service unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://worker"+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.URL.RawQuery = query
+	res, err := proxy.Transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("worker task request returned %d", res.StatusCode)
+	}
+	var snapshot struct {
+		Operations []operations.Operation `json:"operations"`
+	}
+	err = json.NewDecoder(res.Body).Decode(&snapshot)
+	return snapshot.Operations, err
+}
+
+func (p *Process) SealIdleElevation(ctx context.Context) (bool, error) {
+	if p.TaskProxy == nil || p.TaskProxy.Transport == nil {
+		return false, errors.New("elevated task service unavailable")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://worker/internal/tasks/seal-if-idle", nil)
+	if err != nil {
+		return false, err
+	}
+	res, err := p.TaskProxy.Transport.RoundTrip(req)
+	if err != nil {
+		return false, err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusNoContent:
+		return true, nil
+	case http.StatusConflict:
+		return false, nil
+	default:
+		return false, fmt.Errorf("worker idle check returned %d", res.StatusCode)
+	}
 }
 
 func (m *Manager) DropElevation(ctx context.Context, token string) error {
@@ -184,13 +248,19 @@ func (m *Manager) DropElevation(ctx context.Context, token string) error {
 	}
 	err := launcher.ClientDropElevation(ctx, m.launcherSocket, token)
 	if err == nil {
-		m.mu.Lock()
-		cacheToken := m.elevatedTokens[token]
-		delete(m.elevatedTokens, token)
-		m.mu.Unlock()
-		m.cacheAuth.Revoke(cacheToken)
+		m.releaseElevationCache(token)
 	}
 	return err
+}
+
+func (m *Manager) releaseElevationCache(token string) {
+	m.mu.Lock()
+	cacheToken := m.elevatedTokens[token]
+	delete(m.elevatedTokens, token)
+	m.mu.Unlock()
+	if cacheToken != "" {
+		m.cacheAuth.Revoke(cacheToken)
+	}
 }
 
 func (m *Manager) issueCacheCapability(id identity.Identity, elevated bool) (string, error) {

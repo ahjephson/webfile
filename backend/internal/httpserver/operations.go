@@ -34,7 +34,41 @@ type operationRequest struct {
 }
 
 func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
+	id, attempt := r.URL.Query().Get("id"), r.URL.Query().Get("attempt_id")
+	if id != "" || attempt != "" {
+		tasks := make([]operations.Operation, 0, 1)
+		if id != "" {
+			if task, ok := s.ops.Get(id); ok && (attempt == "" || (task.Kind == "upload" && task.AttemptID == attempt)) {
+				tasks = append(tasks, task)
+			}
+		} else if task, ok := s.ops.GetUploadAttempt(attempt); ok {
+			tasks = append(tasks, task)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"operations": tasks})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"operations": s.ops.List()})
+}
+
+// ElevationTaskHandler is served only on the separate launcher-owned socket.
+// It stays available while a revoked request surface drains existing work.
+func (s *Server) ElevationTaskHandler(stop context.CancelFunc) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /internal/tasks", s.listOperations)
+	mux.HandleFunc("POST /internal/tasks/cancel", s.cancelOperation)
+	mux.HandleFunc("POST /internal/tasks/upload-failure", s.reportUploadFailure)
+	mux.HandleFunc("POST /internal/tasks/seal-if-idle", func(w http.ResponseWriter, r *http.Request) {
+		if !s.ops.SealIdleElevation(r.Context()) {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		_ = http.NewResponseController(w).Flush()
+		stop()
+	})
+	mux.HandleFunc("DELETE /internal/tasks/history", s.clearOperationHistory)
+	mux.HandleFunc("DELETE /internal/tasks/{id}", s.removeOperationHistory)
+	return mux
 }
 
 func reportTransferProgress(reporter operations.Reporter, progress filesystem.TransferProgress) {

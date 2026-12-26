@@ -167,15 +167,6 @@ async function elevate(password: string) {
   }
 }
 
-async function dropElevation() {
-  try {
-    await api.dropElevation()
-    await refreshSession()
-  } catch (err) {
-    toast.add({ severity: 'error', summary: 'Could not drop elevated access', detail: err instanceof Error ? err.message : String(err), life: 6000 })
-  }
-}
-
 function requestElevation() {
   elevationError.value = ''
   elevationVisible.value = true
@@ -224,7 +215,7 @@ function requestElevation() {
       :session-expired="sessionExpired"
       @logout="logout"
       @request-elevation="requestElevation"
-      @drop-elevation="dropElevation"
+      @refresh-session="refreshSession"
       @connection-lost="checkSessionAfterDisconnect"
     />
     <Dialog :visible="sessionExpired" :busy="loginBusy" header="Session expired" modal :closable="false" :base-z-index="2000" :style="{ width: 'min(28rem, 94vw)' }">

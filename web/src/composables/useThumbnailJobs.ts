@@ -63,6 +63,12 @@ export function createThumbnailJobs() {
     jobs.value = [job, ...jobs.value.filter(current => current.id !== job.id)]
   }
 
+  function resetScope() {
+    loadRevision++
+    dismissedThrough.clear()
+    jobs.value = []
+  }
+
   async function cancel(id: string) {
     try {
       await api.cancelThumbnailJob(id)
@@ -108,5 +114,5 @@ export function createThumbnailJobs() {
     disposed = true
     if (timer !== undefined) clearInterval(timer)
   })
-  return { jobs, load, update, cancel, forgetRemovedJobHistory }
+  return { jobs, load, update, resetScope, cancel, forgetRemovedJobHistory }
 }

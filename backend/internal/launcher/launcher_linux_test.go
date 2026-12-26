@@ -116,6 +116,38 @@ func TestWorkerLivenessDuringExitAndShutdown(t *testing.T) {
 	}
 }
 
+func TestElevationHistoryDistinguishesUnknownAndDrainingWorkers(t *testing.T) {
+	token, err := RandomElevationToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{elevated: map[string]workerProcess{token: {done: make(chan struct{})}}}
+	read := func() Response {
+		t.Helper()
+		client, launcher := net.Pipe()
+		defer client.Close()
+		_ = client.SetDeadline(time.Now().Add(time.Second))
+		go server.handle(launcher, 0)
+		if err := json.NewEncoder(client).Encode(Request{Action: "elevation-history", ElevationToken: token}); err != nil {
+			t.Fatal(err)
+		}
+		var response Response
+		if err := json.NewDecoder(client).Decode(&response); err != nil || !response.OK {
+			t.Fatalf("elevation history: %+v %v", response, err)
+		}
+		return response
+	}
+	if response := read(); response.Finished {
+		t.Fatal("a tracked worker was reported finished")
+	}
+	server.mu.Lock()
+	delete(server.elevated, token)
+	server.mu.Unlock()
+	if response := read(); !response.Finished || len(response.Tasks) != 0 {
+		t.Fatalf("unknown worker did not return empty final history: %+v", response)
+	}
+}
+
 func TestRandomElevationTokenIsValidAndUnique(t *testing.T) {
 	first, err := RandomElevationToken()
 	if err != nil {

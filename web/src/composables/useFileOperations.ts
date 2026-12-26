@@ -6,13 +6,13 @@ import { isActiveOperation, isBackgroundOperation, isMaintenanceJob } from '@/ut
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
 
 export function canDiscardUpload(operation: FileOperation): boolean {
-  return operation.kind === 'upload' && operation.bytes_done > 0 && ['failed', 'interrupted'].includes(operation.state)
+  return !operation.elevation_ended && operation.kind === 'upload' && operation.bytes_done > 0 && ['failed', 'interrupted'].includes(operation.state)
 }
 
 function retainOperations(operations: FileOperation[]): FileOperation[] {
-  const undo = operations.find(operation => operation.undo_available)
+  const undoCount = operations.filter(operation => operation.undo_available).length
   let history = 0
-  return operations.filter(operation => isActiveOperation(operation) || isMaintenanceJob(operation) || operation.id === undo?.id || history++ < (undo ? 99 : 100))
+  return operations.filter(operation => isActiveOperation(operation) || isMaintenanceJob(operation) || operation.undo_available || history++ < 100 - undoCount)
 }
 
 function updatedAfter(left: FileOperation, right: FileOperation): boolean {
@@ -26,9 +26,9 @@ function updatedAfter(left: FileOperation, right: FileOperation): boolean {
 type TerminalHandler = (operation: FileOperation, previous?: FileOperation) => void
 const operationsKey: InjectionKey<{ store: ReturnType<typeof createFileOperations>; listeners: Set<TerminalHandler> }> = Symbol('workspace-operations')
 
-export function provideFileOperations() {
+export function provideFileOperations(workerScope: () => string = () => '') {
   const listeners = new Set<TerminalHandler>()
-  const store = createFileOperations((operation, previous) => listeners.forEach(listener => listener(operation, previous)))
+  const store = createFileOperations((operation, previous) => listeners.forEach(listener => listener(operation, previous)), workerScope)
   provide(operationsKey, { store, listeners })
   return store
 }
@@ -41,18 +41,25 @@ export function useFileOperations(onTerminal: TerminalHandler) {
   return shared.store
 }
 
-function createFileOperations(onTerminal: TerminalHandler) {
+function createFileOperations(onTerminal: TerminalHandler, workerScope: () => string = () => '') {
   const operations = ref<FileOperation[]>([])
   const activeOperations = computed(() => operations.value.filter(isActiveOperation))
+  const elevatedWorkInProgress = ref(false)
+  const elevationScope = ref<string>()
   const announcedTerminalStates = new Set<string>()
   let historyRevision = 0
   let reconciliationTimer: ReturnType<typeof setInterval> | undefined
   let reconciling = false
   const pendingFailureReports = ref(api.hasPendingUploadFailures())
 
+  watch(workerScope, () => {
+    historyRevision++
+    operations.value = operations.value.filter(operation => !isBackgroundOperation(operation))
+  }, { flush: 'sync' })
+
   // WebSocket delivery is best effort. Reconcile while work is active so a
   // dropped terminal event cannot leave any kind of task pending indefinitely.
-  watch(() => activeOperations.value.length > 0 || operations.value.some(operation => operation.client_failure || operation.undo_available) || pendingFailureReports.value, active => {
+  watch(() => !!workerScope() || elevatedWorkInProgress.value || activeOperations.value.length > 0 || operations.value.some(operation => operation.client_failure || operation.undo_available || (operation.elevated && !operation.elevation_ended)) || pendingFailureReports.value, active => {
     if (reconciliationTimer !== undefined) clearInterval(reconciliationTimer)
     reconciliationTimer = active ? setInterval(async () => {
       if (reconciling) return
@@ -68,8 +75,10 @@ function createFileOperations(onTerminal: TerminalHandler) {
     const revision = historyRevision
     const idsBeforeLoad = new Set(operations.value.map(operation => operation.id))
     try {
-      const loaded = (await api.operations()).operations
+      const { operations: loaded, elevatedWorkInProgress: inProgress, elevationScope: scope } = await api.operations()
       if (revision !== historyRevision) return
+      elevatedWorkInProgress.value = inProgress ?? false
+      elevationScope.value = scope
       const current = new Map(operations.value.map(operation => [operation.id, operation]))
       const loadedIds = new Set(loaded.map(operation => operation.id))
       operations.value = retainOperations([
@@ -93,6 +102,7 @@ function createFileOperations(onTerminal: TerminalHandler) {
   }
 
   function update(operation: FileOperation) {
+    if (isBackgroundOperation(operation) && !!operation.elevated !== !!workerScope()) return
     operation = api.reconcileUploadFailure(operation)
     const previous = operations.value.find(item => item.id === operation.id)
     if (operation.client_failure && previous && previous.attempt_id === operation.attempt_id) {
@@ -131,8 +141,9 @@ function createFileOperations(onTerminal: TerminalHandler) {
   }
 
   async function start(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions) {
+    const scope = workerScope()
     const operation = await api.startOperation(kind, sources, destination, options)
-    update(operation)
+    if (!isBackgroundOperation(operation) || scope === workerScope()) update(operation)
     return operation
   }
 
@@ -176,5 +187,5 @@ function createFileOperations(onTerminal: TerminalHandler) {
     )
   }
 
-  return { operations, activeOperations, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
+  return { operations, activeOperations, elevatedWorkInProgress, elevationScope, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
 }

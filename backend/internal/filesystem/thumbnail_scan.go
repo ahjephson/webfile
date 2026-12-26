@@ -57,6 +57,9 @@ func (s *Service) configureThumbnailScan(enabled bool) {
 
 func (s *Service) runThumbnailScan(ctx context.Context) {
 	for ctx.Err() == nil {
+		if err := s.videoQueue.waitForBackgroundResume(ctx); err != nil {
+			return
+		}
 		started := time.Now()
 		if _, err := exec.LookPath("nice"); err == nil {
 			s.scanVideoThumbnailRoots(ctx)
@@ -114,7 +117,7 @@ type thumbnailWalk struct {
 }
 
 func (walk *thumbnailWalk) grant(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	if err := walk.service.videoQueue.waitForBackgroundResume(ctx); err != nil {
 		return err
 	}
 	if walk.credits > 0 {
@@ -127,6 +130,9 @@ func (walk *thumbnailWalk) grant(ctx context.Context) error {
 	}
 	batch := walk.service.thumbnailScanBatch
 	if err := walk.service.thumbnailScanPermit(ctx, batch); err != nil {
+		return err
+	}
+	if err := walk.service.videoQueue.waitForBackgroundResume(ctx); err != nil {
 		return err
 	}
 	walk.credits = batch
@@ -406,11 +412,14 @@ func (s *Service) videoThumbnailMetadataKey(absolute string) (string, error) {
 }
 
 func (q *videoThumbnailQueue) scanIdleLocked() bool {
-	return !q.disabled && q.background == nil && q.active == 0 && !q.preparing && len(q.queued) == 0 && len(q.settling) == 0
+	return !q.disabled && !q.backgroundSuspended && q.background == nil && q.active == 0 && !q.preparing && len(q.queued) == 0 && len(q.settling) == 0
 }
 
 func (q *videoThumbnailQueue) waitForScanIdle(ctx context.Context) error {
 	for ctx.Err() == nil {
+		if err := q.waitForBackgroundResume(ctx); err != nil {
+			return err
+		}
 		q.mu.Lock()
 		idle, disabled := q.scanIdleLocked(), q.disabled
 		q.mu.Unlock()
@@ -424,6 +433,46 @@ func (q *videoThumbnailQueue) waitForScanIdle(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(thumbnailScanIdlePoll):
+		}
+	}
+	return ctx.Err()
+}
+
+func (s *Service) SetBackgroundThumbnailsSuspended(suspended bool) {
+	q := s.videoQueue
+	q.mu.Lock()
+	if q.backgroundSuspended == suspended {
+		q.mu.Unlock()
+		return
+	}
+	q.backgroundSuspended = suspended
+	close(q.backgroundChanged)
+	q.backgroundChanged = make(chan struct{})
+	if job := q.background; suspended && job != nil && job.view.Cancellable && job.cancel != nil {
+		// Stop the encoder without losing the scan's place. The producer
+		// uses the existing preemption path to retry this file on resume.
+		job.preempted = true
+		job.cancel()
+	}
+	q.mu.Unlock()
+	q.signalSettler()
+	q.signal()
+}
+
+func (q *videoThumbnailQueue) waitForBackgroundResume(ctx context.Context) error {
+	for ctx.Err() == nil {
+		q.mu.Lock()
+		suspended, changed := q.backgroundSuspended, q.backgroundChanged
+		q.mu.Unlock()
+		if !suspended {
+			return ctx.Err()
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-q.stop:
+			return context.Canceled
 		}
 	}
 	return ctx.Err()

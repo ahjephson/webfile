@@ -22,11 +22,12 @@ const maxManagedChanges = 1024
 var errManagedSizeChanged = errors.New("managed folder changed during refresh")
 
 type managedFolderSizes struct {
-	mu      sync.Mutex
-	enabled atomic.Bool
-	roots   map[string]*managedSizeRoot
-	permit  func(context.Context, int) error
-	store   ManagedSizeVerificationStore
+	mu        sync.Mutex
+	enabled   atomic.Bool
+	suspended atomic.Bool
+	roots     map[string]*managedSizeRoot
+	permit    func(context.Context, int) error
+	store     ManagedSizeVerificationStore
 }
 
 type managedSizeRoot struct {
@@ -120,6 +121,10 @@ func (s *Service) ManagedSizeSettings() ManagedSizeSettings {
 	settings := m.settingsLocked()
 	settings.Issues = nil
 	return settings
+}
+
+func (s *Service) SetManagedSizeSuspended(suspended bool) {
+	s.managedSizes.suspended.Store(suspended)
 }
 
 func (root *managedSizeRoot) setIssues(scope string, report foldersizecache.ScanIssues) {
@@ -352,7 +357,7 @@ func (s *Service) ScheduleManagedSizes(start func(*ManagedSizeWork)) {
 
 func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	m := &s.managedSizes
-	if !m.enabled.Load() {
+	if !m.enabled.Load() || m.suspended.Load() {
 		return nil
 	}
 	m.mu.Lock()
@@ -501,6 +506,8 @@ func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeS
 	switch {
 	case !m.enabled.Load():
 		view.Status = "paused"
+	case m.suspended.Load():
+		view.Status = "suspended"
 	case diagnostic != "" || len(view.Issues) != 0 || view.MoreIssues || ready && entry.Incomplete:
 		view.Status, view.Diagnostic = "attention", diagnostic
 		if view.Diagnostic == "" {

@@ -271,11 +271,86 @@ func TestBackgroundThumbnailYieldsToForeground(t *testing.T) {
 	defer job.cancel()
 }
 
+func TestThumbnailSuspensionPreemptsRunningBackgroundAndLetsForegroundStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	running := &videoThumbnailJob{ctx: ctx, cancel: cancel, view: VideoThumbnailJob{Cancellable: true}}
+	queue := &videoThumbnailQueue{workers: 1, background: running, backgroundChanged: make(chan struct{})}
+	service := &Service{videoQueue: queue}
+	service.SetBackgroundThumbnailsSuspended(true)
+	if ctx.Err() == nil || !running.preempted {
+		t.Fatal("running background encoder was not interrupted for retry")
+	}
+	queued := &videoThumbnailJob{}
+	queue.background = queued
+	queue.queued = []*videoThumbnailJob{queued}
+	if job, _ := queue.next(); job != nil {
+		t.Fatal("background encoder started while suspended")
+	}
+	foreground := &videoThumbnailJob{}
+	queue.queued = []*videoThumbnailJob{foreground, queued}
+	if job, _ := queue.next(); job != foreground {
+		t.Fatal("suspension prevented a foreground request from starting")
+	}
+	foreground.cancel()
+	queue.active--
+	service.SetBackgroundThumbnailsSuspended(false)
+	if job, _ := queue.next(); job != queued {
+		t.Fatal("background work did not resume")
+	}
+	queued.cancel()
+}
+
+func TestForegroundCanPromoteSuspendedBackgroundThumbnail(t *testing.T) {
+	source := thumbnailSource{virtualPath: "/Files/movie.mp4", key: "movie"}
+	key := videoThumbnailLogicalKey(source)
+	queued := &videoThumbnailJob{source: source, logicalKey: key, view: VideoThumbnailJob{State: "queued"}}
+	q := &videoThumbnailQueue{workers: 1, maxQueued: 1, background: queued, backgroundSuspended: true,
+		queued: []*videoThumbnailJob{queued}, jobs: map[string]*videoThumbnailJob{key: queued}, wake: make(chan struct{}, 1)}
+	if jobs := q.scheduleBatch([]thumbnailSource{source}); len(jobs) != 1 {
+		t.Fatal("foreground request did not join the suspended thumbnail")
+	}
+	select {
+	case <-q.wake:
+	default:
+		t.Fatal("promoted work did not wake the worker")
+	}
+	if job, _ := q.next(); job != queued {
+		t.Fatal("promoted thumbnail remained suspended")
+	}
+	queued.cancel()
+}
+
+func TestCancelSuspendingThumbnailClearsItsRetry(t *testing.T) {
+	for _, suspendFirst := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		job := &videoThumbnailJob{ctx: ctx, cancel: cancel, view: VideoThumbnailJob{ID: "video", State: "generating", Cancellable: true}}
+		queue := &videoThumbnailQueue{background: job, backgroundChanged: make(chan struct{}), ids: map[string]*videoThumbnailJob{"video": job}}
+		service := &Service{videoQueue: queue}
+		if suspendFirst {
+			service.SetBackgroundThumbnailsSuspended(true)
+			if !job.preempted || ctx.Err() == nil {
+				t.Fatal("expected the in-flight attempt to be scheduled for retry")
+			}
+		}
+		if !service.CancelVideoThumbnailJob("video") {
+			t.Fatal("could not cancel the in-flight thumbnail")
+		}
+		if !suspendFirst {
+			service.SetBackgroundThumbnailsSuspended(true)
+		}
+		if job.preempted {
+			t.Fatal("explicit cancellation left the background thumbnail scheduled for retry")
+		}
+		cancel()
+	}
+}
+
 func TestForegroundThumbnailPreemptsRunningSweepInSingleSlot(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	now := time.Now()
-	background := &videoThumbnailJob{ctx: ctx, cancel: cancel, done: make(chan struct{}), view: VideoThumbnailJob{StartedAt: &now}}
+	background := &videoThumbnailJob{ctx: ctx, cancel: cancel, done: make(chan struct{}), view: VideoThumbnailJob{StartedAt: &now, Cancellable: true}}
 	queue := &videoThumbnailQueue{
 		workers: 1, maxQueued: 1, active: 1, background: background,
 		jobs: make(map[string]*videoThumbnailJob), ids: make(map[string]*videoThumbnailJob),

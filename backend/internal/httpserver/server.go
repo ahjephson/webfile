@@ -16,6 +16,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"webfile/internal/archive"
@@ -39,6 +40,7 @@ type Server struct {
 	archivePreviewSlots  chan struct{}
 	documentPreviewSlots chan struct{}
 	deferredSizes        deferredFolderSizes
+	maintenanceMu        sync.Mutex
 	mux                  *http.ServeMux
 }
 
@@ -49,6 +51,7 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 		uploads.SetExpiryHandler(opManager.ExpireUpload)
 	}
 	if files != nil {
+		s.applyMaintenanceSuspension(opManager.MaintenanceSuspension())
 		files.SetVideoThumbnailFailureRecorder(func(job filesystem.VideoThumbnailJob) error {
 			err := opManager.RecordThumbnailFailure(operations.ThumbnailFailure{
 				ID: job.ID, Path: job.Path, Phase: job.FailurePhase, Error: job.Error, Diagnostic: job.Diagnostic, UpdatedAt: job.UpdatedAt,
@@ -125,6 +128,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/failures/{id}", s.dismissThumbnailFailure)
 	s.mux.HandleFunc("POST /api/fs/jobs/remove-history", s.removeJobHistory)
 	s.mux.HandleFunc("POST /api/fs/jobs/thumbnail-scan", s.startThumbnailScan)
+	s.mux.HandleFunc("GET /api/fs/jobs/suspension", s.maintenanceSuspension)
+	s.mux.HandleFunc("PUT /api/fs/jobs/suspension", s.setMaintenanceSuspension)
 	s.mux.HandleFunc("GET /api/fs/jobs/managed-sizes", s.managedSizes)
 	s.mux.HandleFunc("PUT /api/fs/jobs/managed-sizes", s.setManagedSizes)
 	s.mux.HandleFunc("DELETE /api/fs/jobs/managed-sizes", s.stopManagingSize)

@@ -1,10 +1,12 @@
 package operations
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -19,6 +21,10 @@ CREATE TABLE IF NOT EXISTS folder_size_management (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     settings_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS maintenance_suspensions (
+    kind TEXT PRIMARY KEY
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS folder_size_verification (
     root TEXT PRIMARY KEY,
@@ -338,6 +344,31 @@ func (s *Store) List(limit int) ([]Operation, error) {
 	return s.list(`ORDER BY started_at DESC LIMIT ?`, limit)
 }
 
+// ReadElevatedTaskHistory reads the final task records after the worker exits.
+// The launcher's existing recovery remains responsible for its private state.
+func ReadElevatedTaskHistory(ctx context.Context, path string) ([]Operation, error) {
+	dbPath := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", dbPath.String())
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tasks, err := (&Store{db: db}).listContext(ctx, `WHERE tasks.kind NOT IN ('calculate_size', 'generate_thumbnails', 'refresh_folder_sizes')
+ORDER BY tasks.updated_at DESC LIMIT ?`, 100)
+	now := time.Now().UTC()
+	for i := range tasks {
+		op := &tasks[i]
+		op.Elevated, op.ElevationEnded, op.Cancellable, op.Paused, op.UndoAvailable = true, true, false, false, false
+		op.Input, op.UndoData, op.UndoExpiresAt = nil, nil, nil
+		op.QueuePosition = 0
+		if activeState(op.State) {
+			op.State, op.Phase, op.Message = StateInterrupted, "interrupted", "The elevated worker stopped before the task finished."
+			op.UpdatedAt, op.FinishedAt = now, &now
+		}
+	}
+	return tasks, err
+}
+
 func (s *Store) listForRecovery(limit int) ([]Operation, error) {
 	return s.list(`
 WHERE tasks.state NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
@@ -353,10 +384,14 @@ ORDER BY started_at DESC`, limit)
 }
 
 func (s *Store) list(tail string, limit int) ([]Operation, error) {
+	return s.listContext(context.Background(), tail, limit)
+}
+
+func (s *Store) listContext(ctx context.Context, tail string, limit int) ([]Operation, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.db.QueryContext(ctx, `
 SELECT id, kind, sources_json, destination, state, phase, message, error,
        progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
        cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json

@@ -16,13 +16,15 @@ const props = defineProps<{
   elevationExpiresAt?: string
   sessionExpired?: boolean
 }>()
-const emit = defineEmits<{ logout: []; requestElevation: []; dropElevation: []; connectionLost: [] }>()
+const emit = defineEmits<{ logout: []; requestElevation: []; refreshSession: []; connectionLost: [] }>()
 const workspace = createExplorerWorkspace()
 const aboutVisible = ref(false)
 const build = ref<HealthStatus | null>(null)
 const buildRequest = new AbortController()
 provide(explorerWorkspaceKey, workspace)
-const { activeOperations } = provideFileOperations()
+const workerScope = computed(() => props.elevated && !props.sessionExpired ? props.elevationExpiresAt ?? 'elevated' : '')
+const { activeOperations } = provideFileOperations(() => workerScope.value)
+watch(workerScope, () => workspace.thumbnails.resetScope(), { flush: 'sync' })
 const jobCount = computed(() => activeOperations.value.filter(isBackgroundOperation).length +
   workspace.thumbnailJobs.value.filter(job => !job.scan_parent && isActiveThumbnailJob(job)).length)
 const layoutKey = `webfile-workspace:${props.username}`
@@ -118,7 +120,7 @@ onBeforeUnmount(() => { workspace.drag.value = null })
           v-bind="props" :pane-id="pane" :pane-position="index === 0 ? 'left' : 'right'" :pane-visible="workspace.split.value || workspace.activePane.value === pane"
           :pane-label="!workspace.split.value ? 'File pane' : stacked ? (index === 0 ? 'Top pane' : 'Bottom pane') : (index === 0 ? 'Left pane' : 'Right pane')"
           class="min-w-0" :style="{ flex: workspace.split.value && index === 0 ? `0 0 calc(${ratio}% - 4px)` : '1 1 0%' }"
-          @logout="emit('logout')" @request-elevation="emit('requestElevation')" @drop-elevation="emit('dropElevation')"
+          @logout="emit('logout')" @request-elevation="emit('requestElevation')" @refresh-session="emit('refreshSession')"
           @connection-lost="emit('connectionLost')"
         />
         <div v-if="workspace.split.value && index === 0" class="webfile-pane-divider shrink-0 bg-zinc-800 hover:bg-sky-600 focus:bg-sky-600"

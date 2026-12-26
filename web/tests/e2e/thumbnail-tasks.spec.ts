@@ -6,6 +6,87 @@ const queued = {
   cancellable: true, queue_position: 2, updated_at: '2000-01-01T00:00:00.000000001Z',
 }
 
+test('suspends and resumes background workers independently from Jobs', async ({ page }) => {
+  const status = { thumbnails: false, folder_sizes: false }
+  await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: ['/Files'] } }))
+  await page.route(/\/api\/fs\/jobs\/managed-sizes\?path=/, route => route.fulfill({ json: {
+    path: '/Files', root: '/Files', size: 1024, status: status.folder_sizes ? 'suspended' : 'up_to_date',
+  } }))
+  await page.route('**/api/fs/jobs/suspension', route => {
+    if (route.request().method() === 'PUT') {
+      const change = route.request().postDataJSON() as { worker: keyof typeof status; suspended: boolean }
+      status[change.worker] = change.suspended
+    }
+    return route.fulfill({ json: status })
+  })
+  await page.goto('/')
+  const dialog = await openJobs(page)
+  await expect(dialog.getByRole('button', { name: 'Folder sizes', exact: true })).toBeVisible()
+  const actions = dialog.getByRole('button', { name: 'Actions', exact: true })
+  const change = async (label: string) => {
+    await actions.click()
+    await page.getByRole('menuitem', { name: label, exact: true }).click()
+  }
+  const thumbnails = dialog.getByText('Background thumbnails suspended', { exact: true })
+  const folders = dialog.getByText('Folder-size refresh suspended', { exact: true })
+  await change('Suspend background thumbnails')
+  await expect(thumbnails).toBeVisible()
+  await expect(folders).toHaveCount(0)
+  await change('Suspend folder-size refresh')
+  await expect(folders).toBeVisible()
+  expect(status).toEqual({ thumbnails: true, folder_sizes: true })
+  await dialog.getByRole('button', { name: 'Folder sizes', exact: true }).click()
+  await dialog.getByRole('button', { name: '/Files', exact: true }).click()
+  const detail = dialog.getByRole('article', { name: 'Folder refresh status' })
+  await expect(detail.getByText('Automatic refresh is suspended', { exact: true })).toBeVisible()
+  await expect(detail.getByText('1 KiB', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Jobs', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await openJobs(page)
+  await expect(thumbnails).toBeVisible()
+  await expect(folders).toBeVisible()
+  await change('Resume background thumbnails')
+  await expect(thumbnails).toHaveCount(0)
+  await expect(folders).toBeVisible()
+  await change('Resume folder-size refresh')
+  await expect(folders).toHaveCount(0)
+  expect(status).toEqual({ thumbnails: false, folder_sizes: false })
+})
+
+test('reopening Jobs during a suspension change waits for the write result', async ({ page }) => {
+  const release = Promise.withResolvers<void>()
+  const writing = Promise.withResolvers<void>()
+  let reads = 0
+  await page.route('**/api/fs/jobs/suspension', async route => {
+    if (route.request().method() === 'PUT') {
+      writing.resolve()
+      await release.promise
+      await route.fulfill({ json: { thumbnails: true, folder_sizes: false } })
+      return
+    }
+    reads++
+    await route.fulfill({ json: { thumbnails: false, folder_sizes: false } })
+  })
+  await page.goto('/')
+  const dialog = await openJobs(page)
+  const actions = dialog.getByRole('button', { name: 'Actions', exact: true })
+  await actions.click()
+  await page.getByRole('menuitem', { name: 'Suspend background thumbnails', exact: true }).click()
+  await writing.promise
+  try {
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await openJobs(page)
+  } finally {
+    release.resolve()
+  }
+  await expect(dialog.getByText('Background thumbnails suspended', { exact: true })).toBeVisible()
+  expect(reads).toBe(1)
+  await actions.click()
+  await expect(page.getByRole('menuitem', { name: 'Resume background thumbnails', exact: true })).toBeVisible()
+})
+
 test('bulk removal confirms the count and clears matching finished jobs', async ({ page }) => {
   const timestamp = '2026-12-20T00:00:00.123456789Z'
   const scan = (id: string, path: string, state: string) => ({

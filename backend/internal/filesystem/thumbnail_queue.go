@@ -52,31 +52,33 @@ type videoThumbnailJob struct {
 }
 
 type videoThumbnailQueue struct {
-	service        *Service
-	workers        int
-	spawned        int
-	active         int
-	preparing      bool
-	disabled       bool
-	maxQueued      int
-	timeout        time.Duration
-	mu             sync.Mutex
-	jobs           map[string]*videoThumbnailJob
-	ids            map[string]*videoThumbnailJob
-	settling       []*videoThumbnailJob
-	queued         []*videoThumbnailJob
-	background     *videoThumbnailJob
-	subscribers    map[chan VideoThumbnailJob]struct{}
-	settleWake     chan struct{}
-	wake           chan struct{}
-	stop           chan struct{}
-	closeOnce      sync.Once
-	workerWait     sync.WaitGroup
-	retryBackoff   time.Duration
-	completedLife  time.Duration
-	settleDelay    time.Duration
-	recordFailure  func(VideoThumbnailJob) error
-	recentFailures map[string]VideoThumbnailJob
+	service             *Service
+	workers             int
+	spawned             int
+	active              int
+	preparing           bool
+	disabled            bool
+	maxQueued           int
+	timeout             time.Duration
+	mu                  sync.Mutex
+	jobs                map[string]*videoThumbnailJob
+	ids                 map[string]*videoThumbnailJob
+	settling            []*videoThumbnailJob
+	queued              []*videoThumbnailJob
+	background          *videoThumbnailJob
+	backgroundSuspended bool
+	backgroundChanged   chan struct{}
+	subscribers         map[chan VideoThumbnailJob]struct{}
+	settleWake          chan struct{}
+	wake                chan struct{}
+	stop                chan struct{}
+	closeOnce           sync.Once
+	workerWait          sync.WaitGroup
+	retryBackoff        time.Duration
+	completedLife       time.Duration
+	settleDelay         time.Duration
+	recordFailure       func(VideoThumbnailJob) error
+	recentFailures      map[string]VideoThumbnailJob
 }
 
 func (s *Service) SetVideoThumbnailFailureRecorder(record func(VideoThumbnailJob) error) {
@@ -105,7 +107,8 @@ func newVideoThumbnailQueue(service *Service, options ThumbnailOptions) *videoTh
 		service: service, workers: options.VideoWorkers, spawned: options.VideoWorkers, maxQueued: options.MaxQueued, timeout: options.VideoTimeout,
 		jobs: make(map[string]*videoThumbnailJob), ids: make(map[string]*videoThumbnailJob),
 		subscribers: make(map[chan VideoThumbnailJob]struct{}), settleWake: make(chan struct{}, 1), wake: make(chan struct{}, 32), stop: make(chan struct{}),
-		retryBackoff: 10 * time.Second, completedLife: 3 * time.Second, settleDelay: 2 * time.Second,
+		backgroundChanged: make(chan struct{}),
+		retryBackoff:      10 * time.Second, completedLife: 3 * time.Second, settleDelay: 2 * time.Second,
 	}
 	queue.workerWait.Add(1)
 	go queue.runSettler()
@@ -132,12 +135,14 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 	}
 	jobs := make([]VideoThumbnailJob, 0, len(sources))
 	added := 0
+	promoted := false
 	for _, source := range sources {
 		logicalKey := videoThumbnailLogicalKey(source)
 		if existing := q.jobs[logicalKey]; existing != nil {
 			if existing == q.background {
 				if !existing.preempted {
 					q.clearBackgroundLocked(existing)
+					promoted = true
 				} else if !existing.promoteOnFinish {
 					if q.foregroundQueueFullLocked() {
 						continue
@@ -195,13 +200,16 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 		added++
 	}
 	if job := q.background; added > 0 && job != nil && q.active >= q.workers &&
-		job.view.StartedAt != nil && !job.preempted && job.cancel != nil {
+		job.view.StartedAt != nil && job.view.Cancellable && !job.preempted && job.cancel != nil {
 		job.preempted = true
 		job.cancel()
 	}
 	q.mu.Unlock()
-	if added > 0 {
+	if added > 0 || promoted {
 		q.signalSettler()
+	}
+	if promoted {
+		q.signal()
 	}
 	return jobs
 }
@@ -272,6 +280,9 @@ func (q *videoThumbnailQueue) nextSettling() (*videoThumbnailJob, time.Duration)
 	index := -1
 	var wait time.Duration
 	for candidateIndex, candidate := range q.settling {
+		if candidate == q.background && q.backgroundSuspended {
+			continue
+		}
 		remaining := candidate.eligibleAt.Sub(now)
 		if remaining <= 0 {
 			index = candidateIndex
@@ -301,7 +312,7 @@ func (q *videoThumbnailQueue) settle(job *videoThumbnailJob) {
 	if err == nil {
 		_ = file.Close()
 	}
-	if errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		q.finish(job, "cancelled", "cancelled", "")
 		return
 	}
@@ -406,7 +417,7 @@ func (q *videoThumbnailQueue) next() (*videoThumbnailJob, time.Duration) {
 		return nil, 0
 	}
 	job := q.queued[0]
-	if job == q.background && (q.active > 0 || len(q.settling) > 0 || q.preparing) {
+	if job == q.background && (q.backgroundSuspended || q.active > 0 || len(q.settling) > 0 || q.preparing) {
 		return nil, 0
 	}
 	q.active++
@@ -754,6 +765,8 @@ func (q *videoThumbnailQueue) cancelJobLocked(job *videoThumbnailJob) bool {
 		q.mu.Unlock()
 		return false
 	}
+	// An explicit cancellation takes precedence over retrying a preempted attempt.
+	job.preempted = false
 	job.promoteOnFinish = false
 	if job.view.State == "queued" {
 		q.removeQueuedLocked(job)
@@ -768,21 +781,14 @@ func (q *videoThumbnailQueue) cancelJobLocked(job *videoThumbnailJob) bool {
 				return true
 			}
 		}
-		cancel := job.cancel
-		q.mu.Unlock()
-		if cancel != nil {
-			cancel()
-			return true
-		}
-		return false
 	}
 	cancel := job.cancel
-	q.mu.Unlock()
 	if cancel != nil {
+		job.view.Cancellable = false
 		cancel()
-		return true
 	}
-	return false
+	q.mu.Unlock()
+	return cancel != nil
 }
 
 func (q *videoThumbnailQueue) cancelPath(ctx context.Context, virtualPath string) {

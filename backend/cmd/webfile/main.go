@@ -394,6 +394,7 @@ func workerMain(args []string) {
 	cacheSocket := flags.String("thumbnail-cache-socket", "", "broker thumbnail cache socket")
 	cacheToken := flags.String("thumbnail-cache-token", "", "broker thumbnail cache capability")
 	elevationExpiry := flags.String("elevation-expires-at", "", "launcher-assigned deadline for elevated access")
+	taskSocket := flags.String("elevation-task-socket", "", "private elevated task socket")
 	recoverCompression := flags.Bool("recover-compression", false, "clean an exited elevated worker's compression staging")
 	_ = flags.Parse(args)
 
@@ -463,7 +464,13 @@ func workerMain(args []string) {
 		ScanInterval:         cfg.Thumbnails.SweepInterval(),
 	}, folderCache)
 	defer files.Close()
-	uploads := filesystem.NewUploadManager(resolver, filepath.Join(workerStateDir, "uploads"))
+	uploadDir := filepath.Join(workerStateDir, "uploads")
+	var uploads *filesystem.UploadManager
+	if expiresAt.IsZero() {
+		uploads = filesystem.NewUploadManager(resolver, uploadDir)
+	} else {
+		uploads = filesystem.NewElevatedUploadManager(resolver, uploadDir)
+	}
 	uploadCleanupCtx, stopUploadCleanup := context.WithCancel(context.Background())
 	defer stopUploadCleanup()
 	pollInterval, err := time.ParseDuration(cfg.Watch.PollInterval)
@@ -498,14 +505,37 @@ func workerMain(args []string) {
 	defer listener.Close()
 	_ = os.Chmod(*socketPath, 0o600)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	ctx, stop := context.WithCancel(signals)
 	defer stop()
+	if *taskSocket != "" {
+		fatalIf(validateElevationTaskSocket(*socketPath, *taskSocket, expiresAt), "invalid elevated task socket")
+		taskListener, err := net.Listen("unix", *taskSocket)
+		fatalIf(err, "elevated task listener failed")
+		defer taskListener.Close()
+		_ = os.Chmod(*taskSocket, 0o600)
+		taskServer := &http.Server{Handler: app.ElevationTaskHandler(stop), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+		defer taskServer.Close()
+		go func() {
+			if err := taskServer.Serve(taskListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("elevated task listener stopped", "err", err)
+			}
+		}()
+	}
 	slog.Info("filesystem worker ready", slog.String("user", *username), slog.Int("uid", os.Geteuid()))
 	stopBackground := func() {
 		stopUploadCleanup()
 		files.StopBackgroundWork()
 	}
 	fatalIf(serveFilesystemWorker(ctx, expiresAt, listener, app.HandlerForLifetime, opManager, stopBackground), "worker stopped")
+}
+
+func validateElevationTaskSocket(workerSocket, taskSocket string, expiresAt time.Time) error {
+	if expiresAt.IsZero() || taskSocket != filepath.Join(filepath.Dir(workerSocket), "tasks.sock") || taskSocket == workerSocket {
+		return errors.New("task socket must be beside the elevated filesystem socket")
+	}
+	return nil
 }
 
 func serveFilesystemWorker(ctx context.Context, expiresAt time.Time, listener net.Listener, makeHandler func(context.Context) http.Handler, tasks *operations.Manager, stopBackground func()) error {

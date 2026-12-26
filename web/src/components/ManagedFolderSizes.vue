@@ -40,6 +40,7 @@ function formatBytes(size: number) {
 const labels: Record<ManagedSizeStatus['status'], string> = {
   unmanaged: 'Not managed',
   paused: 'Automatic refresh is off',
+  suspended: 'Automatic refresh is suspended',
   attention: 'Needs attention',
   refreshing: 'Refreshing',
   waiting_for_subfolders: 'Waiting for subfolders',

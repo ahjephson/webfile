@@ -11,6 +11,48 @@ import (
 	"webfile/internal/operations"
 )
 
+func (s *Server) maintenanceSuspension(w http.ResponseWriter, r *http.Request) {
+	s.maintenanceMu.Lock()
+	defer s.maintenanceMu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, s.ops.MaintenanceSuspension())
+}
+
+func (s *Server) setMaintenanceSuspension(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Worker    string `json:"worker"`
+		Suspended *bool  `json:"suspended"`
+	}
+	if err := decodeJSON(r, &request); err != nil || request.Suspended == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a background worker and whether to suspend it."})
+		return
+	}
+	var kind string
+	switch request.Worker {
+	case "thumbnails":
+		kind = operations.ThumbnailScanJobKind
+	case "folder_sizes":
+		kind = operations.ManagedSizeJobKind
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown background worker."})
+		return
+	}
+	s.maintenanceMu.Lock()
+	defer s.maintenanceMu.Unlock()
+	state, err := s.ops.SetMaintenanceSuspension(r.Context(), kind, *request.Suspended)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	s.applyMaintenanceSuspension(state)
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) applyMaintenanceSuspension(state operations.MaintenanceSuspension) {
+	s.files.SetBackgroundThumbnailsSuspended(state.Thumbnails)
+	s.files.SetManagedSizeSuspended(state.FolderSizes)
+}
+
 func (s *Server) initManagedSizes() {
 	settings, err := s.ops.LoadFolderSizeManagement(context.Background())
 	if err != nil {

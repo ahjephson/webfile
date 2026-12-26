@@ -235,6 +235,9 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
+	if s.opts.AuthMode != "none" && s.proxyUnifiedTasks(w, r, id) {
+		return
+	}
 	if s.opts.AuthMode != "none" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		ctx, release, ok := s.opts.Sessions.Watch(r)
 		if !ok {
@@ -246,6 +249,16 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 	}
 	process := (*worker.Process)(nil)
 	state, elevated := s.elevationForRequest(r)
+	if s.opts.AuthMode != "none" && r.URL.Path == "/api/fs/jobs/suspension" {
+		expected := "normal"
+		if elevated {
+			expected = elevationScope(state)
+		}
+		if r.Header.Get("X-WebFile-Worker-Scope") != expected {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "The background worker changed. Reload its status and try again.", "code": "worker_scope_changed"})
+			return
+		}
+	}
 	if elevated {
 		process = state.process
 		ctx, cancel := context.WithDeadline(r.Context(), process.ElevationExpiresAt)
@@ -261,7 +274,12 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "The file service is currently unavailable. Please try again."})
 		return
 	}
-	settings := s.opts.State.Preferences(id.Username).Thumbnails
+	s.setWorkerHeaders(r, id.Username, elevated, csrf)
+	process.Proxy.ServeHTTP(w, r)
+}
+
+func (s *MainServer) setWorkerHeaders(r *http.Request, username string, elevated bool, csrf string) {
+	settings := s.opts.State.Preferences(username).Thumbnails
 	if settings == nil {
 		settings = &s.opts.ThumbnailDefaults
 	}
@@ -274,6 +292,7 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 	// Overwrite client input: only validated, persisted preferences reach workers.
 	r.Header.Set(thumbnailsettings.Header, string(encoded))
 	r.Header.Del("X-WebFile-Proxy-Token")
+	r.Header.Del("X-WebFile-Worker-Scope")
 	r.Header.Del(folderSizeSessionHeader)
 	if r.URL.Path == "/api/fs/dir" || r.URL.Path == "/api/fs/dir/folder-sizes" {
 		if s.opts.AuthMode == "none" {
@@ -282,7 +301,6 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 			r.Header.Set(folderSizeSessionHeader, fmt.Sprintf("%x", sha256.Sum256([]byte(csrf))))
 		}
 	}
-	process.Proxy.ServeHTTP(w, r)
 }
 
 func (s *MainServer) elevate(w http.ResponseWriter, r *http.Request) {
@@ -334,8 +352,12 @@ func (s *MainServer) elevate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
-	previous := s.registerElevationLocked(key, elevationState{token: token, process: process, release: release})
+	grant := elevationState{token: token, process: process, release: release}
+	previous := s.registerElevationLocked(key, grant)
 	s.elevationMu.Unlock()
+	if process.TaskProxy != nil {
+		go s.observeElevatedTasks(sessionCtx, key, grant)
+	}
 	go func() {
 		<-sessionCtx.Done()
 		if err := s.dropElevationForKey(key, token); err != nil {
@@ -375,9 +397,58 @@ func (s *MainServer) dropElevation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
 		return
 	}
-	if s.revokeSessionElevation(w, r) {
+	key, ok := s.opts.Sessions.Key(r)
+	if !ok {
 		w.WriteHeader(http.StatusNoContent)
+		return
 	}
+	s.elevationMu.Lock()
+	grants := slices.Clone(s.elevations[key])
+	s.elevationMu.Unlock()
+	if scope := r.Header.Get("X-WebFile-Elevation-Scope"); len(grants) != 0 && scope != "" && scope != elevationScope(grants[len(grants)-1]) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Elevated access changed. Check the current tasks before stopping them.", "code": "elevation_changed"})
+		return
+	}
+	if r.Header.Get("X-WebFile-Elevation-Idle-Only") == "1" && !s.sealIdleElevations(w, r, key, grants) {
+		return
+	}
+	// Grants registered after the snapshot are outside this confirmation.
+	if err := s.dropSelectedElevations(key, grants); err != nil {
+		slog.Warn("revoke elevated filesystem worker", "err", err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Could not stop elevated work. Try dropping elevated access again."})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func elevationScope(grant elevationState) string {
+	if grant.process == nil || grant.process.ElevationExpiresAt.IsZero() {
+		return "none"
+	}
+	return grant.process.ElevationExpiresAt.Format(time.RFC3339Nano)
+}
+
+func (s *MainServer) sealIdleElevations(w http.ResponseWriter, r *http.Request, key string, grants []elevationState) bool {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	// The currently authorized grant is last. Seal it only after checking
+	// older workers. An older worker may still be finishing a transfer.
+	for _, grant := range grants {
+		sealed, err := grant.process.SealIdleElevation(ctx)
+		if sealed {
+			continue
+		}
+		code, message := "elevated_work_running", "Elevated work is still in progress."
+		if err != nil {
+			if finished, err := s.collectElevatedHistory(ctx, key, grant); finished && err == nil {
+				continue
+			}
+			code, message = "elevated_work_unconfirmed", "Could not check for running elevated tasks."
+		}
+		writeJSON(w, http.StatusConflict, map[string]string{"error": message, "code": code})
+		return false
+	}
+	return true
 }
 
 func (s *MainServer) elevationForRequest(r *http.Request) (elevationState, bool) {
@@ -411,10 +482,20 @@ func (s *MainServer) revokeSessionElevation(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *MainServer) dropElevationForKey(key, token string) error {
+	return s.dropMatchingElevations(key, func(grant elevationState) bool { return token == "" || grant.token == token })
+}
+
+func (s *MainServer) dropSelectedElevations(key string, grants []elevationState) error {
+	return s.dropMatchingElevations(key, func(grant elevationState) bool {
+		return slices.ContainsFunc(grants, func(selected elevationState) bool { return grant.token == selected.token })
+	})
+}
+
+func (s *MainServer) dropMatchingElevations(key string, matches func(elevationState) bool) error {
 	s.elevationMu.Lock()
 	var pending []elevationState
 	for index, grant := range s.elevations[key] {
-		if token == "" || grant.token == token {
+		if matches(grant) {
 			s.elevations[key][index].revoking = true
 			pending = append(pending, grant)
 		}
@@ -433,10 +514,24 @@ func (s *MainServer) stopElevation(key string, state elevationState) error {
 	if err := s.opts.Workers.DropElevation(context.Background(), state.token); err != nil {
 		return err
 	}
+	if state.process != nil && state.process.TaskProxy != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		// A later snapshot can finish collecting history if this read fails.
+		if _, err := s.collectElevatedHistory(ctx, key, state); err != nil {
+			slog.Warn("collect stopped elevated task history", "err", err)
+		}
+		return nil
+	}
+	s.removeElevation(key, state.token)
+	return nil
+}
+
+func (s *MainServer) removeElevation(key, token string) {
 	s.elevationMu.Lock()
 	grants := s.elevations[key]
 	for index, grant := range grants {
-		if grant.token == state.token {
+		if grant.token == token {
 			grants = slices.Delete(grants, index, index+1)
 			if len(grants) == 0 {
 				delete(s.elevations, key)
@@ -444,12 +539,13 @@ func (s *MainServer) stopElevation(key string, state elevationState) error {
 				s.elevations[key] = grants
 			}
 			s.elevationMu.Unlock()
-			grant.release()
-			return nil
+			if grant.release != nil {
+				grant.release()
+			}
+			return
 		}
 	}
 	s.elevationMu.Unlock()
-	return nil
 }
 
 func (s *MainServer) identityForRequest(r *http.Request) (identity.Identity, string, bool) {

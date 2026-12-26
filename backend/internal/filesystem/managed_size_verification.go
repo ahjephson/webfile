@@ -16,6 +16,7 @@ import (
 
 	"webfile/internal/clienterror"
 	"webfile/internal/foldersizecache"
+	"webfile/internal/taskcontrol"
 )
 
 const managedVerificationBatch = 512
@@ -243,7 +244,7 @@ func (batch *verificationBatch) hasTime() bool {
 }
 
 func (batch *verificationBatch) take(ctx context.Context) (bool, error) {
-	if err := ctx.Err(); err != nil {
+	if err := taskcontrol.Wait(ctx); err != nil {
 		return false, err
 	}
 	if !batch.hasTime() || len(batch.totals) >= managedSizeWriteBatch || len(batch.scan.service.folderSizeSlots) != 0 {
@@ -262,6 +263,9 @@ func (batch *verificationBatch) take(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		if err != nil {
+			return false, err
+		}
+		if err := taskcontrol.Wait(ctx); err != nil {
 			return false, err
 		}
 		if batch.remaining == managedVerificationBatch {

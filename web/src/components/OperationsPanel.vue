@@ -32,18 +32,26 @@ const activeTasks = computed(() => [...props.operations].sort((a, b) => {
   if (b.state === 'queued') return -1
   return Date.parse(a.started_at) - Date.parse(b.started_at)
 }))
-const maxQueuePosition = computed(() => Math.max(0, ...activeTasks.value.map(operation => operation.queue_position ?? 0)))
+const maxQueuePositions = computed(() => {
+  let normal = 0, elevated = 0
+  for (const task of activeTasks.value) {
+    if (task.elevated) elevated = Math.max(elevated, task.queue_position ?? 0)
+    else normal = Math.max(normal, task.queue_position ?? 0)
+  }
+  return { normal, elevated }
+})
+const mixedQueue = computed(() => maxQueuePositions.value.normal > 0 && maxQueuePositions.value.elevated > 0)
 const queueMenuId = useId()
 const queueMenu = ref<InstanceType<typeof Menu> | null>(null)
 const queueMenuOperationId = ref<string | null>(null)
 
 function supportsPause(operation: FileOperation) {
-  return operation.cancellable && ['copy', 'move', 'delete', 'extract', 'archive', 'compress', 'upload', 'undo_copy', 'undo_move'].includes(operation.kind)
+  return !operation.elevation_ended && operation.cancellable && ['copy', 'move', 'delete', 'extract', 'archive', 'compress', 'upload', 'undo_copy', 'undo_move'].includes(operation.kind)
 }
 
 const queueActions = computed<MenuItem[]>(() => {
   const operation = props.operations.find(item => item.id === queueMenuOperationId.value)
-  if (operation?.state !== 'queued') return []
+  if (operation?.state !== 'queued' || operation.elevation_ended) return []
 
   const actions: MenuItem[] = []
   if (operation.kind !== 'upload' && !operation.paused) {
@@ -208,6 +216,8 @@ function etaLabel(operation: FileOperation): string {
             <div class="flex items-start gap-3">
               <div class="min-w-0 flex-1">
                 <div class="truncate text-sm font-medium">{{ label(operation) }}</div>
+                <span v-if="operation.elevated" class="webfile-status-warning inline-block rounded px-1.5 py-0.5 text-xs">Elevated</span>
+                <p v-if="operation.elevation_ended && operation.state === 'running'" class="mt-1 text-xs text-zinc-500">Finishing after elevated access expired</p>
                 <div v-if="operation.state !== 'queued' || !operation.paused" class="mt-1 truncate text-xs text-zinc-500">{{ operation.message || phaseLabel(operation) }}</div>
               </div>
               <span class="webfile-status-processing rounded px-2 py-0.5 text-xs capitalize">{{ stateLabel(operation) }}</span>
@@ -215,13 +225,13 @@ function etaLabel(operation: FileOperation): string {
             </div>
             <div class="mt-3">
               <div v-if="operation.state === 'queued'" class="flex items-center justify-between gap-3 text-xs text-zinc-500">
-                <span>{{ operation.kind === 'upload' ? 'Waiting to upload' : `Queue position ${operation.queue_position}` }}</span>
+                <span>{{ operation.kind === 'upload' ? 'Waiting to upload' : mixedQueue ? 'Waiting to start' : `Queue position ${operation.queue_position}` }}</span>
                 <div class="flex flex-wrap items-center justify-end gap-1">
-                  <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move up'" icon="pi pi-arrow-up" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) <= 1" :aria-label="`Move ${label(operation)} up`" @click="emit('reorder', operation.id, 'up')" />
-                  <Button v-if="operation.kind !== 'upload'" v-tooltip.top="'Move down'" icon="pi pi-arrow-down" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) >= maxQueuePosition" :aria-label="`Move ${label(operation)} down`" @click="emit('reorder', operation.id, 'down')" />
+                  <Button v-if="operation.kind !== 'upload' && !operation.elevation_ended" v-tooltip.top="'Move up'" icon="pi pi-arrow-up" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) <= 1" :aria-label="`Move ${label(operation)} up`" @click="emit('reorder', operation.id, 'up')" />
+                  <Button v-if="operation.kind !== 'upload' && !operation.elevation_ended" v-tooltip.top="'Move down'" icon="pi pi-arrow-down" size="small" severity="secondary" text :disabled="(operation.queue_position ?? 0) >= maxQueuePositions[operation.elevated ? 'elevated' : 'normal']" :aria-label="`Move ${label(operation)} down`" @click="emit('reorder', operation.id, 'down')" />
                   <Button label="Cancel" size="small" severity="secondary" text @click="emit('cancel', operation)" />
                   <Button
-                    v-if="supportsPause(operation) || (operation.kind !== 'upload' && !operation.paused)" v-tooltip.top="'More actions'"
+                    v-if="!operation.elevation_ended && (supportsPause(operation) || (operation.kind !== 'upload' && !operation.paused))" v-tooltip.top="'More actions'"
                     icon="pi pi-ellipsis-v" size="small" severity="secondary" text aria-haspopup="menu" :aria-controls="queueMenuId"
                     :aria-label="`More actions for ${label(operation)}`" :aria-expanded="queueMenuOperationId === operation.id"
                     @click="toggleQueueMenu($event, operation)"
@@ -239,7 +249,7 @@ function etaLabel(operation: FileOperation): string {
                 <span>{{ formatProgress(operation) }}</span>
               </div>
               <div v-if="operation.state !== 'queued'" class="mt-2 flex items-center justify-between gap-3 text-xs text-zinc-500">
-                <Button v-if="operation.kind === 'extract' && operation.state === 'awaiting_input' && operation.phase === 'awaiting_password'" label="Enter password" icon="pi pi-key" size="small" severity="secondary" outlined @click="emit('password', operation)" />
+                <Button v-if="!operation.elevation_ended && operation.kind === 'extract' && operation.state === 'awaiting_input' && operation.phase === 'awaiting_password'" label="Enter password" icon="pi pi-key" size="small" severity="secondary" outlined @click="emit('password', operation)" />
                 <span v-else-if="operation.progress_total > 0 || (['delete', 'compress'].includes(operation.kind) && operation.progress_unit === 'items')">{{ formatProgress(operation) }}</span>
                 <span v-else />
                 <Button v-if="supportsPause(operation) && ['preparing', 'running', 'awaiting_input'].includes(operation.state)" :label="operation.paused ? 'Resume' : 'Pause'" :icon="operation.paused ? 'pi pi-play' : 'pi pi-pause'" :aria-label="`${operation.paused ? 'Resume' : 'Pause'} ${label(operation)}`" size="small" severity="secondary" text @click="emit('pause', operation)" />

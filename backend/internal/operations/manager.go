@@ -43,6 +43,8 @@ const (
 )
 
 type Operation struct {
+	Elevated       bool            `json:"elevated,omitempty"`
+	ElevationEnded bool            `json:"elevation_ended,omitempty"`
 	UndoExpiresAt  *time.Time      `json:"undo_expires_at,omitempty"`
 	UndoData       json.RawMessage `json:"-"`
 	UndoAvailable  bool            `json:"undo_available,omitempty"`
@@ -290,24 +292,26 @@ type record struct {
 }
 
 type Manager struct {
-	undoDir        string
-	undoTemporary  bool
-	undoTimer      *time.Timer
-	undoOwner      string
-	historyCleanup func(Operation) error
-	mu             sync.Mutex
-	records        map[string]*record
-	subs           map[chan Operation]struct{}
-	queue          []string
-	store          *Store
-	maxKeep        int
-	maxConcurrent  int
-	automaticID    string
-	maintenance    map[string]string
-	manualID       string
-	earlyID        string
-	closed         bool
-	wg             sync.WaitGroup
+	undoDir               string
+	undoTemporary         bool
+	undoTimer             *time.Timer
+	undoOwner             string
+	historyCleanup        func(Operation) error
+	mu                    sync.Mutex
+	records               map[string]*record
+	subs                  map[chan Operation]struct{}
+	queue                 []string
+	store                 *Store
+	maxKeep               int
+	maxConcurrent         int
+	automaticID           string
+	maintenance           map[string]string
+	maintenanceControls   map[string]*taskcontrol.Control
+	maintenanceSuspension MaintenanceSuspension
+	manualID              string
+	earlyID               string
+	closed                bool
+	wg                    sync.WaitGroup
 
 	elevationDeadline time.Time
 }
@@ -322,6 +326,10 @@ func Open(databasePath string, maxKeep, maxConcurrent int) (*Manager, error) {
 		return nil, err
 	}
 	manager := newManager(store, maxKeep, maxConcurrent)
+	if err := manager.loadMaintenanceSuspension(); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	manager.undoDir = filepath.Join(filepath.Dir(databasePath), "undo-journals")
 	if err := os.MkdirAll(manager.undoDir, 0700); err != nil {
 		_ = store.Close()
@@ -388,6 +396,9 @@ func newManager(store *Store, maxKeep, maxConcurrent int) *Manager {
 		maxKeep:       maxKeep,
 		maxConcurrent: maxConcurrent,
 		maintenance:   make(map[string]string),
+		maintenanceControls: map[string]*taskcontrol.Control{
+			ManagedSizeJobKind: taskcontrol.New(), ThumbnailScanJobKind: taskcontrol.New(),
+		},
 	}
 }
 
@@ -427,6 +438,7 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 	}
 
 	m.mu.Lock()
+	op.Elevated = !m.elevationDeadline.IsZero()
 	accepting := m.acceptsWorkLocked()
 	if IsMaintenanceJob(kind) && accepting {
 		for _, rec := range m.records {
@@ -465,6 +477,12 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 	if options.UndoSource != "" {
 		undoReason = undoClaimed
 	}
+	control := m.maintenanceControls[kind]
+	if control != nil {
+		op.Paused = m.maintenanceSuspension.paused(kind)
+	} else {
+		control = taskcontrol.New()
+	}
 	if err := m.admitLocked(op, owner, undoReason); err != nil {
 		op = rejectAdmission(op, err)
 		rec := &record{op: op}
@@ -478,7 +496,7 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 		}
 		return op
 	}
-	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, relatedPath: options.RelatedPath, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish, lastPersistence: now}
+	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, relatedPath: options.RelatedPath, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: control, onFinish: options.OnFinish, lastPersistence: now}
 	m.records[id] = rec
 	m.queue = append(m.queue, id)
 	m.refreshQueuePositionsLocked()
@@ -858,6 +876,9 @@ func taskError(run func() error) (err error) {
 func (m *Manager) UpsertExternal(id, kind string, sources []string, destination string, state State, bytesDone, bytesTotal, itemsDone, itemsTotal int64, message, errText string, requestedAttempt ...string) Operation {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if activeState(state) && !m.acceptsWorkLocked() {
+		return Operation{ID: id, Kind: kind, State: StateFailed, Error: "This worker is no longer accepting new tasks."}
+	}
 	attempt := newID()
 	if len(requestedAttempt) > 0 && requestedAttempt[0] != "" {
 		attempt = requestedAttempt[0]
@@ -903,6 +924,7 @@ func (m *Manager) upsertExternalLocked(id, kind string, sources []string, destin
 	}
 	op := rec.op
 	op.AttemptID = attempt
+	op.Elevated = !m.elevationDeadline.IsZero()
 	op.Diagnostics = nil
 	op.Kind = kind
 	op.Sources = append([]string(nil), sources...)
@@ -968,12 +990,7 @@ func (m *Manager) ReportExternalFailure(id, attempt string, stop func(string)) (
 	defer m.mu.Unlock()
 	rec := m.records[id]
 	if id == "" && attempt != "" {
-		for _, candidate := range m.records {
-			if candidate.op.AttemptID == attempt {
-				rec = candidate
-				break
-			}
-		}
+		rec = m.uploadAttemptLocked(attempt)
 	}
 	if rec == nil || !rec.external || rec.op.Kind != "upload" {
 		return Operation{}, false
@@ -986,6 +1003,24 @@ func (m *Manager) ReportExternalFailure(id, attempt string, stop func(string)) (
 		rec.clientFailure = true
 	}
 	return cloneOperation(rec.op), true
+}
+
+func (m *Manager) GetUploadAttempt(attempt string) (Operation, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec := m.uploadAttemptLocked(attempt); rec != nil {
+		return cloneOperation(rec.op), true
+	}
+	return Operation{}, false
+}
+
+func (m *Manager) uploadAttemptLocked(attempt string) *record {
+	for _, candidate := range m.records {
+		if candidate.external && candidate.op.Kind == "upload" && candidate.op.AttemptID == attempt {
+			return candidate
+		}
+	}
+	return nil
 }
 
 // FailExternal preserves cancellation and newer upload attempts when an older
@@ -1341,6 +1376,23 @@ func (m *Manager) DrainElevatedTransfers(ctx context.Context) error {
 	m.interruptTasksLocked(true, "Elevated access expired before the task finished.", "Interrupted by elevation expiry")
 	m.mu.Unlock()
 	return m.waitForTasks(ctx)
+}
+
+// SealIdleElevation stops new work atomically with the running-task check.
+// An acknowledged revocation is handled separately by the launcher.
+func (m *Manager) SealIdleElevation(ctx context.Context) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	for _, rec := range m.records {
+		if rec.op.State != StateQueued && activeState(rec.op.State) {
+			return false
+		}
+	}
+	m.elevationDeadline = time.Now()
+	return true
 }
 
 func (m *Manager) Close(ctx context.Context) error {

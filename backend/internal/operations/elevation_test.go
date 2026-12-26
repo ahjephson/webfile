@@ -7,6 +7,54 @@ import (
 	"time"
 )
 
+func TestSealIdleElevationLeavesRunningTasksAloneAndClosesAdmission(t *testing.T) {
+	manager := New(20)
+	defer func() { _ = manager.Close(t.Context()) }()
+	manager.SetElevationDeadline(time.Now().Add(time.Minute))
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if manager.SealIdleElevation(cancelled) {
+		t.Fatal("abandoned idle check sealed an active grant")
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	operation := manager.Start("move", nil, "", func(ctx context.Context, _ Reporter) error {
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("move did not start")
+	}
+	if manager.SealIdleElevation(t.Context()) {
+		t.Fatal("sealed an elevation with a running move")
+	}
+	close(release)
+	deadline := time.Now().Add(3 * time.Second)
+	for !manager.SealIdleElevation(t.Context()) {
+		if time.Now().After(deadline) {
+			t.Fatal("elevation did not become idle")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if finished, ok := manager.Get(operation.ID); !ok || finished.State != StateCompleted {
+		t.Fatalf("running move did not finish normally: %+v", finished)
+	}
+	blocked := manager.Start("copy", nil, "", func(context.Context, Reporter) error { return nil })
+	if activeState(blocked.State) {
+		t.Fatalf("new task admitted after idle seal: %+v", blocked)
+	}
+	legacyUpload := manager.UpsertExternal("upload", "upload", nil, "", StateRunning, 0, 8, 0, 1, "", "")
+	if legacyUpload.State != StateFailed {
+		t.Fatalf("external task admitted after idle seal: %+v", legacyUpload)
+	}
+}
+
 func TestElevationExpiryFinishesRunningCopiesAndMovesOnly(t *testing.T) {
 	m := newManager(nil, 20, 2)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

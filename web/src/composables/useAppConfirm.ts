@@ -6,6 +6,7 @@ interface Confirmation {
   icon?: string
   rejectLabel: string
   acceptLabel: string
+  acknowledgement?: string
   acceptProps?: { severity?: 'danger' }
   accept: () => unknown | Promise<unknown>
 }

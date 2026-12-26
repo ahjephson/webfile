@@ -8,11 +8,11 @@ import Dialog from './AppDialog.vue'
 import DestinationDialog from './DestinationDialog.vue'
 import ManagedFolderSizes from './ManagedFolderSizes.vue'
 import OperationDetails from './OperationDetails.vue'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
 import { compareThumbnailTimestamps } from '@/composables/useThumbnailJobs'
-import type { JobHistoryRef, FileOperation, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
+import type { JobHistoryRef, FileOperation, MaintenanceSuspension, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, isMaintenanceJob, operationLabel, operationStateLabel } from '@/utils/workItems'
 
 type Tab = 'history' | 'jobs' | 'sizes'
@@ -33,6 +33,7 @@ type Row = {
 const props = defineProps<{
   visible: boolean
   storageKey: string
+  workerScope: string
   requestedTab: 'jobs' | null
   operations: FileOperation[]
   thumbnails: VideoThumbnailJob[]
@@ -53,6 +54,7 @@ const emit = defineEmits<{
   'removed-job-history': [jobs: JobHistoryRef[]]
   'job-started': [operation: FileOperation]
   'management-changed': []
+  'refresh-session': []
 }>()
 const confirm = useAppConfirm()
 const toast = useToast()
@@ -87,6 +89,60 @@ function loadState(): State {
 const state = ref(loadState())
 const managedSizesEnabled = ref(false)
 const activeTab = computed(() => state.value.tab === 'sizes' && !managedSizesEnabled.value ? 'jobs' : state.value.tab)
+const suspension = ref<MaintenanceSuspension>()
+const suspensionError = ref('')
+let suspensionRead: AbortController | undefined
+let suspensionWrite: AbortController | undefined
+const suspensionBusy = ref(false)
+
+function loadSuspension(clearError = true) {
+  if (suspensionBusy.value) return
+  suspensionRead?.abort()
+  const request = new AbortController()
+  suspensionRead = request
+  if (clearError) suspensionError.value = ''
+  void api.maintenanceSuspension(props.workerScope, request.signal).then(result => {
+    if (!request.signal.aborted) suspension.value = result
+  }).catch(err => {
+    if (request.signal.aborted) return
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') {
+      suspension.value = undefined
+      suspensionError.value = err.message
+      emit('refresh-session')
+    } else {
+      suspensionError.value ||= 'Could not load background worker status.'
+    }
+  })
+}
+
+async function toggleSuspension(worker: keyof MaintenanceSuspension) {
+  if (!suspension.value || suspensionBusy.value) return
+  moreTrigger?.focus({ preventScroll: true })
+  suspensionRead?.abort()
+  const request = new AbortController()
+  suspensionWrite = request
+  suspensionBusy.value = true
+  suspensionError.value = ''
+  let reconcile = false
+  try {
+    const result = await api.setMaintenanceSuspension(props.workerScope, worker, !suspension.value[worker], request.signal)
+    if (!request.signal.aborted) suspension.value = result
+  } catch (err) {
+    if (!request.signal.aborted) {
+      suspension.value = undefined
+      suspensionError.value = err instanceof Error ? err.message : 'Could not change background worker status.'
+      if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
+      else reconcile = true
+    }
+  } finally {
+    if (suspensionWrite === request) {
+      suspensionBusy.value = false
+      suspensionWrite = undefined
+      if (reconcile && props.visible) loadSuspension(false)
+    }
+  }
+}
+
 const view = computed(() => activeTab.value === 'history' ? state.value.history : state.value.jobs)
 const failures = ref<ThumbnailFailure[]>([])
 const checkedFailureVersions = ref(new Set<string>())
@@ -99,15 +155,17 @@ const thumbnailStartError = ref('')
 
 async function queueThumbnailScan(path: string) {
   if (thumbnailStarting.value) return
+  const scope = props.workerScope
   thumbnailStarting.value = true
   thumbnailStartError.value = ''
   try {
     const job = await api.startThumbnailScan(path)
+    if (scope !== props.workerScope) return
     emit('job-started', job)
     thumbnailPicker.value = false
     openOperationJob(job.id)
   } catch (err) {
-    thumbnailStartError.value = err instanceof Error ? err.message : 'Could not queue the thumbnail scan.'
+    if (scope === props.workerScope) thumbnailStartError.value = err instanceof Error ? err.message : 'Could not queue the thumbnail scan.'
   } finally {
     thumbnailStarting.value = false
   }
@@ -310,7 +368,8 @@ const tabActions = computed(() => {
       emit('clear-history')
     },
   }]
-  return [
+  const background = suspension.value
+  const actions = [
     {
       label: 'Generate video thumbnails…', icon: 'pi pi-images',
       command: () => {
@@ -326,6 +385,15 @@ const tabActions = computed(() => {
       command: () => { void confirmClearMatchingJobHistory() },
     },
   ]
+  if (!background) return actions
+  const control = (worker: keyof MaintenanceSuspension, label: string) => {
+    const paused = background[worker]
+    return { label: `${paused ? 'Resume' : 'Suspend'} ${label}`, icon: paused ? 'pi pi-play' : 'pi pi-pause',
+      disabled: suspensionBusy.value, command: () => { void toggleSuspension(worker) } }
+  }
+  return [actions[0], { separator: true }, control('thumbnails', 'background thumbnails'),
+    ...(managedSizesEnabled.value || background.folder_sizes ? [control('folder_sizes', 'folder-size refresh')] : []),
+    { separator: true }, actions[1]]
 })
 
 function toggleActions(event: MouseEvent) {
@@ -335,6 +403,7 @@ function toggleActions(event: MouseEvent) {
 
 async function confirmClearMatchingJobHistory() {
   if (preparingBulkRemoval.value) return
+  const scope = props.workerScope
   const trigger = moreTrigger
   trigger?.focus({ preventScroll: true })
   const jobs: JobHistoryRef[] = matchingLocalHistory.value.flatMap(row => 'operation' in row
@@ -367,7 +436,7 @@ async function confirmClearMatchingJobHistory() {
       trigger?.focus({ preventScroll: true })
     }
   }
-  if (!jobs.length) return
+  if (!jobs.length || scope !== props.workerScope) return
   jobs.sort((left, right) => (view.value.oldestFirst ? 1 : -1) * (Date.parse(left.updated_at) - Date.parse(right.updated_at)))
   let offset = 0
   let removedCount = 0
@@ -381,7 +450,7 @@ async function confirmClearMatchingJobHistory() {
     acceptLabel: 'Remove',
     acceptProps: { severity: 'danger' },
     accept: async () => {
-      if (!props.visible) return
+      if (!props.visible || scope !== props.workerScope) return
       const controller = new AbortController()
       bulkRemoveRequest = controller
       const batchSize = 1000
@@ -453,7 +522,7 @@ watch([list, activeTab, () => rows.value.length, loadingFailures], () => {
   restoreScroll.value = false
 }, { flush: 'post' })
 
-watch(() => props.visible, (visible, _, onCleanup) => {
+watch([() => props.visible, () => props.workerScope], ([visible], _, onCleanup) => {
   managedSizesEnabled.value = false
   if (!visible) return
   const request = new AbortController()
@@ -462,6 +531,34 @@ watch(() => props.visible, (visible, _, onCleanup) => {
     if (!request.signal.aborted) managedSizesEnabled.value = settings.enabled
   }).catch(() => { /* The tab requires a confirmed enabled setting. */ })
 }, { immediate: true })
+
+watch([() => props.visible, () => props.workerScope], ([visible], previous) => {
+  suspensionRead?.abort()
+  if (previous?.[1] !== props.workerScope) {
+    suspensionWrite?.abort()
+    suspensionWrite = undefined
+    suspensionBusy.value = false
+  }
+  suspension.value = undefined
+  suspensionError.value = ''
+  if (visible) loadSuspension()
+}, { immediate: true })
+
+watch(() => props.workerScope, () => {
+  dismissRequest?.abort()
+  bulkRemoveRequest?.abort()
+  moreMenu.value?.hide()
+  thumbnailPicker.value = false
+  dismissError.value = ''
+  state.value.jobs.selection = ''
+  state.value.jobs.detail = false
+  state.value.jobs.linked = false
+  state.value.failureCursors = []
+  failures.value = []
+  checkedFailureVersions.value = new Set()
+  nextFailurePage.value = undefined
+  refreshFailures()
+})
 
 watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
   if (visible) {
@@ -505,6 +602,8 @@ watch(state, () => {
 }, { deep: true })
 
 onBeforeUnmount(() => {
+  suspensionRead?.abort()
+  suspensionWrite?.abort()
   failuresRequest?.abort()
   dismissRequest?.abort()
   bulkRemoveRequest?.abort()
@@ -556,7 +655,7 @@ function saveScroll(event: Event) {
 }
 
 function canUndo(operation: FileOperation) {
-  return operation.undo_available && operation.state === 'completed' && !!operation.undo_expires_at && Date.parse(operation.undo_expires_at) > clock.value
+  return !operation.elevation_ended && operation.undo_available && operation.state === 'completed' && !!operation.undo_expires_at && Date.parse(operation.undo_expires_at) > clock.value
 }
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -586,6 +685,15 @@ function statusClass(row: Row) {
           <Menu :id="moreMenuId" ref="moreMenu" popup :model="tabActions" :base-z-index="1100" aria-label="Actions"
             @show="moreExpanded = true" @hide="moreExpanded = false" />
         </div>
+      </div>
+
+      <div v-if="activeTab !== 'history' && (suspension?.thumbnails || suspension?.folder_sizes)" class="flex shrink-0 flex-wrap gap-2 text-sm" role="status">
+        <span v-if="suspension?.thumbnails" class="webfile-status-warning rounded px-2 py-1">Background thumbnails suspended</span>
+        <span v-if="suspension?.folder_sizes" class="webfile-status-warning rounded px-2 py-1">Folder-size refresh suspended</span>
+      </div>
+      <div v-if="activeTab === 'jobs' && suspensionError" class="flex shrink-0 items-center gap-2 text-sm" role="alert">
+        <span class="webfile-text-error">{{ suspensionError }}</span>
+        <Button label="Reload worker status" size="small" text @click="loadSuspension()" />
       </div>
 
       <ManagedFolderSizes v-if="activeTab === 'sizes' && visible" v-model:selection="state.managedSelection"
@@ -626,6 +734,7 @@ function statusClass(row: Row) {
               <span class="min-w-0 break-words text-sm font-medium">{{ row.label }}</span>
               <span class="shrink-0 rounded-md px-1.5 py-0.5 text-[0.7rem] capitalize" :class="statusClass(row)" data-task-status>{{ row.status }}</span>
             </span>
+            <span v-if="'operation' in row && row.operation.elevated" class="webfile-status-warning mt-1 inline-block rounded px-1.5 py-0.5 text-xs">Elevated</span>
             <span class="mt-1 block truncate text-xs text-zinc-500">{{ row.path }}</span>
           </button>
         </div>
@@ -637,6 +746,7 @@ function statusClass(row: Row) {
             <div>
               <div class="mb-2 flex flex-wrap items-center gap-2">
                 <span class="rounded-md px-2 py-0.5 text-xs capitalize" data-task-status :class="statusClass(selected)">{{ selected.status }}</span>
+                <span v-if="selectedOperation?.elevated" class="webfile-status-warning rounded px-1.5 py-0.5 text-xs">Elevated</span>
                 <time class="text-xs text-zinc-500" :datetime="selected.timestamp">{{ dateTime.format(new Date(selected.timestamp)) }}</time>
               </div>
               <h2 ref="detailHeading" tabindex="-1" class="break-words text-lg font-semibold">{{ selected.label }}</h2>
@@ -671,7 +781,7 @@ function statusClass(row: Row) {
                 <Button v-if="selected.active && selectedOperation.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-job', selectedOperation)" />
                 <Button v-if="canUndo(selectedOperation)" label="Undo" icon="pi pi-undo" size="small" severity="secondary" outlined
                   :aria-label="`Undo ${selected.label}`" @click="emit('undo', selectedOperation)" />
-                <Button v-if="selectedOperation.kind === 'archive' && selectedOperation.state === 'completed' && selectedOperation.phase === 'completed'"
+                <Button v-if="!selectedOperation.elevation_ended && selectedOperation.kind === 'archive' && selectedOperation.state === 'completed' && selectedOperation.phase === 'completed'"
                   label="Download" icon="pi pi-download" size="small" :aria-label="`Download ${selected.label}`" @click="emit('download', selectedOperation)" />
                 <Button v-if="!selected.active" :label="canDiscardUpload(selectedOperation) ? 'Discard partial upload' : 'Remove from history'"
                   icon="pi pi-times" size="small" severity="secondary" text :aria-label="canDiscardUpload(selectedOperation) ? 'Discard partial upload' : `Remove ${selected.label} from history`"

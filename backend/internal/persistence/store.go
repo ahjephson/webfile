@@ -5,17 +5,21 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
+
+	"webfile/internal/operations"
 	"webfile/internal/thumbnailsettings"
 )
 
 const schemaVersion = 1
 
 type SessionRecord struct {
-	Username  string    `json:"username"`
-	ExpiresAt time.Time `json:"expires_at"`
-	CSRFToken string    `json:"csrf_token"`
+	Username      string                 `json:"username"`
+	ExpiresAt     time.Time              `json:"expires_at"`
+	CSRFToken     string                 `json:"csrf_token"`
+	ElevatedTasks []operations.Operation `json:"elevated_tasks,omitempty"`
 }
 
 type Preferences struct {
@@ -97,6 +101,25 @@ func (s *Store) GetSession(hash string) (SessionRecord, bool) {
 	defer s.mu.RUnlock()
 	rec, ok := s.data.Sessions[hash]
 	return rec, ok
+}
+
+// UpdateElevatedHistory replaces a session's archived elevated tasks under
+// the same lock as logout and session expiry.
+func (s *Store) UpdateElevatedHistory(hash string, update func([]operations.Operation) []operations.Operation) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.data.Sessions[hash]
+	if !ok || !time.Now().Before(rec.ExpiresAt) {
+		return nil
+	}
+	previous := rec
+	rec.ElevatedTasks = update(slices.Clone(rec.ElevatedTasks))
+	s.data.Sessions[hash] = rec
+	if err := s.saveLocked(); err != nil {
+		s.data.Sessions[hash] = previous
+		return err
+	}
+	return nil
 }
 
 func (s *Store) DeleteSession(hash string) error {

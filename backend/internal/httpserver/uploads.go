@@ -145,11 +145,13 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"upload": upload, "complete": complete, "operation": op})
 }
 
+type uploadFailureRequest struct {
+	ID        string `json:"id"`
+	AttemptID string `json:"attempt_id"`
+}
+
 func (s *Server) reportUploadFailure(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		ID        string `json:"id"`
-		AttemptID string `json:"attempt_id"`
-	}
+	var req uploadFailureRequest
 	if err := decodeJSON(r, &req); err != nil || req.AttemptID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "An upload attempt ID is required."})
 		return

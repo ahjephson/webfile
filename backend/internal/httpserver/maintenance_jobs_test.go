@@ -46,6 +46,8 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 		return response.Body.Bytes()
 	}
 	request(server, http.MethodPut, "/api/fs/jobs/managed-sizes", `{"enabled":true}`, http.StatusOK)
+	request(server, http.MethodPut, "/api/fs/jobs/suspension", `{"worker":"folder_sizes","suspended":true}`, http.StatusOK)
+	request(server, http.MethodPut, "/api/fs/jobs/suspension", `{"worker":"thumbnails","suspended":true}`, http.StatusOK)
 	request(server, http.MethodGet, "/api/fs/details?path=/Files/details", "", http.StatusOK)
 	var op operations.Operation
 	body := request(server, http.MethodPost, "/api/fs/operations", `{"kind":"calculate_size","sources":["/Files/manual"]}`, http.StatusAccepted)
@@ -80,6 +82,11 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 	files := filesystem.NewService(resolver, 1024)
 	defer files.Close()
 	server = NewWorker(files, nil, nil, nil, reopened, t.TempDir())
+	var suspension operations.MaintenanceSuspension
+	body = request(server, http.MethodGet, "/api/fs/jobs/suspension", "", http.StatusOK)
+	if err := json.Unmarshal(body, &suspension); err != nil || !suspension.FolderSizes || !suspension.Thumbnails {
+		t.Fatalf("worker suspensions did not survive restart: %s, %v", body, err)
+	}
 	body = request(server, http.MethodGet, "/api/fs/jobs/managed-sizes", "", http.StatusOK)
 	var settings operations.FolderSizeManagement
 	if err := json.Unmarshal(body, &settings); err != nil || settings.Enabled ||
@@ -89,6 +96,15 @@ func TestManagedSizeEnrollmentComesFromManualCalculationAndSurvivesRestart(t *te
 	request(server, http.MethodPut, "/api/fs/jobs/managed-sizes", `{"enabled":true}`, http.StatusOK)
 	body = request(server, http.MethodGet, "/api/fs/jobs/managed-sizes?path=/Files/manual", "", http.StatusOK)
 	var status filesystem.ManagedSizeStatus
+	if err := json.Unmarshal(body, &status); err != nil || status.Status != "suspended" || status.Root != "/Files/manual" {
+		t.Fatalf("suspension lost the tracked folder: %s, %v", body, err)
+	}
+	body = request(server, http.MethodPut, "/api/fs/jobs/suspension", `{"worker":"folder_sizes","suspended":false}`, http.StatusOK)
+	if err := json.Unmarshal(body, &suspension); err != nil || suspension.FolderSizes || !suspension.Thumbnails {
+		t.Fatalf("resume changed the wrong worker: %s, %v", body, err)
+	}
+	body = request(server, http.MethodGet, "/api/fs/jobs/managed-sizes?path=/Files/manual", "", http.StatusOK)
+	status = filesystem.ManagedSizeStatus{}
 	if err := json.Unmarshal(body, &status); err != nil || status.Root != "/Files/manual" || status.Size != nil {
 		t.Fatalf("restored status: %s, %v", body, err)
 	}

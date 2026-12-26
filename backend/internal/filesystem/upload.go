@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -48,6 +49,7 @@ type UploadManager struct {
 	active    map[string]context.CancelFunc
 	resolver  *Resolver
 	baseDir   string
+	scope     string
 	nextPrune time.Time
 	expire    func(string, func() (bool, error)) error
 }
@@ -60,6 +62,14 @@ func NewUploadManager(resolver *Resolver, baseDir string) *UploadManager {
 		}
 	}
 	return &UploadManager{disk: rootedio.New(paths...), resolver: resolver, baseDir: baseDir, active: make(map[string]context.CancelFunc)}
+}
+
+func NewElevatedUploadManager(resolver *Resolver, baseDir string) *UploadManager {
+	manager := NewUploadManager(resolver, baseDir)
+	// Elevated workers have separate staging directories which are removed
+	// when their grant ends. Keep their IDs distinct from other workers.
+	manager.scope = rand.Text()
+	return manager
 }
 
 func (m *UploadManager) Init(ctx context.Context, virtualDir, filename string, size, sourceModified int64) (UploadSession, error) {
@@ -90,7 +100,7 @@ func (m *UploadManager) Init(ctx context.Context, virtualDir, filename string, s
 		return UploadSession{}, err
 	}
 
-	id := uploadID(virtualPath, size, sourceModified)
+	id := uploadID(m.scope+virtualPath, size, sourceModified)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.active[id] != nil {

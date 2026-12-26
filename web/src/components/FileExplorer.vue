@@ -9,7 +9,7 @@ import ProgressSpinner from 'primevue/progressspinner'
 import SplitButton from 'primevue/splitbutton'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useToast } from 'primevue/usetoast'
-import { api, type PreparedUpload } from '@/api/client'
+import { api, ApiError, type PreparedUpload } from '@/api/client'
 import { appPath } from '@/base'
 import type { CompressionOptions, ConflictDecision, JobHistoryRef, FileDetails, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
@@ -38,7 +38,7 @@ import ArchivePasswordDialog from '@/components/ArchivePasswordDialog.vue'
 import DestinationDialog from '@/components/DestinationDialog.vue'
 import OperationsPanel from '@/components/OperationsPanel.vue'
 import TasksDialog from '@/components/TasksDialog.vue'
-import { isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
+import { isActiveOperation, isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
 import DetailsDialog from '@/components/DetailsDialog.vue'
 import FilePreview from '@/components/FilePreview.vue'
 import VirtualFileList from '@/components/VirtualFileList.vue'
@@ -75,7 +75,7 @@ function activatePane() { workspace.activePane.value = props.paneId }
 const emit = defineEmits<{
   logout: []
   requestElevation: []
-  dropElevation: []
+  refreshSession: []
   connectionLost: []
 }>()
 const toast = useToast()
@@ -301,6 +301,8 @@ let ignoreTouchNavigationUntil = 0
 const {
   operations,
   activeOperations,
+  elevatedWorkInProgress,
+  elevationScope,
   load: loadOperations,
   update: updateOperation,
   start: startFileOperation,
@@ -371,7 +373,8 @@ const {
 
 const activeFileTasks = computed(() => activeOperations.value.filter(operation => !isBackgroundOperation(operation)))
 const taskBadgeCount = computed(() => activeFileTasks.value.length)
-const taskViewStorageKey = computed(() => `webfile-tasks-v1:${props.elevated ? 'elevated' : 'normal'}:${props.username}`)
+const taskViewStorageKey = computed(() => `webfile-tasks-v1:normal:${props.username}`)
+const taskWorkerScope = computed(() => props.elevated ? props.elevationExpiresAt ?? 'elevated' : 'normal')
 
 watch(operationsVisible, visible => {
   if (!visible) return
@@ -704,17 +707,15 @@ watch(() => props.sessionExpired, expired => {
   }
 })
 
-watch(() => props.elevated, () => {
-  workspace.tasksVisible.value = false
+watch(taskWorkerScope, () => {
   if (!navigationReady) return
   hashFileRequest++
   closeSearch()
   stopRealtime()
   if (props.paneVisible && !props.sessionExpired) startRealtime(currentPath.value)
   queuedVideoThumbnailVersions.clear()
-  thumbnailJobs.value = []
   void refresh(true)
-  // The new connection reloads task and thumbnail state for its worker.
+  if (isPrimary) void loadOperations()
 })
 
 watch([viewMode, gridSize], () => {
@@ -1520,15 +1521,65 @@ async function pasteClipboard() {
   }
 }
 
-function confirmDropElevation() {
-  confirm.require({
-    header: 'Remove elevated access?',
-    message: 'Return to your normal permissions? Tasks using elevated access will be stopped.',
-    icon: 'pi pi-shield',
-    rejectLabel: 'Cancel',
-    acceptLabel: 'Remove elevation',
-    accept: () => { emit('dropElevation') },
-  })
+const checkingElevatedTasks = ref(false)
+
+async function elevatedWorkImpact() {
+  try {
+    const { operations, elevatedWorkInProgress } = await api.operations({ reconcile: false, signal: AbortSignal.timeout(5000) })
+    const running = elevatedWorkInProgress ?? operations.some(task => task.state !== 'queued' && isActiveOperation(task) && (task.elevated ?? props.elevated))
+    return running ? 'running' : 'idle'
+  } catch {
+    return 'unknown'
+  }
+}
+
+async function confirmDropElevation() {
+  if (checkingElevatedTasks.value) return
+  const expiresAt = props.elevationExpiresAt
+  const scope = expiresAt ?? elevationScope.value ?? 'none'
+  const canDrop = () => !props.sessionExpired && (!props.elevated || props.elevationExpiresAt === expiresAt)
+  checkingElevatedTasks.value = true
+  const impact = await elevatedWorkImpact()
+  checkingElevatedTasks.value = false
+  if (!canDrop()) return
+
+  function showConfirmation(work: Awaited<ReturnType<typeof elevatedWorkImpact>>) {
+    const idle = work === 'idle'
+    const message = {
+      idle: 'Return to your normal permissions?',
+      running: 'Removing elevated access will stop the elevated tasks that are still in progress.',
+      unknown: 'Could not check for running elevated tasks. Removing access will stop any that are still in progress.',
+    }[work]
+    confirm.require({
+      header: 'Remove elevated access?',
+      message,
+      icon: 'pi pi-shield',
+      rejectLabel: 'Cancel',
+      acceptLabel: 'Remove elevation',
+      acknowledgement: idle ? undefined : 'I understand that removing access will stop any running elevated tasks.',
+      accept: async () => {
+        if (!canDrop()) return
+        if (idle) {
+          const latest = await elevatedWorkImpact()
+          if (!canDrop()) return
+          if (latest !== 'idle') { showConfirmation(latest); return false }
+        }
+        try {
+          await api.dropElevation(idle, scope)
+          emit('refreshSession')
+          void loadOperations()
+        } catch (err) {
+          if (err instanceof ApiError && err.code === 'elevation_changed') emit('refreshSession')
+          if (idle && canDrop() && err instanceof ApiError) {
+            if (err.code === 'elevated_work_running') { showConfirmation('running'); return false }
+            if (err.code === 'elevated_work_unconfirmed') { showConfirmation('unknown'); return false }
+          }
+          showError(err, 'Could not drop elevated access')
+        }
+      },
+    })
+  }
+  showConfirmation(impact)
 }
 
 function deleteEntries(items: FileEntry[] = selectedEntries.value) {
@@ -1564,8 +1615,12 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
 
 async function cancelOperation(id: string) {
   try {
-    // Keep cancellation off the HTTP upload connection when realtime is available.
-    if (!cancelRealtimeOperation(id)) await api.cancelOperation(id)
+    const task = operations.value.find(operation => operation.id === id)
+    // The directory socket only controls its own worker's tasks.
+    if (props.elevated || task?.elevated || !cancelRealtimeOperation(id)) {
+      await api.cancelOperation(id)
+      await loadOperations()
+    }
     return true
   } catch (err) {
     showError(err, 'Could not cancel operation')
@@ -1851,7 +1906,11 @@ async function toggleOperationPause(operation: FileOperation) {
 }
 
 async function startQueuedTask(operation: FileOperation) {
-  try { updateOperation(await api.startQueuedTask(operation.id)) }
+  const scope = taskWorkerScope.value
+  try {
+    const started = await api.startQueuedTask(operation.id)
+    if (!isBackgroundOperation(started) || scope === taskWorkerScope.value) updateOperation(started)
+  }
   catch (err) { showError(err, 'Could not start task') }
 }
 
@@ -2278,9 +2337,10 @@ function operationLabel(value: string) {
           @click="emit('requestElevation')"
         />
         <Button
-          v-if="props.elevated"
+          v-if="props.elevated || elevatedWorkInProgress"
           v-tooltip.bottom="'Drop elevated access'"
-          :label="elevationLabel"
+          :label="props.elevated ? elevationLabel : 'Stop elevated work'"
+          :aria-busy="checkingElevatedTasks"
           icon="pi pi-shield"
           severity="warn"
           size="small"
@@ -2510,8 +2570,9 @@ function operationLabel(value: string) {
     <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="activeFileTasks" @pause="toggleOperationPause" @start-task="startQueuedTask" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @open-history="openTaskHistory" />
     <TasksDialog v-if="isPrimary" :key="taskViewStorageKey" v-model:visible="workspace.tasksVisible.value"
       :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
+      :worker-scope="taskWorkerScope"
       :current-path="currentPath" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible"
-      @job-started="handleOperationUpdate" @management-changed="refreshInvalidatedDirectory"
+      @job-started="handleOperationUpdate" @management-changed="refreshInvalidatedDirectory" @refresh-session="emit('refreshSession')"
       @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
       @refresh-thumbnails="loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"
       @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />

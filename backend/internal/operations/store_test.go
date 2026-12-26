@@ -42,6 +42,42 @@ func TestClearFileTaskHistoryPreservesJobsAndActiveTasks(t *testing.T) {
 	}
 }
 
+func TestReadElevatedTaskHistoryRetainsFilesAndMarksInterruptedTransfers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, operation := range []Operation{
+		{ID: "finished", Kind: "copy", State: StateCompleted, StartedAt: now, UpdatedAt: now, FinishedAt: &now},
+		{ID: "draining", Kind: "move", State: StateRunning, Cancellable: true, StartedAt: now, UpdatedAt: now},
+		{ID: "job", Kind: "calculate_size", State: StateCompleted, StartedAt: now, UpdatedAt: now, FinishedAt: &now},
+	} {
+		if err := store.Upsert(operation, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	history, err := ReadElevatedTaskHistory(t.Context(), path)
+	if err != nil || len(history) != 2 {
+		t.Fatalf("history: %+v, %v", history, err)
+	}
+	for _, task := range history {
+		if !task.Elevated || !task.ElevationEnded || task.Cancellable {
+			t.Fatalf("unexpected archived task controls: %+v", task)
+		}
+		if task.ID == "draining" && (task.State != StateInterrupted || task.FinishedAt == nil || task.Message == "") {
+			t.Fatalf("interrupted transfer has no terminal result: %+v", task)
+		}
+		if task.ID == "finished" && task.State != StateCompleted {
+			t.Fatalf("completed copy lost outcome: %+v", task)
+		}
+	}
+}
+
 func TestOpenStoreMigratesLegacyProgress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.db")
 	db, err := sql.Open("sqlite", path)

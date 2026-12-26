@@ -18,10 +18,15 @@ export interface ManagedSizeSettings {
   roots: string[]
 }
 
+export interface MaintenanceSuspension {
+  thumbnails: boolean
+  folder_sizes: boolean
+}
+
 export interface ManagedSizeStatus {
   path: string
   root?: string
-  status: 'unmanaged' | 'paused' | 'attention' | 'refreshing' | 'waiting_for_subfolders' | 'up_to_date' | 'queued' | 'no_cached_total' | 'stale'
+  status: 'unmanaged' | 'paused' | 'suspended' | 'attention' | 'refreshing' | 'waiting_for_subfolders' | 'up_to_date' | 'queued' | 'no_cached_total' | 'stale'
   size?: number
   calculated_at?: string
   diagnostic?: string
@@ -196,6 +201,8 @@ export interface UploadSession {
 export type OperationState = 'queued' | 'preparing' | 'awaiting_input' | 'running' | 'cancelling' | 'cleaning_up' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 
 export interface FileOperation {
+  elevated?: boolean
+  elevation_ended?: boolean
   diagnostics?: { phase?: string; detail?: string; warning?: boolean }[]
   undo_available?: boolean
   undo_expires_at?: string

@@ -13,6 +13,7 @@ import type {
   ThumbnailFailure,
   ThumbnailFailureCursor,
   JobHistoryRef,
+  MaintenanceSuspension,
   ManagedSizeSettings,
   ManagedSizeStatus,
   SearchRequest,
@@ -307,8 +308,10 @@ export const api = {
     return status
   },
 
-  dropElevation() {
-    return request<void>('/api/elevation', { method: 'DELETE' })
+  dropElevation(idleOnly: boolean, scope: string) {
+    const headers = new Headers({ 'X-WebFile-Elevation-Scope': scope })
+    if (idleOnly) headers.set('X-WebFile-Elevation-Idle-Only', '1')
+    return request<void>('/api/elevation', { method: 'DELETE', headers })
   },
 
   async list(path: string, deferFolderSizes = false): Promise<DirectoryResponse> {
@@ -504,10 +507,12 @@ export const api = {
     })
   },
 
-  async operations(): Promise<{ operations: FileOperation[] }> {
-    await Promise.all([...pendingUploadFailures.values()].slice(0, 8).map(reportUploadFailure))
-    const response = await request<{ operations?: FileOperation[] | null }>('/api/fs/operations')
-    return { operations: arrayOrEmpty(response.operations).map(reconcileUploadFailure) }
+  async operations({ reconcile = true, signal }: { reconcile?: boolean; signal?: AbortSignal } = {}) {
+    if (reconcile) await Promise.all([...pendingUploadFailures.values()].slice(0, 8).map(reportUploadFailure))
+    const response = await request<{ operations?: FileOperation[] | null; elevated_work_in_progress?: boolean; elevation_scope?: string }>('/api/fs/operations', { signal })
+    const operations = arrayOrEmpty(response.operations)
+    return { operations: reconcile ? operations.map(reconcileUploadFailure) : operations,
+      elevatedWorkInProgress: response.elevated_work_in_progress, elevationScope: response.elevation_scope }
   },
 
   undoOperation(id: string) {
@@ -564,6 +569,16 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path }),
+    })
+  },
+
+  maintenanceSuspension(workerScope: string, signal: AbortSignal) {
+    return request<MaintenanceSuspension>('/api/fs/jobs/suspension', { headers: { 'X-WebFile-Worker-Scope': workerScope }, signal })
+  },
+
+  setMaintenanceSuspension(workerScope: string, worker: keyof MaintenanceSuspension, suspended: boolean, signal: AbortSignal) {
+    return request<MaintenanceSuspension>('/api/fs/jobs/suspension', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-WebFile-Worker-Scope': workerScope }, body: JSON.stringify({ worker, suspended }), signal,
     })
   },
 

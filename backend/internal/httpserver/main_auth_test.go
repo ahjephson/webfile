@@ -2,11 +2,14 @@ package httpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,6 +88,61 @@ func TestElevationDropFailureCanBeRetried(t *testing.T) {
 	}
 }
 
+func TestIdleElevationDropRefusesWorkStillFinishingAfterExpiry(t *testing.T) {
+	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := identity.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := session.New(time.Hour, false, state)
+	issued := httptest.NewRecorder()
+	csrf, err := sessions.Create(issued, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/internal/tasks/seal-if-idle" {
+			t.Errorf("Unexpected worker request: %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer workerAPI.Close()
+	workerURL, err := url.Parse(workerAPI.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(workerURL)
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", workerURL.Host)
+	}}
+	defer transport.CloseIdleConnections()
+	proxy.Transport = transport
+	s := NewMain(MainOptions{AuthMode: "pam", Sessions: sessions, State: state})
+	request := httptest.NewRequest(http.MethodDelete, "/api/elevation", nil)
+	request.AddCookie(issued.Result().Cookies()[0])
+	request.Header.Set("X-WebFile-CSRF", csrf)
+	request.Header.Set("X-WebFile-Elevation-Idle-Only", "1")
+	key, _ := sessions.Key(request)
+	s.elevations[key] = []elevationState{{token: "draining", process: &worker.Process{TaskProxy: proxy, ElevationExpiresAt: time.Now().Add(-time.Minute)}}}
+	response := httptest.NewRecorder()
+	s.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "elevated_work_running") || s.elevations[key][0].revoking {
+		t.Fatalf("idle drop cleared or revoked a draining grant: %d %s", response.Code, response.Body)
+	}
+	oldScope := elevationScope(s.elevations[key][0])
+	s.elevations[key] = append(s.elevations[key], elevationState{token: "new", process: &worker.Process{ElevationExpiresAt: time.Now().Add(time.Minute)}})
+	request.Header.Del("X-WebFile-Elevation-Idle-Only")
+	request.Header.Set("X-WebFile-Elevation-Scope", oldScope)
+	response = httptest.NewRecorder()
+	s.Handler().ServeHTTP(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "elevation_changed") || s.elevations[key][1].revoking {
+		t.Fatalf("old confirmation cleared a new grant: %d %s", response.Code, response.Body)
+	}
+}
+
 func TestElevationExpiryDisablesBrokerRoutingAndKeepsGrantRevocable(t *testing.T) {
 	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
@@ -126,6 +184,56 @@ func TestElevationExpiryDisablesBrokerRoutingAndKeepsGrantRevocable(t *testing.T
 	if active, ok := server.elevationForRequest(request); !ok || active.token != next.token {
 		t.Fatal("requests did not use the newly authorized worker")
 	}
+}
+
+func TestSuspensionUsesTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
+	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := identity.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := session.New(time.Hour, false, state)
+	issued := httptest.NewRecorder()
+	csrf, err := sessions.Create(issued, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-WebFile-Worker-Scope") != "" {
+			t.Error("broker forwarded its worker-scope header")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer workerAPI.Close()
+	target, err := url.Parse(workerAPI.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := NewMain(MainOptions{AuthMode: "pam", Sessions: sessions, State: state})
+	request := func(method, scope string, grant elevationState, want int) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/fs/jobs/suspension", strings.NewReader(`{"worker":"thumbnails","suspended":true}`))
+		r.AddCookie(issued.Result().Cookies()[0])
+		r.Header.Set("X-WebFile-CSRF", csrf)
+		r.Header.Set("X-WebFile-Worker-Scope", scope)
+		key, _ := sessions.Key(r)
+		broker.elevations[key] = []elevationState{grant}
+		w := httptest.NewRecorder()
+		broker.Handler().ServeHTTP(w, r)
+		if w.Code != want || want == http.StatusConflict && !strings.Contains(w.Body.String(), "worker_scope_changed") {
+			t.Fatalf("%s with scope %s returned %d: %s", method, scope, w.Code, w.Body)
+		}
+	}
+	old := elevationState{token: "old", process: &worker.Process{ElevationExpiresAt: time.Now().Add(-time.Second)}}
+	active := elevationState{token: "active", process: &worker.Process{ElevationExpiresAt: time.Now().Add(time.Minute), Proxy: httputil.NewSingleHostReverseProxy(target)}}
+	request(http.MethodPut, elevationScope(old), old, http.StatusConflict)
+	request(http.MethodPut, "normal", active, http.StatusConflict)
+	request(http.MethodPut, elevationScope(old), active, http.StatusConflict)
+	request(http.MethodGet, "normal", active, http.StatusConflict)
+	request(http.MethodPut, elevationScope(active), active, http.StatusNoContent)
 }
 
 func TestLogoutPersistenceFailureIsReportedAndCanBeRetried(t *testing.T) {
