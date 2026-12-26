@@ -1,30 +1,30 @@
 # WebFile 2.0.0
 
-WebFile 2.0 brings together the changes since 1.19.0. It adds a dedicated place to manage background jobs, keeps calculated folder sizes up to date, and brings mouse drag selection to list and grid views.
+WebFile 2.0 adds a dedicated **Jobs** view, automatic refresh for the folder sizes you track, and mouse drag selection in list and grid views.
 
-## Tasks and Jobs
+## See and manage background work
 
-- The top toolbar opens the queue for active and queued file tasks. Normal and elevated tasks appear together in the queue and in **Task history**, with an **Elevated** badge on privileged work. The bottom toolbar shows the background job count and opens **Jobs**.
-- The Tasks dialog remembers your filters, selected entry, and scroll position. **Clear history** shows how many finished jobs match the current filters and asks for confirmation. Jobs history is kept for 30 days.
-- Failure details in the regular worker's history survive a restart. Elevated background job diagnostics are available while that worker is active. Video thumbnail failures include relevant FFmpeg or ffprobe output with sensitive paths and URLs redacted. File task history identifies the phase and known cause of a failure. Folder-size diagnostics show which entries were omitted and why, with examples for large reports.
+- **Unified Tasks.** The top toolbar shows active and queued file tasks. The queue and **Task history** show normal and elevated work together, with a badge for elevated tasks.
+- **Jobs at a glance.** Open **Jobs** from the bottom toolbar to see progress and 30 days of history. The dialog remembers your filters and position. **Clear history** previews how many finished jobs match your filters before you remove them.
+- **Find out what failed.** Task history shows which step failed and why. Thumbnail failures include relevant FFmpeg or ffprobe output with sensitive paths and URLs redacted. Folder-size diagnostics explain which entries were omitted. Regular job diagnostics survive a worker restart. Elevated background job diagnostics are available during the elevated session.
 
-## Background maintenance
+## Generate thumbnails and keep folder sizes current
 
-- Open **Jobs → Actions → Generate video thumbnails** to pick a folder. WebFile scans its subfolders in the background, reuses valid cached thumbnails, and gives foreground requests priority.
-- Turn on **Automatically refresh folder sizes** in Settings, then use **Calculate size** on the folders you want to track. WebFile verifies changed branches and checks tracked folders periodically in small batches. After a worker restart, it begins a fresh check in batches so changes made while it was offline can be picked up. When a child total changes, WebFile updates the parent as soon as it has enough information. The **Folder sizes** tab shows the saved total, refresh status, and diagnostics for a folder you pick. Turning refresh off preserves the tracked folders.
-- **Jobs → Actions** lets you suspend and resume background thumbnail generation and folder-size refresh independently. Suspension survives a worker restart. Browsing can still request thumbnails, and manual **Calculate size** remains available.
-- Manual size calculations save completed subfolders as they go. If you cancel, the totals already cached remain available. SQLite retains those totals across worker restarts. The root total updates when the scan finishes.
+- **Generate video thumbnails for a folder.** Choose **Jobs → Actions → Generate video thumbnails** and pick a folder. WebFile scans its subfolders in the background, skips valid cached thumbnails, and gives browsing requests priority.
+- **Track folder sizes.** Turn on **Automatically refresh folder sizes** in Settings, then use **Calculate size** on a folder. WebFile checks the tree in small batches, including after a restart, and updates parent totals as enough child results become available. The **Folder sizes** tab shows saved totals, refresh status, and any warnings. Turning refresh off keeps the tracked folders.
+- **Pause background work.** Suspend thumbnail generation and folder-size refresh independently from **Jobs → Actions**. Suspension survives a restart. Manual calculations and thumbnails requested while browsing remain available.
+- **Keep partial scan results.** Manual calculations cache each subfolder as it finishes. If you cancel, those totals stay available. SQLite retains them across worker restarts. The selected folder gets its new total when the scan finishes.
 
-## Browsing and file operations
+## Select files and finish transfers
 
-- Drag from empty space to select files and folders in list or grid view. Hold Shift to add to the selection, or Ctrl (Command on macOS) to toggle items in the box. Press Escape to cancel. The view scrolls as you drag near its edge.
-- Copies and moves already running with elevated access can finish after automatic expiry. New elevated requests require reauthentication. Manually dropping access stops elevated work and asks for acknowledgement when tasks are still running.
-- Cross-disk moves and Undo report source items they had to keep. WebFile saves tasks before they start and preserves the available Undo if a new task cannot be queued.
-- Recursive deletion reports when an excluded path prevents it from proceeding. Abandoned uploads expire after seven days of inactivity and can be retried. Archive extraction rolls back cancellation accepted before its output is committed. After a worker crash, WebFile removes registered compression staging files and temporary inputs. Elevated cleanup depends on the worker's private state surviving.
-- Spreadsheet charts recover missing category labels when worksheet data is complete and keep their saved points when it is incomplete.
+- **Drag to select.** Start from empty space in list or grid view. Hold Shift to add items, Ctrl (Command on macOS) to toggle items, or press Escape to cancel. The view scrolls when you drag near an edge.
+- **Keep elevated transfers running.** Copies and moves already in progress can finish after elevation expires. Starting new elevated work requires reauthentication. Manually dropping access still stops elevated work, with an extra confirmation when tasks are running.
+- **Clearer cross-disk move results.** Moves and Undo report source items that were kept. WebFile saves tasks before they start and preserves the current Undo if a new task cannot be queued.
+
+Other fixes cover excluded paths during recursive deletion, expiry and retry of abandoned uploads, archive cancellation and cleanup after a crash, and missing spreadsheet chart labels. Elevated archive cleanup requires the worker's private state to survive.
 
 ## Upgrading from 1.19.0
 
-- Existing configuration can be kept. WebFile updates its SQLite databases automatically. The folder-size cache still defaults to memory, and existing SQLite configurations continue to use their configured lookup mode.
-- Administrators can tune automatic folder-size refresh with `folder_sizes.refresh_entries_per_second` (default `512`) and `folder_sizes.refresh_batch_duration` (default `1s`). These settings apply to background verification. The duration is checked between filesystem calls.
-- The packaged build targets Linux AMD64 and uses glibc, Linux-PAM, and systemd for the supplied deployment. Archives use `7zz` or `7z`. Video thumbnails require `ffmpeg` and `ffprobe`.
+- Keep your existing configuration. WebFile migrates its SQLite databases automatically and preserves the configured folder-size cache backend and lookup mode. Memory remains the default.
+- Administrators can tune background verification with `folder_sizes.refresh_entries_per_second` (default `512`) and `folder_sizes.refresh_batch_duration` (default `1s`). WebFile checks the time budget between filesystem calls.
+- The package targets Linux AMD64 with glibc and Linux-PAM. The supplied deployment uses systemd. Archives use `7zz` or `7z`, and video thumbnails require `ffmpeg` and `ffprobe`.
