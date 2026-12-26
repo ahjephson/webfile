@@ -198,6 +198,16 @@ body {
   background-color: var(--webfile-selection-bg) !important;
 }
 
+.webfile-marquee {
+  border-color: #38bdf8;
+  background: rgb(14 165 233 / 20%);
+}
+
+.webfile-light .webfile-marquee {
+  border-color: #0284c7;
+  background: rgb(14 165 233 / 14%);
+}
+
 .webfile-sort-selected > .p-menu-item-content {
   background-color: var(--webfile-selection-bg) !important;
 }

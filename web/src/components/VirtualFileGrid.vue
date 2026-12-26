@@ -5,6 +5,7 @@ import FileVisual from '@/components/FileVisual.vue'
 import FolderSize from '@/components/FolderSize.vue'
 import LevelUpIcon from '@/components/LevelUpIcon.vue'
 import { acceptsFileDrop } from '@/composables/useExplorerWorkspace'
+import type { MarqueeLayout } from '@/composables/useMarqueeSelection'
 import { captureListingScroll, restoreListingScroll, type ListingScrollPosition } from '@/utils/listingScroll'
 
 const props = defineProps<{
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 }>()
 
 const viewport = ref<HTMLElement | null>(null)
+const content = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
 const viewportHeight = ref(400)
 const width = ref(800)
@@ -202,7 +204,12 @@ function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[index]}`
 }
 
-defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restoreScrollPosition, columnCount: columns })
+function marqueeLayout(): MarqueeLayout | undefined {
+  if (!content.value) return
+  return { content: content.value, columns: columns.value, rowHeight: rowHeight.value, itemHeight: metrics.value.cellHeight + locationHeight.value, gap }
+}
+
+defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restoreScrollPosition, columnCount: columns, marqueeLayout })
 </script>
 
 <template>
@@ -218,7 +225,7 @@ defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restore
       <LevelUpIcon class="h-5 w-5 text-zinc-300" />
     </button>
     <div ref="viewport" class="min-h-0 flex-1 overflow-auto overscroll-contain p-2" data-file-viewport @scroll="onScroll">
-    <div class="relative select-none" :style="{ height: `${totalHeight}px` }">
+    <div ref="content" class="relative select-none" :style="{ height: `${totalHeight}px` }">
       <div
         v-for="row in visibleRows"
         :key="row.row"

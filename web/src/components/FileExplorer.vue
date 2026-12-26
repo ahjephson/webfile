@@ -28,6 +28,7 @@ import CompressionDialog from '@/components/CompressionDialog.vue'
 import { useRealtime } from '@/composables/useRealtime'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useExplorerSelection } from '@/composables/useExplorerSelection'
+import { useMarqueeSelection } from '@/composables/useMarqueeSelection'
 import { useExplorerNavigation } from '@/composables/useExplorerNavigation'
 import { canDiscardUpload, useFileOperations } from '@/composables/useFileOperations'
 import { useFilenameSearch } from '@/composables/useFilenameSearch'
@@ -441,6 +442,22 @@ const filteredEntries = computed(() => {
   })
   return sortEntries(visible, sortField.value, sortDirection.value)
 })
+const marquee = useMarqueeSelection({
+  host: fileViewHost,
+  layout: () => (viewMode.value === 'grid' ? gridView.value : listView.value)?.marqueeLayout(),
+  entries: () => filteredEntries.value,
+  selected: () => selectedPaths.value,
+  commit: paths => {
+    currentFolderSelected.value = false
+    selectedPaths.value = paths
+    const focus = paths.has(focusedPath.value) ? focusedPath.value : paths.values().next().value ?? ''
+    anchorPath.value = focusedPath.value = focus
+    if (detailsVisible.value) detailsPath.value = focus || currentPath.value
+  },
+})
+const marqueeRectangle = marquee.rectangle
+const listingSelection = computed(() => [...(marquee.preview.value ?? selectedPaths.value)])
+watch([viewMode, gridSize, currentPath, () => props.paneVisible, () => props.sessionExpired], marquee.cancel)
 const orderedVideoThumbnailEntries = computed(() => viewMode.value !== 'grid' || !userPreferences.value.thumbnails.videos_enabled ? [] : filteredEntries.value
   .filter(entry => !entry.is_dir && entry.can_read !== false && fileVisualForPath(entry.path).kind === 'video')
   .map(entry => ({ path: entry.path, version: `${entry.size}:${entry.modified}` })))
@@ -2123,7 +2140,7 @@ function handleDetailsShortcut(event: KeyboardEvent): boolean {
 }
 
 function onGlobalKeyDown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !isActive.value || !props.paneVisible || props.sessionExpired || hasOpenModal()) return
+  if (event.defaultPrevented || marquee.preview.value || !isActive.value || !props.paneVisible || props.sessionExpired || hasOpenModal()) return
   if (handleDetailsShortcut(event)) return
   if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
   const key = event.key.toLowerCase()
@@ -2160,6 +2177,10 @@ function showThemeMenu(event: Event) {
 
 function onKeyDown(event: KeyboardEvent) {
   if (!isActive.value || hasOpenModal()) return
+  if (marquee.preview.value) {
+    if (event.key !== 'Tab') event.preventDefault()
+    return
+  }
   if (handleDetailsShortcut(event)) {
     event.stopPropagation()
     return
@@ -2450,6 +2471,9 @@ function operationLabel(value: string) {
         @dragleave="onViewDragLeave"
         @drop="onBackgroundDrop"
       >
+        <div v-if="marqueeRectangle" aria-hidden="true" data-selection-marquee
+          class="webfile-marquee pointer-events-none absolute z-20 border"
+          :style="{ left: `${marqueeRectangle.left}px`, top: `${marqueeRectangle.top}px`, width: `${marqueeRectangle.width}px`, height: `${marqueeRectangle.height}px` }" />
         <div v-if="draggingOver && !folderDropTarget" data-pane-drop-target class="webfile-drop-overlay pointer-events-none absolute inset-3 z-30 grid place-items-center rounded-xl border-2 border-dashed text-sm font-medium">
           {{ dragLabel }}
         </div>
@@ -2467,7 +2491,7 @@ function operationLabel(value: string) {
             ref="listView"
             class="min-h-0 flex-1"
             :entries="filteredEntries"
-            :selected-paths="[...selectedPaths]"
+            :selected-paths="listingSelection"
             :cut-paths="cutPaths"
             :focused-path="focusedPath"
             :selection-controls-visible="selectionControlsVisible"
@@ -2489,7 +2513,7 @@ function operationLabel(value: string) {
             ref="gridView"
             class="min-h-0 flex-1"
             :entries="filteredEntries"
-            :selected-paths="[...selectedPaths]"
+            :selected-paths="listingSelection"
             :cut-paths="cutPaths"
             :focused-path="focusedPath"
             :selection-controls-visible="selectionControlsVisible"

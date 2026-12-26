@@ -6,6 +6,7 @@ import FolderSize from '@/components/FolderSize.vue'
 import LevelUpIcon from '@/components/LevelUpIcon.vue'
 import { fileExtension, type SortField, type SortDirection } from '@/utils/sorting'
 import { acceptsFileDrop } from '@/composables/useExplorerWorkspace'
+import type { MarqueeLayout } from '@/composables/useMarqueeSelection'
 import { captureListingScroll, restoreListingScroll, type ListingScrollPosition } from '@/utils/listingScroll'
 
 const props = defineProps<{
@@ -35,10 +36,12 @@ const emit = defineEmits<{
 }>()
 
 const viewport = ref<HTMLElement | null>(null)
+const content = ref<HTMLElement | null>(null)
 const headerViewport = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
 const viewportHeight = ref(400)
 const rowHeight = 44
+const leadingSpace = 8
 const overscan = 10
 let observer: ResizeObserver | null = null
 let ignoreTouchActivationUntil = 0
@@ -188,7 +191,12 @@ function formatDate(value: string): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
 }
 
-defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restoreScrollPosition, columnCount: 1 })
+function marqueeLayout(): MarqueeLayout | undefined {
+  if (!content.value) return
+  return { content: content.value, columns: 1, rowHeight, itemHeight: rowHeight, gap: 0, leadingSpace }
+}
+
+defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restoreScrollPosition, columnCount: 1, marqueeLayout })
 </script>
 
 <template>
@@ -217,19 +225,20 @@ defineExpose({ scrollToIndex, scrollToIndexAtTop, captureScrollPosition, restore
       </span>
       <span v-if="showLocation" /><span /><span class="text-zinc-500">—</span><span v-if="!compact" /><span v-if="!compact" />
     </button>
-    <div ref="viewport" class="min-h-0 flex-1 overflow-auto overscroll-contain" data-file-viewport @scroll="onScroll">
-    <div class="relative select-none" :style="{ height: `${totalHeight}px`, minWidth: minimumWidth }">
+    <div ref="viewport" class="grid min-h-0 flex-1 overflow-auto overscroll-contain" data-file-viewport @scroll="onScroll">
+    <div aria-hidden="true" class="sticky left-0 z-10 col-start-1 row-start-1 select-none" :style="{ width: `${leadingSpace}px` }" />
+    <div ref="content" class="relative col-start-1 row-start-1 select-none" :style="{ height: `${totalHeight}px`, minWidth: minimumWidth }">
       <div
         v-for="row in visible"
         :key="row.entry.path"
-        class="absolute left-0 right-0 grid cursor-default items-center border-b border-zinc-900 px-3 text-sm transition-opacity hover:bg-zinc-900/70"
+        class="absolute right-0 grid cursor-default items-center border-b border-zinc-900 pl-1 pr-3 text-sm transition-opacity hover:bg-zinc-900/70"
         :class="[
           focusedPath === row.entry.path && selected.has(row.entry.path) ? 'webfile-focus-tint' : selected.has(row.entry.path) ? 'webfile-selection-tint' : '',
           selected.has(row.entry.path) || focusedPath === row.entry.path ? 'ring-1 ring-inset ring-sky-500/70' : '',
           cut.has(row.entry.path) ? 'opacity-50' : '',
           dropTargetPath === row.entry.path ? 'webfile-drop-target' : '',
         ]"
-        :style="{ ...columnsStyle, height: `${rowHeight}px`, top: `${row.index * rowHeight}px` }"
+        :style="{ ...columnsStyle, left: `${leadingSpace}px`, height: `${rowHeight}px`, top: `${row.index * rowHeight}px` }"
         :data-cut="cut.has(row.entry.path) ? 'true' : undefined"
         data-file-entry
         :draggable="canDrag"
