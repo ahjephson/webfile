@@ -49,7 +49,7 @@ func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request) {
 	}, func(ctx context.Context, reporter operations.Reporter) error {
 		reporter.UpdatePhase("scanning", 0, 0, 0, 0, "Checking files before undo")
 		return s.files.UndoTransferJournal(ctx, plan, reader, func(p filesystem.TransferProgress) {
-			reporter.UpdatePhase(p.Phase, p.BytesDone, p.BytesTotal, p.ItemsDone, p.ItemsTotal, p.Message)
+			reportTransferProgress(reporter, p)
 		})
 	})
 	writeJSON(w, http.StatusAccepted, op)

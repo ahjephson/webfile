@@ -150,13 +150,9 @@ test('a cross-disk move with a retained source warns while the task pane is clos
   const running = { ...task('partial-folder', 'running'), kind: 'move', sources: ['/docs/partial-folder'] }
   const detail = 'Source folder /docs/partial-folder was kept because it still contains items.'
   let operation = { ...running, diagnostics: [] as { warning: boolean; phase: string; detail: string }[] }
-  let reads = 0
-  await page.route('**/api/fs/operations', route => {
-    reads++
-    return route.fulfill({ json: { operations: [operation] } })
-  })
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [operation] } }))
   await page.goto('/#path=%2Fdocs')
-  await expect.poll(() => reads).toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: 'Open tasks', exact: true }).getByText('1', { exact: true })).toBeVisible()
   operation = { ...running, state: 'completed', phase: 'completed', updated_at: '2000-01-01T00:00:02Z', cancellable: false,
     message: '2 processed · 0 skipped · 1 source folder retained',
     diagnostics: [{ warning: true, phase: 'removing_source', detail }] }

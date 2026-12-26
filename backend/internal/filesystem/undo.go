@@ -264,6 +264,7 @@ func (s *Service) UndoTransferJournal(ctx context.Context, plan UndoPlan, reader
 		}()
 	}
 	var done int64
+	retainedSourceFolders := 0
 	err := reader.each(ctx, func(node undoNode) error {
 		if err := taskcontrol.Wait(ctx); err != nil {
 			return err
@@ -322,6 +323,7 @@ func (s *Service) UndoTransferJournal(ctx context.Context, plan UndoPlan, reader
 			if err := transfer.Run(ctx, report); err != nil {
 				return err
 			}
+			retainedSourceFolders += transfer.retainedSourceFolders
 		} else {
 			_, absolute, err := s.resolver.ResolveEntry(node.Path)
 			if err != nil {
@@ -347,7 +349,13 @@ func (s *Service) UndoTransferJournal(ctx context.Context, plan UndoPlan, reader
 		return err
 	}
 	if report != nil {
-		report(TransferProgress{Phase: transferPhaseCompleted, ItemsDone: done, ItemsTotal: plan.Entries, Message: strings.ToUpper(plan.Kind[:1]) + plan.Kind[1:] + " undone"})
+		message := strings.ToUpper(plan.Kind[:1]) + plan.Kind[1:] + " undone"
+		if retainedSourceFolders == 1 {
+			message = "Move partially undone · 1 source folder retained"
+		} else if retainedSourceFolders > 1 {
+			message = fmt.Sprintf("Move partially undone · %d source folders retained", retainedSourceFolders)
+		}
+		report(TransferProgress{Phase: transferPhaseCompleted, ItemsDone: done, ItemsTotal: plan.Entries, Message: message})
 	}
 	return nil
 }

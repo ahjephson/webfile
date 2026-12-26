@@ -37,6 +37,14 @@ func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"operations": s.ops.List()})
 }
 
+func reportTransferProgress(reporter operations.Reporter, progress filesystem.TransferProgress) {
+	if progress.Warning != "" {
+		reporter.Warn(progress.Phase, progress.Warning)
+		return
+	}
+	reporter.UpdatePhase(progress.Phase, progress.BytesDone, progress.BytesTotal, progress.ItemsDone, progress.ItemsTotal, progress.Message)
+}
+
 func (s *Server) startTask(kind string, sources []string, destination string, options operations.TaskOptions, run operations.RunFunc) operations.Operation {
 	resolver := s.files.Resolver()
 	paths := options.Paths
@@ -102,14 +110,10 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				runTransfer = transfer.RunRenameOnly
 			}
 			err := runTransfer(ctx, func(p filesystem.TransferProgress) {
-				if p.Warning != "" {
-					reporter.Warn(p.Phase, p.Warning)
-					return
-				}
 				if skipped := transfer.SkippedSources(); len(skipped) > 0 {
 					reporter.SetSkippedSources(skipped)
 				}
-				reporter.UpdatePhase(p.Phase, p.BytesDone, p.BytesTotal, p.ItemsDone, p.ItemsTotal, p.Message)
+				reportTransferProgress(reporter, p)
 			})
 			reporter.SetSkippedSources(transfer.SkippedSources())
 			if errors.Is(err, filesystem.ErrMoveNeedsQueue) {

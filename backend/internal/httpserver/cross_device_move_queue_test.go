@@ -18,7 +18,8 @@ import (
 	"webfile/internal/operations"
 )
 
-func TestCrossDeviceQueuedMovesRemainInHistoryWhenOneFailsAndAnotherNeedsInput(t *testing.T) {
+func crossDeviceMoveServer(t *testing.T) (*Server, string, string) {
+	t.Helper()
 	root := t.TempDir()
 	targetRoot, err := os.MkdirTemp("/dev/shm", "webfile-queued-moves-")
 	if err != nil {
@@ -36,7 +37,10 @@ func TestCrossDeviceQueuedMovesRemainInHistoryWhenOneFailsAndAnotherNeedsInput(t
 	if sourceInfo.Sys().(*syscall.Stat_t).Dev == targetInfo.Sys().(*syscall.Stat_t).Dev {
 		t.Skip("test requires two separate filesystems")
 	}
-	resolver, err := filesystem.NewResolver([]filesystem.Root{{Name: "Files", Path: root, ExcludedNames: []string{"retained.marker"}}, {Name: "Other disk", Path: targetRoot}})
+	resolver, err := filesystem.NewResolver([]filesystem.Root{
+		{Name: "Files", Path: root, ExcludedNames: []string{"retained.marker"}},
+		{Name: "Other disk", Path: targetRoot, ExcludedNames: []string{"retained.marker"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +51,13 @@ func TestCrossDeviceQueuedMovesRemainInHistoryWhenOneFailsAndAnotherNeedsInput(t
 		t.Fatal(err)
 	}
 	server.ops = manager
-	t.Cleanup(func() { _ = manager.Close(t.Context()) })
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	return server, root, targetRoot
+}
+
+func TestCrossDeviceQueuedMovesRemainInHistoryWhenOneFailsAndAnotherNeedsInput(t *testing.T) {
+	server, root, targetRoot := crossDeviceMoveServer(t)
+	manager := server.ops
 	destination := filepath.Join(targetRoot, "destination")
 	if err := os.Mkdir(destination, 0700); err != nil {
 		t.Fatal(err)
@@ -178,5 +188,65 @@ func TestCrossDeviceQueuedMovesRemainInHistoryWhenOneFailsAndAnotherNeedsInput(t
 	if len(partial.Diagnostics) != 1 || !partial.Diagnostics[0].Warning ||
 		partial.Diagnostics[0].Detail != "Source folder /Files/move-3 was kept because it still contains items." {
 		t.Fatalf("partially moved folder should be visible under Needs attention: %+v", partial)
+	}
+}
+
+func TestCrossDeviceUndoReportsRetainedSource(t *testing.T) {
+	server, root, targetRoot := crossDeviceMoveServer(t)
+	folder := filepath.Join(root, "folder")
+	if err := os.Mkdir(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "visible"), []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForMove := func(response *httptest.ResponseRecorder) operations.Operation {
+		t.Helper()
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("request returned %d: %s", response.Code, response.Body)
+		}
+		var started operations.Operation
+		if err := json.Unmarshal(response.Body.Bytes(), &started); err != nil {
+			t.Fatal(err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			current, _ := server.ops.Get(started.ID)
+			if current.State == operations.StateCompleted {
+				return current
+			}
+			if current.State == operations.StateFailed {
+				t.Fatalf("task failed: %+v", current)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("task did not finish")
+		return operations.Operation{}
+	}
+	response := httptest.NewRecorder()
+	server.startOperation(response, httptest.NewRequest(http.MethodPost, "/api/fs/operations",
+		bytes.NewBufferString(`{"kind":"move","sources":["/Files/folder"],"destination":"/Other disk"}`)))
+	original := waitForMove(response)
+	if !original.UndoAvailable {
+		t.Fatalf("completed move has no Undo: %+v", original)
+	}
+	retained := filepath.Join(targetRoot, "folder", "retained.marker")
+	if err := os.WriteFile(retained, []byte("excluded from undo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	undo := httptest.NewRequest(http.MethodPost, "/api/fs/operations/"+original.ID+"/undo", nil)
+	undo.SetPathValue("id", original.ID)
+	response = httptest.NewRecorder()
+	server.undoOperation(response, undo)
+	result := waitForMove(response)
+	if result.Message != "Move partially undone · 1 source folder retained" || len(result.Diagnostics) != 1 ||
+		!result.Diagnostics[0].Warning || result.Diagnostics[0].Detail != "Source folder /Other disk/folder was kept because it still contains items." {
+		t.Fatalf("partial undo did not report its result: %+v", result)
+	}
+	if _, err := os.Stat(retained); err != nil {
+		t.Fatalf("excluded item was not kept: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(folder, "visible")); err != nil || string(data) != "original" {
+		t.Fatalf("visible item was not restored: %q, %v", data, err)
 	}
 }

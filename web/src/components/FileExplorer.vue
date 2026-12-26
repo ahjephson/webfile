@@ -1102,7 +1102,7 @@ function navigateBreadcrumb(path: string) {
 function showOperationTerminalToast(operation: FileOperation) {
   if (!isPrimary || isMaintenanceJob(operation)) return
   if (operation.state === 'completed') {
-    const incompleteTransfer = ['copy', 'move'].includes(operation.kind) &&
+    const incompleteTransfer = ['copy', 'move', 'undo_move'].includes(operation.kind) &&
       (operation.skipped_sources?.length || operation.diagnostics?.some(item => item.warning))
     toast.add({ severity: incompleteTransfer ? 'warn' : 'success',
       summary: `${operationLabel(operation.kind)} ${incompleteTransfer ? 'completed with warnings' : 'complete'}`,
