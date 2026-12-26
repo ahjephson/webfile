@@ -229,7 +229,8 @@ function operationRow(operation: FileOperation): Row {
     key: `operation:${operation.id}`, label: operationLabel(operation),
     path: [...paths].join(' · '), status: operationStateLabel(operation),
     timestamp: operation.finished_at || operation.updated_at, active: isActiveOperation(operation),
-    attention: operation.state === 'failed' || operation.state === 'interrupted' || !!operation.cleanup_error || !!operation.diagnostics?.some(item => item.warning),
+    attention: operation.state === 'failed' || operation.state === 'interrupted' || !!operation.cleanup_error ||
+      !!operation.skipped_sources?.length || !!operation.diagnostics?.some(item => item.warning),
     completed: operation.state === 'completed', operation,
   }
 }

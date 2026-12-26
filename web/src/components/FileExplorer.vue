@@ -1102,7 +1102,11 @@ function navigateBreadcrumb(path: string) {
 function showOperationTerminalToast(operation: FileOperation) {
   if (!isPrimary || isMaintenanceJob(operation)) return
   if (operation.state === 'completed') {
-    toast.add({ severity: 'success', summary: `${operationLabel(operation.kind)} complete`, detail: operation.message || undefined, life: 2500 })
+    const incompleteTransfer = ['copy', 'move'].includes(operation.kind) &&
+      (operation.skipped_sources?.length || operation.diagnostics?.some(item => item.warning))
+    toast.add({ severity: incompleteTransfer ? 'warn' : 'success',
+      summary: `${operationLabel(operation.kind)} ${incompleteTransfer ? 'completed with warnings' : 'complete'}`,
+      detail: operation.message || undefined, life: incompleteTransfer ? 6000 : 2500 })
   } else if (operation.state === 'failed') {
     toast.add({ severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
   }

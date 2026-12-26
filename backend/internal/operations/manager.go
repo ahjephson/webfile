@@ -449,7 +449,18 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 		if err := m.advanceUndoLocked(owner); err != nil {
 			slog.Error("advance undo slot", "err", err)
 			op.State, op.Phase, op.Error, op.Cancellable = StateFailed, "failed", string(clienterror.Unavailable), false
+			op.Message = "Could not queue task"
+			detail := "WebFile could not update its Undo history before starting this task."
+			if reason := clienterror.Diagnostic(err); reason != "" {
+				detail += " " + reason
+			}
+			op.Diagnostics = []Diagnostic{{Phase: "queued", Detail: detail}}
 			op.FinishedAt = timePointer(now)
+			rec := &record{op: op}
+			m.records[id] = rec
+			m.persistLocked(rec, true)
+			m.trimLocked()
+			m.broadcastLocked(rec.op)
 			m.mu.Unlock()
 			if options.OnFinish != nil {
 				options.OnFinish()

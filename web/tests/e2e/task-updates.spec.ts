@@ -145,6 +145,28 @@ test('copy and move progress preserve filename casing', async ({ page }) => {
   }
 })
 
+test('a cross-disk move with a retained source warns while the task pane is closed', async ({ page }) => {
+  await taskFolder(page)
+  const running = { ...task('partial-folder', 'running'), kind: 'move', sources: ['/docs/partial-folder'] }
+  const detail = 'Source folder /docs/partial-folder was kept because it still contains items.'
+  let operation = { ...running, diagnostics: [] as { warning: boolean; phase: string; detail: string }[] }
+  let reads = 0
+  await page.route('**/api/fs/operations', route => {
+    reads++
+    return route.fulfill({ json: { operations: [operation] } })
+  })
+  await page.goto('/#path=%2Fdocs')
+  await expect.poll(() => reads).toBeGreaterThan(0)
+  operation = { ...running, state: 'completed', phase: 'completed', updated_at: '2000-01-01T00:00:02Z', cancellable: false,
+    message: '2 processed · 0 skipped · 1 source folder retained',
+    diagnostics: [{ warning: true, phase: 'removing_source', detail }] }
+  await expect(page.getByText('Move completed with warnings', { exact: true })).toBeVisible({ timeout: 10000 })
+  const history = await openTaskHistory(page)
+  await history.getByLabel('Filter by status').selectOption('attention')
+  const result = await selectTask(history, 'partial-folder')
+  await expect(result.getByText(detail, { exact: true })).toBeVisible()
+})
+
 test('large-folder deletion shows an indeterminate bar and removed count without inventing a total', async ({ page }) => {
   const realtime = await taskFolder(page)
   const operation = { ...task('large-folder', 'running'), kind: 'delete', phase: 'deleting', sources: ['/docs/large-folder'],

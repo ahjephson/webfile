@@ -214,6 +214,39 @@ func TestUndoLateCompletionCannotResurrectSupersededSet(t *testing.T) {
 	}
 }
 
+func TestMoveRejectedByUndoStorageRemainsInHistory(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := Open(database, 50, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.store.db.Exec(`CREATE TRIGGER refuse_undo_update BEFORE UPDATE ON undo_slot
+WHEN NEW.task_id <> '' BEGIN SELECT RAISE(ABORT, 'undo transaction unavailable'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	move := manager.Start("move", []string{"/Files/source"}, "/Files/destination", func(context.Context, Reporter) error {
+		t.Error("rejected move ran")
+		return nil
+	})
+	if move.State != StateFailed || move.FinishedAt == nil {
+		t.Fatalf("move rejection was not terminal: %+v", move)
+	}
+	if err := manager.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(database, 50, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close(t.Context())
+	entry, found := reopened.Get(move.ID)
+	if !found || entry.State != StateFailed || len(entry.Diagnostics) != 1 ||
+		!strings.Contains(entry.Diagnostics[0].Detail, "WebFile could not update its Undo history") ||
+		!strings.Contains(entry.Diagnostics[0].Detail, "SQLite error code") {
+		t.Fatalf("could not recover rejected move and reason: %+v, found=%v", entry, found)
+	}
+}
+
 func TestUndoExpiryCleanupAndRestartDoesNotExtendDeadline(t *testing.T) {
 	database := filepath.Join(t.TempDir(), "tasks.db")
 	m, err := Open(database, 50, 2)

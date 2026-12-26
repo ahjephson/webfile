@@ -102,6 +102,10 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				runTransfer = transfer.RunRenameOnly
 			}
 			err := runTransfer(ctx, func(p filesystem.TransferProgress) {
+				if p.Warning != "" {
+					reporter.Warn(p.Phase, p.Warning)
+					return
+				}
 				if skipped := transfer.SkippedSources(); len(skipped) > 0 {
 					reporter.SetSkippedSources(skipped)
 				}

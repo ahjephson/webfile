@@ -68,6 +68,7 @@ type Transfer struct {
 	skippedSources                       []string
 	skippedMissing                       map[string]bool
 	forceReview                          bool
+	retainedSourceFolders                int
 }
 
 func (s *Service) NewTransfer(kind string, sources []string, destination string) *Transfer {
@@ -408,7 +409,15 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 			if t.kind == "move" {
 				_, source, e := t.service.resolver.ResolveEntry(item.source)
 				if e == nil {
-					if e = t.service.resolver.disk.Remove(source); e != nil && !errors.Is(e, unix.ENOTEMPTY) && !errors.Is(e, fs.ErrNotExist) {
+					e = t.service.resolver.disk.Remove(source)
+					if errors.Is(e, unix.ENOTEMPTY) {
+						t.retainedSourceFolders++
+						t.disableUndo("Undo is unavailable because the source folder was only partially moved.")
+						if report != nil && t.retainedSourceFolders <= 5 {
+							report(TransferProgress{Phase: transferPhaseRemovingSource,
+								Warning: fmt.Sprintf("Source folder %s was kept because it still contains items.", item.source)})
+						}
+					} else if e != nil && !errors.Is(e, fs.ErrNotExist) {
 						return e
 					}
 				} else if !errors.Is(e, fs.ErrNotExist) {
@@ -684,10 +693,18 @@ func (t *Transfer) run(ctx context.Context, report func(TransferProgress), renam
 		t.items++
 		t.queue = t.queue[1:]
 	}
-	if len(t.skippedSources) > 0 {
+	if len(t.skippedSources) > 0 || t.retainedSourceFolders > 0 {
 		t.totalBytes, t.totalItems = t.bytes, t.items
 	}
-	emit(transferPhaseCompleted, fmt.Sprintf("%d processed · %d skipped", t.items, len(t.skippedSources)))
+	message := fmt.Sprintf("%d processed · %d skipped", t.items, len(t.skippedSources))
+	switch t.retainedSourceFolders {
+	case 0:
+	case 1:
+		message += " · 1 source folder retained"
+	default:
+		message += fmt.Sprintf(" · %d source folders retained", t.retainedSourceFolders)
+	}
+	emit(transferPhaseCompleted, message)
 	return nil
 }
 

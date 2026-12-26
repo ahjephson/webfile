@@ -23,6 +23,7 @@ type TransferProgress struct {
 	ItemsDone  int64
 	ItemsTotal int64
 	Message    string
+	Warning    string
 }
 
 type progressFunc func(TransferProgress)
