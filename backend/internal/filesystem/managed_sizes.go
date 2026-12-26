@@ -24,6 +24,8 @@ type managedFolderSizes struct {
 	mu      sync.Mutex
 	enabled atomic.Bool
 	roots   map[string]*managedSizeRoot
+	permit  func(context.Context, int) error
+	store   ManagedSizeVerificationStore
 }
 
 type managedSizeRoot struct {
@@ -42,6 +44,7 @@ type managedSizeRoot struct {
 	issues      foldersizecache.ScanIssues
 	issueDirs   map[string]struct{}
 	issuesDirty bool
+	resuming    bool
 }
 
 type ManagedSizeSettings struct {
@@ -63,11 +66,21 @@ type ManagedSizeStatus struct {
 }
 
 type ManagedSizeWork struct {
-	Path    string
-	version uint64
-	changes []string
-	full    bool
-	seed    bool
+	Path         string
+	version      uint64
+	changes      []string
+	full         bool
+	verification *managedVerification
+}
+
+type ManagedSizeVerificationStore interface {
+	LoadFolderSizeVerification(context.Context, string) ([]byte, error)
+	LoadFolderSizeVerificationTotals(context.Context, string, int) ([]foldersizecache.VerificationTotal, error)
+	SaveFolderSizeVerification(context.Context, string, []byte, bool, []foldersizecache.VerificationTotal, int) error
+}
+
+func (s *Service) SetManagedSizeVerificationStore(store ManagedSizeVerificationStore) {
+	s.managedSizes.store = store
 }
 
 func virtualWithin(parent, child string) bool {
@@ -318,7 +331,7 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	var next *managedSizeRoot
 	for p, root := range m.roots {
 		if root.work != nil {
-			return nil
+			continue
 		}
 		priority := len(root.changes) != 0
 		if !now.Before(root.due) && (next == nil || priority && len(next.changes) == 0 ||
@@ -329,8 +342,11 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	if next == nil {
 		return nil
 	}
-	work := &ManagedSizeWork{Path: selected, version: next.version, full: !next.complete || !now.Before(next.verifyAt) || len(next.changes) == 0,
-		seed: next.verifyAt.IsZero()}
+	full := !next.complete || !now.Before(next.verifyAt) || len(next.changes) == 0
+	if next.resuming && next.complete && len(next.changes) != 0 {
+		full = false
+	}
+	work := &ManagedSizeWork{Path: selected, version: next.version, full: full}
 	for p := range next.changes {
 		work.changes = append(work.changes, p)
 	}
@@ -356,8 +372,12 @@ func (s *Service) FinishManagedSize(work *ManagedSizeWork, runErr error) {
 		root.failures = 0
 		if work.full {
 			root.verifyAt = now.Add(s.folderSizeCache.Policy.FreshFor)
+			root.resuming = false
 		}
 		root.due = root.verifyAt
+		if root.resuming {
+			root.due = now
+		}
 	} else if errors.Is(runErr, errManagedSizeChanged) {
 		root.complete = false
 		root.due = now.Add(managedSizeDebounce)
@@ -465,6 +485,8 @@ func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeS
 		view.Status = "refreshing"
 	case current != "" && virtualWithin(p, current):
 		view.Status = "waiting_for_subfolders"
+	case active && full && (!ready || started.IsZero() || entry.VerificationStart != started.UnixNano()):
+		view.Status = "queued"
 	case startup && p == scope && !active:
 		view.Status = "queued"
 	case (!dirty || !started.IsZero() && !entry.CalculatedAt.Before(started)) && ready && !entry.Dirty && !entry.Restored &&

@@ -51,10 +51,14 @@ During **Calculate size**, finished subfolder totals enter the cache while the r
 | `folder_sizes.max_entries` | `10000` | Maximum number of totals per worker. The worker evicts the oldest scans first. If a manual scan exceeds this limit, it still calculates the full size, caches the folders closest to the selected folder, and reports the limit in Tasks. |
 | `folder_sizes.fresh_for` | `6h` | Age at which a total is marked stale. Detected changes can mark it stale sooner. |
 | `folder_sizes.retain_for` | `168h` | Age at which the total stops being shown. This must be longer than `fresh_for`. |
+| `folder_sizes.refresh_entries_per_second` | `512` | Shared limit for filesystem entries checked per second by automatic folder size refresh. Lower this on slow or busy storage. |
+| `folder_sizes.refresh_batch_duration` | `1s` | Time budget for a periodic or restart verification batch. For example, use `250ms` to yield more often. The budget is checked between filesystem calls. |
 
 Both time settings accept Go durations such as `30m` or `48h`. A stale total stays visible with a clock icon until it is recalculated, expires, or is evicted. The icon explains whether WebFile detected a change, the total aged past the freshness limit, a refresh failed, or the total was restored from disk.
 
 SQLite stores totals in `~/.local/share/webfile/folder-sizes.db` for each account. The default `preload` lookup mode loads retained totals into memory at startup. Direct mode uses the same database and reads totals as needed, so switching modes requires no rescan. With direct lookup enabled, the file browser can show listings with 1,000 or more folders before their cached totals arrive. For large trees, set `folder_sizes.max_entries` to cover the number of folder totals you want to retain. In both modes, totals from before a worker restart are marked stale until recalculated. Elevated sessions use their own memory cache. If the database cannot be opened, the worker logs a warning and uses memory.
+
+Automatic refresh uses `fresh_for` to schedule verification of manually tracked folders. Periodic and restart verification save their place in the account's Jobs database so the next worker can continue from the last completed batch. Parent totals update as branches finish when the previous contribution is known. Otherwise the parent updates when its children have been verified. The two refresh limits are server settings and leave manual **Calculate size** runs at their normal speed.
 
 ## Thumbnail defaults
 

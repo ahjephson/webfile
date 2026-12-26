@@ -46,8 +46,16 @@ func (b *ScanBudget) Wait(ctx context.Context, entries int) error {
 }
 
 func (b *ScanBudget) Handler(next http.Handler) http.Handler {
+	return b.handler("/cache/scan-permit", next)
+}
+
+func (b *ScanBudget) FolderSizeHandler(next http.Handler) http.Handler {
+	return b.handler("/cache/folder-size-scan-permit", next)
+}
+
+func (b *ScanBudget) handler(endpoint string, next http.Handler) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /cache/scan-permit", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST "+endpoint, func(w http.ResponseWriter, r *http.Request) {
 		entries, err := strconv.Atoi(r.URL.Query().Get("entries"))
 		if err != nil || entries < 1 || entries > MaxScanBatch {
 			http.Error(w, "invalid scan grant size", http.StatusBadRequest)
@@ -62,7 +70,15 @@ func (b *ScanBudget) Handler(next http.Handler) http.Handler {
 }
 
 func (c *Client) WaitForScanPermit(ctx context.Context, entries int) error {
-	request, err := c.request(ctx, http.MethodPost, "scan-permit?entries="+strconv.Itoa(entries), nil)
+	return c.waitForScanPermit(ctx, "scan-permit", entries)
+}
+
+func (c *Client) WaitForFolderSizeScanPermit(ctx context.Context, entries int) error {
+	return c.waitForScanPermit(ctx, "folder-size-scan-permit", entries)
+}
+
+func (c *Client) waitForScanPermit(ctx context.Context, endpoint string, entries int) error {
+	request, err := c.request(ctx, http.MethodPost, endpoint+"?entries="+strconv.Itoa(entries), nil)
 	if err != nil {
 		return err
 	}
@@ -72,7 +88,7 @@ func (c *Client) WaitForScanPermit(ctx context.Context, entries int) error {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("thumbnail scan grant: %s", response.Status)
+		return fmt.Errorf("background scan grant: %s", response.Status)
 	}
 	return nil
 }

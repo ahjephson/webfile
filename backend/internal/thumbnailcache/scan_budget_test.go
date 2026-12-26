@@ -27,7 +27,8 @@ func TestScanPermitIsSharedAcrossWorkerClients(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &http.Server{
-		Handler:     auth.Handler(NewScanBudget(entriesPerSecond).Handler(http.NotFoundHandler())),
+		Handler: auth.Handler(NewScanBudget(entriesPerSecond).Handler(
+			NewScanBudget(entriesPerSecond).FolderSizeHandler(http.NotFoundHandler()))),
 		ConnContext: ConnContext,
 	}
 	go server.Serve(listener)
@@ -46,5 +47,16 @@ func TestScanPermitIsSharedAcrossWorkerClients(t *testing.T) {
 	}
 	if err := firstWorker.WaitForScanPermit(t.Context(), MaxScanBatch+1); err == nil {
 		t.Fatal("broker accepted an oversized scan batch")
+	}
+	if err := firstWorker.WaitForFolderSizeScanPermit(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	quickFolderSize, cancelFolderSize := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancelFolderSize()
+	if err := secondWorker.WaitForFolderSizeScanPermit(quickFolderSize, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second worker was able to bypass the shared folder-size limit: %v", err)
+	}
+	if err := NewClient(socket, "unissued").WaitForFolderSizeScanPermit(t.Context(), 1); err == nil {
+		t.Fatal("unauthorized client obtained a folder-size scan permit")
 	}
 }

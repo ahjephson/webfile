@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -25,7 +24,8 @@ CREATE TABLE IF NOT EXISTS folder_sizes (
     calculated_at INTEGER NOT NULL,
     directory_modified INTEGER NOT NULL,
     incomplete INTEGER NOT NULL,
-    direct_bytes INTEGER
+    direct_bytes INTEGER,
+    verification_start INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS folder_sizes_age ON folder_sizes(calculated_at DESC, path DESC);
 CREATE TABLE IF NOT EXISTS folder_size_count (
@@ -47,9 +47,10 @@ END;
 `
 
 type Update struct {
-	Path     string
-	Entry    Entry
-	NotAfter time.Time
+	Path      string
+	Entry     Entry
+	NotAfter  time.Time
+	ReplaceAt time.Time
 }
 
 // OpenSQLite opens the persistent cache and optionally hydrates its in-memory index.
@@ -94,14 +95,19 @@ func OpenSQLite(ctx context.Context, path string, policy Policy) (*Cache, error)
 		_ = db.Close()
 		return nil, fmt.Errorf("initialize folder-size cache: %w", err)
 	}
-	var hasDirectBytes bool
-	err = db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_table_info('folder_sizes') WHERE name='direct_bytes')").Scan(&hasDirectBytes)
-	if err == nil && !hasDirectBytes {
-		_, err = db.ExecContext(ctx, "ALTER TABLE folder_sizes ADD COLUMN direct_bytes INTEGER")
-	}
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("migrate folder-size subtotals: %w", err)
+	for _, column := range []struct{ name, definition string }{
+		{"direct_bytes", "INTEGER"},
+		{"verification_start", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		var present bool
+		err = db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pragma_table_info('folder_sizes') WHERE name=?)", column.name).Scan(&present)
+		if err == nil && !present {
+			_, err = db.ExecContext(ctx, "ALTER TABLE folder_sizes ADD COLUMN "+column.name+" "+column.definition)
+		}
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate folder-size cache: %w", err)
+		}
 	}
 	if policy.DirectSQLite {
 		if err := cache.openDirect(ctx, dsn); err != nil {
@@ -122,7 +128,7 @@ func (c *Cache) restore(ctx context.Context, now time.Time) error {
 	if err := trimSQLite(ctx, db, c.Policy, now); err != nil {
 		return err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT path, size, calculated_at, directory_modified, incomplete, direct_bytes
+	rows, err := db.QueryContext(ctx, `SELECT path, size, calculated_at, directory_modified, incomplete, direct_bytes, verification_start
 		FROM folder_sizes ORDER BY calculated_at, path`)
 	if err != nil {
 		return err
@@ -133,7 +139,7 @@ func (c *Cache) restore(ctx context.Context, now time.Time) error {
 		var calculated, modified int64
 		var directBytes sql.NullInt64
 		entry := Entry{Successful: true, Restored: true}
-		if err := rows.Scan(&path, &entry.Size, &calculated, &modified, &entry.Incomplete, &directBytes); err != nil {
+		if err := rows.Scan(&path, &entry.Size, &calculated, &modified, &entry.Incomplete, &directBytes, &entry.VerificationStart); err != nil {
 			return err
 		}
 		entry.CalculatedAt = time.Unix(0, calculated)
@@ -147,35 +153,6 @@ func (c *Cache) restore(ctx context.Context, now time.Time) error {
 }
 
 func (c *Cache) Persistent() bool { return c.sqlite != nil }
-
-// SavedBranches returns a bounded set of existing descendant candidates using
-// the path index. It leaves the rest of the subtree for the incremental walk.
-func (c *Cache) SavedBranches(ctx context.Context, root string, now time.Time, limit int) ([]string, error) {
-	if c.sqlite == nil {
-		return nil, nil
-	}
-	reader := c.sqlite
-	if c.direct != nil {
-		reader = c.direct.reader
-	}
-	base := strings.TrimSuffix(root, "/")
-	rows, err := reader.QueryContext(ctx, `SELECT path FROM folder_sizes
-		WHERE path > ? AND path < ? AND calculated_at > ? ORDER BY path DESC LIMIT ?`,
-		base+"/", base+"0", now.Add(-c.Policy.RetainFor).UnixNano(), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var branches []string
-	for rows.Next() {
-		var candidate string
-		if err := rows.Scan(&candidate); err != nil {
-			return nil, err
-		}
-		branches = append(branches, candidate)
-	}
-	return branches, rows.Err()
-}
 
 func (c *Cache) Close() error {
 	if c.sqlite == nil {
@@ -197,19 +174,22 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 		return err
 	}
 	defer tx.Rollback()
-	upsert := `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete, direct_bytes)
-		VALUES (?, ?, ?, ?, ?, ?)
+	upsert := `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete, direct_bytes, verification_start)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET size = excluded.size, calculated_at = excluded.calculated_at,
-			directory_modified = excluded.directory_modified, incomplete = excluded.incomplete, direct_bytes = excluded.direct_bytes
+			directory_modified = excluded.directory_modified, incomplete = excluded.incomplete, direct_bytes = excluded.direct_bytes,
+			verification_start = excluded.verification_start
 		WHERE excluded.calculated_at >= folder_sizes.calculated_at`
 	if c.Direct() {
-		upsert = `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete, direct_bytes, limit_reached_at, scan_generation)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		upsert = `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete, direct_bytes, verification_start, limit_reached_at, scan_generation)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(path) DO UPDATE SET size = excluded.size, calculated_at = excluded.calculated_at,
 				directory_modified = excluded.directory_modified, incomplete = excluded.incomplete, direct_bytes = excluded.direct_bytes,
-				limit_reached_at = excluded.limit_reached_at, scan_generation = excluded.scan_generation
+				verification_start = excluded.verification_start, limit_reached_at = excluded.limit_reached_at, scan_generation = excluded.scan_generation
 			WHERE excluded.calculated_at >= folder_sizes.calculated_at
-				AND (? IS NULL OR folder_sizes.calculated_at <= ?)`
+				AND (? IS NULL OR folder_sizes.calculated_at <= ?
+					OR folder_sizes.calculated_at = ?
+					OR excluded.verification_start != 0 AND folder_sizes.verification_start = excluded.verification_start)`
 	}
 	stmt, err := tx.PrepareContext(ctx, upsert)
 	if err != nil {
@@ -223,17 +203,20 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 			modified = entry.DirectoryModified.UnixNano()
 		}
 		directBytes := sql.NullInt64{Int64: entry.DirectBytes, Valid: entry.DirectBytesKnown}
-		args := []any{update.Path, entry.Size, entry.CalculatedAt.UnixNano(), modified, entry.Incomplete, directBytes}
+		args := []any{update.Path, entry.Size, entry.CalculatedAt.UnixNano(), modified, entry.Incomplete, directBytes, entry.VerificationStart}
 		if c.Direct() {
 			var limited int64
 			if entry.CacheLimitReached {
 				limited = entry.CalculatedAt.UnixNano()
 			}
-			var notAfter any
+			var notAfter, replaceAt any
 			if !update.NotAfter.IsZero() {
 				notAfter = update.NotAfter.UnixNano()
 			}
-			args = append(args, limited, c.direct.generation, notAfter, notAfter)
+			if !update.ReplaceAt.IsZero() {
+				replaceAt = update.ReplaceAt.UnixNano()
+			}
+			args = append(args, limited, c.direct.generation, notAfter, notAfter, replaceAt)
 		}
 		if _, err := stmt.ExecContext(ctx, args...); err != nil {
 			return err

@@ -75,7 +75,7 @@ func (c *Cache) openDirect(ctx context.Context, dsn url.URL) error {
 	direct := &directSQLite{reader: reader, generation: rand.Text()}
 	for i, count := range sqliteBatchSizes {
 		stmt, err := reader.PrepareContext(ctx, `SELECT path, size, calculated_at, directory_modified, incomplete, direct_bytes,
-			invalidated_at, limit_reached_at, scan_generation FROM folder_sizes WHERE calculated_at > ? AND path IN (`+lookupBindings(count)+")")
+			verification_start, invalidated_at, limit_reached_at, scan_generation FROM folder_sizes WHERE calculated_at > ? AND path IN (`+lookupBindings(count)+")")
 		if err != nil {
 			reader.Close()
 			return err
@@ -110,7 +110,7 @@ func (c *Cache) Lookup(ctx context.Context, paths []string, now time.Time) (map[
 			var calculated, modified, invalidated, limited int64
 			var directBytes sql.NullInt64
 			entry := Entry{Successful: true}
-			if err := rows.Scan(&path, &entry.Size, &calculated, &modified, &entry.Incomplete, &directBytes, &invalidated, &limited, &generation); err != nil {
+			if err := rows.Scan(&path, &entry.Size, &calculated, &modified, &entry.Incomplete, &directBytes, &entry.VerificationStart, &invalidated, &limited, &generation); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -120,6 +120,7 @@ func (c *Cache) Lookup(ctx context.Context, paths []string, now time.Time) (map[
 				entry.DirectoryModified = time.Unix(0, modified)
 			}
 			entry.Dirty = invalidated >= calculated
+			entry.InvalidatedAt = invalidated
 			entry.Restored = generation != c.direct.generation
 			entry.CacheLimitReached = limited == calculated
 			result[path] = entry

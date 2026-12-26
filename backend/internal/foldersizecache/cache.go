@@ -8,22 +8,30 @@ import (
 )
 
 type Options struct {
-	Backend      string `json:"backend"`
-	SQLiteLookup string `json:"sqlite_lookup"`
-	MaxEntries   int    `json:"max_entries"`
-	FreshFor     string `json:"fresh_for"`
-	RetainFor    string `json:"retain_for"`
+	Backend                 string `json:"backend"`
+	SQLiteLookup            string `json:"sqlite_lookup"`
+	MaxEntries              int    `json:"max_entries"`
+	FreshFor                string `json:"fresh_for"`
+	RetainFor               string `json:"retain_for"`
+	RefreshEntriesPerSecond int    `json:"refresh_entries_per_second"`
+	RefreshBatchDuration    string `json:"refresh_batch_duration"`
 }
 
+const DefaultRefreshEntriesPerSecond = 512
+const DefaultRefreshBatchDuration = time.Second
+
 func DefaultOptions() Options {
-	return Options{Backend: "memory", SQLiteLookup: "preload", MaxEntries: 10000, FreshFor: "6h", RetainFor: "168h"}
+	return Options{Backend: "memory", SQLiteLookup: "preload", MaxEntries: 10000, FreshFor: "6h", RetainFor: "168h",
+		RefreshEntriesPerSecond: DefaultRefreshEntriesPerSecond, RefreshBatchDuration: "1s"}
 }
 
 type Policy struct {
-	MaxEntries   int
-	FreshFor     time.Duration
-	RetainFor    time.Duration
-	DirectSQLite bool
+	MaxEntries              int
+	FreshFor                time.Duration
+	RetainFor               time.Duration
+	DirectSQLite            bool
+	RefreshEntriesPerSecond int
+	RefreshBatchDuration    time.Duration
 }
 
 func (o Options) Policy() (Policy, error) {
@@ -47,7 +55,15 @@ func (o Options) Policy() (Policy, error) {
 	if err != nil || retain <= fresh {
 		return Policy{}, errors.New("folder_sizes.retain_for must be a duration greater than folder_sizes.fresh_for")
 	}
-	return Policy{MaxEntries: o.MaxEntries, FreshFor: fresh, RetainFor: retain, DirectSQLite: o.SQLiteLookup == "direct"}, nil
+	if o.RefreshEntriesPerSecond <= 0 || o.RefreshEntriesPerSecond > 10000 {
+		return Policy{}, errors.New("folder_sizes.refresh_entries_per_second must be between 1 and 10000")
+	}
+	batch, err := time.ParseDuration(o.RefreshBatchDuration)
+	if err != nil || batch < 10*time.Millisecond || batch > time.Minute {
+		return Policy{}, errors.New("folder_sizes.refresh_batch_duration must be between 10ms and 1m")
+	}
+	return Policy{MaxEntries: o.MaxEntries, FreshFor: fresh, RetainFor: retain, DirectSQLite: o.SQLiteLookup == "direct",
+		RefreshEntriesPerSecond: o.RefreshEntriesPerSecond, RefreshBatchDuration: batch}, nil
 }
 
 type Entry struct {
@@ -55,6 +71,8 @@ type Entry struct {
 	DirectBytes       int64
 	DirectBytesKnown  bool
 	CalculatedAt      time.Time
+	VerificationStart int64
+	InvalidatedAt     int64
 	DirectoryModified time.Time
 	RetryAfter        time.Time
 	Error             string
@@ -63,6 +81,13 @@ type Entry struct {
 	Dirty             bool
 	Restored          bool
 	CacheLimitReached bool
+}
+
+// VerificationTotal is a cache replacement kept with an unfinished scan.
+type VerificationTotal struct {
+	Relative []byte
+	Entry    Entry
+	Previous time.Time
 }
 
 type record struct {
@@ -83,6 +108,12 @@ type Cache struct {
 func New(policy Policy) *Cache {
 	if policy.MaxEntries <= 0 {
 		policy, _ = DefaultOptions().Policy()
+	}
+	if policy.RefreshEntriesPerSecond == 0 {
+		policy.RefreshEntriesPerSecond = DefaultRefreshEntriesPerSecond
+	}
+	if policy.RefreshBatchDuration == 0 {
+		policy.RefreshBatchDuration = DefaultRefreshBatchDuration
 	}
 	return &Cache{Policy: policy, entries: make(map[string]*list.Element)}
 }

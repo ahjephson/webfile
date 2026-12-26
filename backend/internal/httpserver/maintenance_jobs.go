@@ -18,6 +18,7 @@ func (s *Server) initManagedSizes() {
 		return
 	}
 	s.files.RestoreManagedSizes(filesystem.ManagedSizeSettings(settings))
+	s.files.SetManagedSizeVerificationStore(s.ops)
 	for _, operation := range s.ops.List() {
 		if len(operation.Sources) == 1 && (operation.Kind == operations.ManagedSizeJobKind ||
 			operation.Kind == "calculate_size" && len(legacySizeWarnings(operation)) > 0) {
@@ -34,12 +35,17 @@ func (s *Server) saveManagedSizes(ctx context.Context) func(filesystem.ManagedSi
 }
 
 func (s *Server) startManagedSize(work *filesystem.ManagedSizeWork) {
+	var finished error = context.Canceled
 	op := s.ops.StartTask(operations.ManagedSizeJobKind, []string{work.Path}, "", operations.TaskOptions{
 		Cancellable: true,
-		OnFinish:    func() { s.files.FinishManagedSize(work, context.Canceled) },
-	}, func(ctx context.Context, reporter operations.Reporter) error {
-		runErr := fmt.Errorf("managed refresh did not return normally")
-		defer func() { s.files.FinishManagedSize(work, runErr) }()
+		OnFinish:    func() { s.files.FinishManagedSize(work, finished) },
+	}, func(ctx context.Context, reporter operations.Reporter) (runErr error) {
+		runErr = fmt.Errorf("managed refresh did not return normally")
+		defer func() {
+			if runErr != operations.ErrYieldMaintenance {
+				finished = runErr
+			}
+		}()
 		report := func(progress filesystem.ManagedSizeProgress) {
 			message := fmt.Sprintf("%d directories updated", progress.Updated)
 			if progress.Updated == 1 {
@@ -51,9 +57,17 @@ func (s *Server) startManagedSize(work *filesystem.ManagedSizeWork) {
 				reporter.Warn("refreshing", fmt.Sprintf("%q: %s", progress.Path, progress.Diagnostic))
 			}
 		}
-		report(filesystem.ManagedSizeProgress{})
-		runErr = s.files.RefreshManagedSize(ctx, work, reporter.ID(), report, s.saveManagedSizes(ctx))
-		return runErr
+		for {
+			var more bool
+			more, runErr = s.files.RefreshManagedSizeBatch(ctx, work, reporter.ID(), report, s.saveManagedSizes(ctx))
+			if runErr != nil || !more {
+				return runErr
+			}
+			if reporter.ManagedSizeJobWaiting() {
+				runErr = operations.ErrYieldMaintenance
+				return runErr
+			}
+		}
 	})
 	s.files.SetManagedSizeJob(work, op.ID)
 }

@@ -211,6 +211,18 @@ func (r Reporter) Report(update ProgressUpdate) {
 	r.manager.updateProgress(r.id, update)
 }
 
+func (r Reporter) ManagedSizeJobWaiting() bool {
+	r.manager.mu.Lock()
+	defer r.manager.mu.Unlock()
+	for _, id := range r.manager.queue {
+		rec := r.manager.records[id]
+		if rec != nil && rec.op.Kind == ManagedSizeJobKind && rec.op.State == StateQueued && !rec.op.Paused {
+			return true
+		}
+	}
+	return false
+}
+
 func primaryProgress(bytesDone, bytesTotal, itemsDone, itemsTotal int64) (int64, int64, ProgressUnit) {
 	if bytesTotal > 0 {
 		return bytesDone, bytesTotal, ProgressUnitBytes
@@ -226,6 +238,9 @@ type CleanupFunc func(context.Context, Operation) error
 
 // ErrUseRegularQueue stops an early run before it needs a regular worker slot.
 var ErrUseRegularQueue = errors.New("task needs a regular worker slot")
+
+// ErrYieldMaintenance returns a maintenance job to the queue after a checkpoint.
+var ErrYieldMaintenance = errors.New("maintenance batch checkpointed")
 
 type TaskOptions struct {
 	// OnFinish releases resources on every terminal path and must not call Manager.
@@ -255,6 +270,7 @@ type record struct {
 	paths              []string
 	relatedPath        func(string) bool
 	yieldedSlot        bool
+	maintenanceYielded bool
 	cleanup            CleanupFunc
 	cancel             context.CancelFunc
 	external           bool
@@ -510,10 +526,16 @@ func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
 	rec.op.QueuePosition = 0
 	rec.cancel = cancel
 	rec.op.State = StateRunning
-	rec.op.Phase = "running"
-	rec.op.Message = "Starting"
+	resumed := rec.maintenanceYielded
+	rec.maintenanceYielded = false
+	if resumed {
+		rec.op.Phase = "refreshing"
+	} else {
+		rec.op.Phase = "running"
+		rec.op.Message = "Starting"
+	}
 	rec.op.advanceUpdatedAt(time.Now())
-	m.persistLocked(rec, true)
+	m.persistLocked(rec, !resumed)
 	m.broadcastLocked(rec.op)
 	m.refreshQueuePositionsLocked()
 	m.wg.Add(1)
@@ -644,8 +666,24 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 		return
 	}
 	cancelled := errors.Is(err, context.Canceled) || rec.op.State == StateCancelling || ctx.Err() != nil
-	if !m.acceptsWorkLocked() && (errors.Is(err, ErrUseRegularQueue) || errors.Is(err, ErrAwaitingInput)) {
+	yielded := kind == ManagedSizeJobKind && errors.Is(err, ErrYieldMaintenance)
+	if !m.acceptsWorkLocked() && (yielded || errors.Is(err, ErrUseRegularQueue) || errors.Is(err, ErrAwaitingInput)) {
 		cancelled = true
+	}
+	if yielded && !cancelled {
+		rec.cancel()
+		rec.cancel = nil
+		rec.op.State, rec.op.Phase = StateQueued, "queued"
+		rec.maintenanceYielded = true
+		rec.op.advanceUpdatedAt(time.Now())
+		m.queue = append(m.queue, id)
+		m.releaseSlotLocked(id, early, true)
+		m.refreshQueuePositionsLocked()
+		m.persistLocked(rec, false)
+		m.broadcastLocked(rec.op)
+		m.scheduleLocked()
+		m.mu.Unlock()
+		return
 	}
 	if early && !cancelled && errors.Is(err, ErrUseRegularQueue) {
 		rec.cancel()

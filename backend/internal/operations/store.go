@@ -20,6 +20,21 @@ CREATE TABLE IF NOT EXISTS folder_size_management (
     settings_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS folder_size_verification (
+    root TEXT PRIMARY KEY,
+    checkpoint_json BLOB NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS folder_size_verification_totals (
+    root TEXT NOT NULL REFERENCES folder_size_verification(root) ON DELETE CASCADE,
+    relative BLOB NOT NULL,
+    entry_json BLOB NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(root, relative)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS folder_size_verification_totals_age
+    ON folder_size_verification_totals(root, updated_at DESC, relative);
+
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,

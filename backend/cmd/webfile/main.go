@@ -130,7 +130,8 @@ func serve(args []string) {
 	cacheListener, err := thumbnailcache.Listen(cfg.Thumbnails.CacheSocket)
 	fatalIf(err, "listen for thumbnail cache workers")
 	scanBudget := thumbnailcache.NewScanBudget(cfg.Thumbnails.ScanEntriesPerSecond)
-	cacheServer := &http.Server{Handler: cacheAuthorizer.Handler(scanBudget.Handler(cacheStore.Handler())), ConnContext: thumbnailcache.ConnContext, ReadHeaderTimeout: 5 * time.Second}
+	sizeBudget := thumbnailcache.NewScanBudget(cfg.FolderSizes.RefreshEntriesPerSecond)
+	cacheServer := &http.Server{Handler: cacheAuthorizer.Handler(scanBudget.Handler(sizeBudget.FolderSizeHandler(cacheStore.Handler()))), ConnContext: thumbnailcache.ConnContext, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := cacheServer.Serve(cacheListener); err != nil && err != http.ErrServerClosed {
 			slog.Error("thumbnail cache server stopped", slog.String("err", err.Error()))

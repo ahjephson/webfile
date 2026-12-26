@@ -2,9 +2,56 @@ package operations
 
 import (
 	"context"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestManagedSizeBatchesYieldToAnotherRootUnderTheSameJobID(t *testing.T) {
+	manager, err := Open(filepath.Join(t.TempDir(), "tasks.db"), 100, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	getOrder := make(chan string, 3)
+	resume := make(chan struct{})
+	first := manager.Start(ManagedSizeJobKind, []string{"/Files/first"}, "", func(ctx context.Context, reporter Reporter) error {
+		current, _ := manager.Get(reporter.ID())
+		if current.ItemsDone == 1 {
+			getOrder <- "first finished"
+			return nil
+		}
+		getOrder <- "first checkpoint"
+		select {
+		case <-resume:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if !reporter.ManagedSizeJobWaiting() {
+			t.Error("the other root wasn't waiting for this batch")
+		}
+		reporter.Report(ProgressUpdate{Phase: "refreshing", ItemsDone: 1, Message: "1 directory updated"})
+		return ErrYieldMaintenance
+	})
+	second := manager.Start(ManagedSizeJobKind, []string{"/Files/second"}, "", func(context.Context, Reporter) error {
+		getOrder <- "second finished"
+		return nil
+	})
+	close(resume)
+	waitForState(t, manager, first.ID, StateCompleted)
+	waitForState(t, manager, second.ID, StateCompleted)
+	if got := []string{<-getOrder, <-getOrder, <-getOrder}; !slices.Equal(got, []string{"first checkpoint", "second finished", "first finished"}) {
+		t.Fatalf("managed size execution order: %v", got)
+	}
+	var transitions int
+	if err := manager.store.db.QueryRow("SELECT count(*) FROM task_events WHERE task_id=? AND phase IN ('queued','running')", first.ID).Scan(&transitions); err != nil {
+		t.Fatal(err)
+	}
+	if transitions != 2 {
+		t.Fatalf("internal batch transition added a lifecycle event: %d", transitions)
+	}
+}
 
 func TestMaintenanceJobsUseSeparateSlotsAndFileHistoryClearPreservesThem(t *testing.T) {
 	manager := New(1)

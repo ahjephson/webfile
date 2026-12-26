@@ -3,6 +3,7 @@ package filesystem
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 	"time"
 
 	"webfile/internal/foldersizecache"
-	"webfile/internal/thumbnailcache"
+	"webfile/internal/operations"
 )
 
 func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
@@ -64,6 +65,14 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 			}
 			write("media/tv/season/episode", 5)
 			service.InvalidateFolderSizes("/Files/media/tv/season/episode")
+			if cache.Direct() {
+				// The scan must clear an observed invalidation even if the
+				// wall clock has moved back since the mutation.
+				paths := []string{filepath.Join(root, "media"), filepath.Join(root, "media", "tv", "season")}
+				if err := cache.InvalidateDirect(t.Context(), paths, time.Now().Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			var progress ManagedSizeProgress
 			work := service.nextManagedSize(time.Now().Add(managedSizeDebounce + time.Second))
 			if work == nil || work.full {
@@ -283,11 +292,33 @@ func TestManagedRollupRechecksPreviouslyUnreadableDirectEntries(t *testing.T) {
 	report := foldersizecache.ScanIssues{Entries: []foldersizecache.ScanIssue{{Path: scope + "/entry", Reason: "permission denied"}}}
 	service.RestoreManagedSizes(ManagedSizeSettings{Enabled: true, Roots: []string{scope}, Issues: map[string]foldersizecache.ScanIssues{scope: report}})
 	work := service.nextManagedSize(time.Now().Add(managedSizeStartupDelay + time.Second))
-	scan := managedSizeScan{service: service, work: work, started: time.Now(), budget: thumbnailcache.NewScanBudget(managedSizeEntriesPerSecond),
+	scan := managedSizeScan{service: service, work: work, started: time.Now(), permitEntries: service.managedSizes.permit,
 		report: func(ManagedSizeProgress) {}, previousDirectIssues: map[string]struct{}{scope: {}}}
-	total, err := scan.directory(t.Context(), scope, directory, false, false)
+	total, err := scan.directory(t.Context(), scope, directory, false)
 	if err != nil || !total.Incomplete || len(scan.issues.Entries) != 1 || scan.issues.Entries[0].Path != scope+"/entry" {
 		t.Fatalf("rollup should recheck a known bad entry before reusing the direct subtotal: %+v, %+v, %v", total, scan.issues, err)
+	}
+}
+
+func TestManagedVerificationReplacesItsBaselineAfterWallClockCorrection(t *testing.T) {
+	service, disk := testService(t)
+	const scope = "/Files"
+	service.RestoreManagedSizes(ManagedSizeSettings{Enabled: true, Roots: []string{scope}})
+	work := service.nextManagedSize(time.Now().Add(time.Minute))
+	previous := foldersizecache.Entry{Size: 11, CalculatedAt: time.Now().Add(time.Minute), Successful: true}
+	service.folderSizeCache.Set(disk, previous)
+	state := managedVerification{Base: disk, Started: time.Now(),
+		Stack: []verificationDirectory{{Previous: previous, Rollup: previous.Size, Baseline: true}}}
+	scan := managedSizeScan{service: service, work: work}
+	batch := verificationBatch{state: &state, scan: &scan, totals: make(map[string]foldersizecache.VerificationTotal)}
+	batch.complete(foldersizecache.Entry{Size: 16, Successful: true})
+	state.Pending = append(state.Pending, batch.totals[""])
+	if err := scan.commitVerification(t.Context(), &state, false); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := service.folderSizeCache.Get(disk, time.Now())
+	if !ok || entry.Size != 16 || !entry.CalculatedAt.After(previous.CalculatedAt) {
+		t.Fatalf("completed verification did not replace its baseline: %+v", entry)
 	}
 }
 
@@ -299,6 +330,11 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 		}
 		if err := os.WriteFile(filepath.Join(root, child, "file"), []byte("abc"), 0600); err != nil {
 			t.Fatal(err)
+		}
+		for index := range managedVerificationBatch {
+			if err := os.WriteFile(filepath.Join(root, child, fmt.Sprint(index)), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	resolver, err := NewResolver([]Root{{Name: "Files", Path: root}})
@@ -317,7 +353,7 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 	}
 	var checked bool
 	if err := service.RefreshManagedSize(t.Context(), work, "rebuild", func(progress ManagedSizeProgress) {
-		if progress.Updated != 2 {
+		if progress.Updated != 1 {
 			return
 		}
 		parent, err := service.ManagedSizeStatus(context.Background(), "/Files")
@@ -337,6 +373,156 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 	final, err := service.ManagedSizeStatus(t.Context(), "/Files")
 	if !checked || err != nil || final.Size == nil || *final.Size != 6 {
 		t.Fatalf("completed child checkpoint=%v, final=%+v, error=%v", checked, final, err)
+	}
+}
+
+func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
+	for _, backend := range []string{"memory", "direct"} {
+		t.Run(backend, func(t *testing.T) {
+			disk, state := t.TempDir(), t.TempDir()
+			const scope = "/Files/media"
+			for _, name := range []string{"films", "tv"} {
+				folder := filepath.Join(disk, "media", name, "nested")
+				if err := os.MkdirAll(folder, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for index := range managedVerificationBatch + 32 {
+					if err := os.WriteFile(filepath.Join(folder, fmt.Sprint(index)), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(folder, "video"), []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func() (*Service, *operations.Manager) {
+				t.Helper()
+				resolver, err := NewResolver([]Root{{Name: "Files", Path: disk}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				manager, err := operations.Open(filepath.Join(state, "tasks.db"), 100, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy, _ := foldersizecache.DefaultOptions().Policy()
+				cache := foldersizecache.New(policy)
+				if backend == "direct" {
+					policy.DirectSQLite = true
+					cache, err = foldersizecache.OpenSQLite(t.Context(), filepath.Join(state, "folder-sizes.db"), policy)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				service := NewServiceWithOptions(resolver, 1024, ThumbnailOptions{}, cache)
+				service.managedSizes.permit = func(context.Context, int) error { return nil }
+				service.SetManagedSizeVerificationStore(manager)
+				settings, err := manager.LoadFolderSizeManagement(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				service.RestoreManagedSizes(ManagedSizeSettings(settings))
+				return service, manager
+			}
+			service, manager := open()
+			save := func(settings ManagedSizeSettings) error {
+				return manager.SaveFolderSizeManagement(t.Context(), operations.FolderSizeManagement(settings))
+			}
+			if err := service.SetManagedSizesEnabled(true, save); err != nil {
+				t.Fatal(err)
+			}
+			// Seed one coherent saved calculation. The partial rollup may
+			// only use contributions that belong to this same baseline.
+			baseline := time.Now().Add(-time.Minute)
+			var updates []foldersizecache.Update
+			for _, dir := range []struct {
+				path string
+				size int64
+			}{{"media", 6}, {"media/films", 3}, {"media/films/nested", 3}, {"media/tv", 3}, {"media/tv/nested", 3}} {
+				absolute := filepath.Join(disk, dir.path)
+				info, err := os.Stat(absolute)
+				if err != nil {
+					t.Fatal(err)
+				}
+				entry := foldersizecache.Entry{Size: dir.size, CalculatedAt: baseline, DirectoryModified: info.ModTime(), Successful: true}
+				updates = append(updates, foldersizecache.Update{Path: absolute, Entry: entry})
+				if !service.folderSizeCache.Direct() {
+					service.folderSizeCache.Set(absolute, entry)
+				}
+			}
+			if err := service.folderSizeCache.Persist(t.Context(), updates); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.EnrollManagedSize(scope, false, foldersizecache.ScanIssues{}, save); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"films", "tv"} {
+				if err := os.WriteFile(filepath.Join(disk, "media", name, "nested", "video"), []byte("new size"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			work := service.nextManagedSize(time.Now().Add(7 * time.Hour))
+			report := func(ManagedSizeProgress) {}
+			var verifiedChild string
+			for range 5 {
+				more, err := service.RefreshManagedSizeBatch(t.Context(), work, "verify", report, save)
+				if err != nil || !more {
+					t.Fatalf("verification should pause before completing the root: more=%v, %v", more, err)
+				}
+				for _, name := range []string{"films", "tv"} {
+					child := scope + "/" + name
+					entry, found, err := service.managedSizeEntry(t.Context(), filepath.Join(disk, "media", name), time.Now())
+					if err == nil && found && entry.VerificationStart == work.verification.Started.UnixNano() && entry.Size == 8 {
+						verifiedChild = child
+					}
+				}
+				if verifiedChild != "" {
+					break
+				}
+			}
+			view, err := service.ManagedSizeStatus(t.Context(), scope)
+			if verifiedChild == "" || err != nil || view.Size == nil || *view.Size != 11 || view.Status == "up_to_date" {
+				var size int64
+				if view.Size != nil {
+					size = *view.Size
+				}
+				t.Fatalf("expected one child adjustment and pending verification: child=%q, root=%+v, size=%d, %v", verifiedChild, view, size, err)
+			}
+			started := work.verification.Started
+			before, err := service.ManagedSizeStatus(t.Context(), verifiedChild)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.Close()
+			if err := manager.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			service, manager = open()
+			defer manager.Close(t.Context())
+			defer service.Close()
+			work = service.nextManagedSize(time.Now().Add(time.Minute))
+			if err := service.RefreshManagedSize(t.Context(), work, "resume", report, save); err != nil {
+				t.Fatal(err)
+			}
+			service.FinishManagedSize(work, nil)
+			view, err = service.ManagedSizeStatus(t.Context(), scope)
+			if err != nil || view.Size == nil || *view.Size != 16 || view.Status != "up_to_date" || !work.verification.Started.Equal(started) {
+				var size int64
+				if view.Size != nil {
+					size = *view.Size
+				}
+				t.Fatalf("resumed root: %+v, size=%d, started=%s, checkpoint started=%s, updated=%d, %v",
+					view, size, work.verification.Started, started, work.verification.Updated, err)
+			}
+			after, err := service.ManagedSizeStatus(t.Context(), verifiedChild)
+			if err != nil || after.CalculatedAt == nil || !after.CalculatedAt.Equal(*before.CalculatedAt) {
+				t.Fatalf("completed branch should survive restart without being scanned again: %+v, %v", after, err)
+			}
+			checkpoint, err := manager.LoadFolderSizeVerification(t.Context(), scope)
+			if err != nil || len(checkpoint) != 0 {
+				t.Fatalf("completed checkpoint was retained: %d bytes, %v", len(checkpoint), err)
+			}
+		})
 	}
 }
 

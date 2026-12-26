@@ -131,6 +131,12 @@ func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options Thu
 	}
 	service.folderSizeContext, service.folderSizeCancel = context.WithCancel(context.Background())
 	service.managedSizes.roots = make(map[string]*managedSizeRoot)
+	service.managedSizes.permit = thumbnailcache.NewScanBudget(folderSizes.Policy.RefreshEntriesPerSecond).Wait
+	if budget, ok := options.Cache.(interface {
+		WaitForFolderSizeScanPermit(context.Context, int) error
+	}); ok {
+		service.managedSizes.permit = budget.WaitForFolderSizeScanPermit
+	}
 	service.videoQueue = newVideoThumbnailQueue(service, options)
 	if options.ImagesDisabled {
 		service.thumbnailSlots.setLimit(0)

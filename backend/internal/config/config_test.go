@@ -24,9 +24,31 @@ func TestLoadFolderSizeCachePolicy(t *testing.T) {
 	if Default().FolderSizes.Backend != "memory" {
 		t.Fatal("SQLite should require an explicit opt-in")
 	}
+	if policy.RefreshEntriesPerSecond != 512 || policy.RefreshBatchDuration != time.Second {
+		t.Fatalf("existing configs should inherit the verification limits: %+v", policy)
+	}
 	cfg.FolderSizes.RetainFor = "1m"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("accepted a retention period shorter than the freshness period")
+	}
+}
+
+func TestManagedFolderSizeVerificationLimits(t *testing.T) {
+	cfg := Default()
+	cfg.FolderSizes.RefreshBatchDuration = "250ms"
+	cfg.FolderSizes.RefreshEntriesPerSecond = 128
+	policy, err := cfg.FolderSizes.Policy()
+	if err != nil || policy.RefreshBatchDuration != 250*time.Millisecond || policy.RefreshEntriesPerSecond != 128 {
+		t.Fatalf("unexpected custom policy: %+v (%v)", policy, err)
+	}
+	cfg.FolderSizes.RefreshEntriesPerSecond = 0
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("accepted a zero refresh rate")
+	}
+	cfg.FolderSizes.RefreshEntriesPerSecond = 128
+	cfg.FolderSizes.RefreshBatchDuration = "0s"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("accepted a zero batch duration")
 	}
 }
 
