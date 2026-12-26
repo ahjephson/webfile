@@ -47,6 +47,50 @@ printf ok > "$out/folder/file.txt"
 	assertNoStaging(t, destinationRoot)
 }
 
+func TestExtractCancellationAtCommitBoundary(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		name := "before commit"
+		if late {
+			name = "after commit"
+		}
+		t.Run(name, func(t *testing.T) {
+			disk := t.TempDir()
+			writeTestFile(t, filepath.Join(disk, "sample.zip"), "archive")
+			tool := writeTool(t, `#!/bin/sh
+set -eu
+for arg in "$@"; do case "$arg" in -o*) out="${arg#-o}";; esac; done
+printf ok > "$out/file.txt"
+`)
+			resolver := testResolver(t, filesystem.Root{Name: "Files", Path: disk})
+			target := New(Config{Executable: tool, ExtractArgs: []string{"x", "{archive}", "-o{destination}"}}, resolver)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			options := ExtractOptions{
+				DeleteArchive: true,
+				BeforeCommit: func() error {
+					if !late {
+						cancel()
+					}
+					return ctx.Err()
+				},
+				OnPublished: func(string, bool) { cancel() },
+			}
+			result, err := target.ExtractInteractiveWithOptions(ctx, "/Files/sample.zip", "/Files/output", nil, nil, options)
+			_, statErr := os.Stat(filepath.Join(disk, "output", "file.txt"))
+			if late {
+				if err != nil || statErr != nil || result.Extracted != 1 || result.ArchiveRetained == "" {
+					t.Fatalf("committed extraction should complete and keep its source: %+v, %v, %v", result, statErr, err)
+				}
+			} else if !errors.Is(err, context.Canceled) || !os.IsNotExist(statErr) {
+				t.Fatalf("pre-commit cancellation should roll back: %v, %v", statErr, err)
+			}
+			if _, err := os.Stat(filepath.Join(disk, "sample.zip")); err != nil {
+				t.Fatalf("source archive was deleted: %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateStageRepairsOnlyOwnerAccess(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -122,7 +166,7 @@ func TestPublishRepairsUnsearchableNestedDirectoriesAndPreservesDestinationModes
 			if err := os.Chmod(filepath.Join(stage, "nested"), 0); err != nil {
 				t.Fatal(err)
 			}
-			result, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, policy, nil)
+			result, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, policy, nil, nil)
 			if err != nil || result.Extracted+result.Skipped != 2 {
 				t.Fatalf("publish: %#v, %v", result, err)
 			}
@@ -159,7 +203,7 @@ func TestPublishStageSkipsExistingRegularFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, ExistingFilesSkip, nil)
+	result, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, ExistingFilesSkip, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +239,7 @@ func TestPublishStageOverwritesExistingRegularFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, ExistingFilesOverwrite, nil)
+	result, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, ExistingFilesOverwrite, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +275,7 @@ func TestPublishStageRejectsTypeConflictsBeforePublishing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, ExistingFilesOverwrite, nil); err == nil {
+	if _, err := publishStage(testRootedIO(t), context.Background(), stage, destination, true, ExistingFilesOverwrite, nil, nil); err == nil {
 		t.Fatal("type conflict was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(destination, "new.txt")); !errors.Is(err, fs.ErrNotExist) {

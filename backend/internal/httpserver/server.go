@@ -45,6 +45,9 @@ type Server struct {
 func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, watchManager *watch.Manager, extractor *archive.Extractor, opManager *operations.Manager, archiveDir string) *Server {
 	s := &Server{files: files, uploads: uploads, watch: watchManager, extractor: extractor, ops: opManager, passwords: newPasswordBroker(), archiveDir: archiveDir, archivePreviewSlots: make(chan struct{}, 2), documentPreviewSlots: make(chan struct{}, 2), mux: http.NewServeMux()}
 	s.deferredSizes.slots = make(chan struct{}, 4)
+	if uploads != nil {
+		uploads.SetExpiryHandler(opManager.ExpireUpload)
+	}
 	if files != nil {
 		files.SetVideoThumbnailFailureRecorder(func(job filesystem.VideoThumbnailJob) error {
 			err := opManager.RecordThumbnailFailure(operations.ThumbnailFailure{
@@ -68,6 +71,11 @@ func NewWorker(files *filesystem.Service, uploads *filesystem.UploadManager, wat
 	})
 	if err := s.cleanOrphanArchives(); err != nil {
 		slog.Error("clean orphan archives", slog.String("err", err.Error()))
+	}
+	if extractor != nil {
+		if err := opManager.RecoverCompressionStages(extractor.RecoverCompressionReceipt); err != nil {
+			slog.Error("recover compression staging", "err", err)
+		}
 	}
 	s.routes()
 	return s

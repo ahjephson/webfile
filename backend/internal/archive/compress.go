@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 )
 
 const stagingPrefix = ".webfile-extract-"
+const compressionStagingPrefix = stagingPrefix + "compress-"
 
 const DefaultCompressionFormat = "7z"
 
@@ -44,11 +46,12 @@ type compressionSource struct {
 }
 
 type CompressionOptions struct {
-	Format       string           `json:"format"`
-	Level        *int             `json:"level,omitempty"`
-	Password     string           `json:"password,omitempty"`
-	EncryptNames bool             `json:"encrypt_names,omitempty"`
-	SevenZip     *SevenZipOptions `json:"seven_zip,omitempty"`
+	Format       string                                       `json:"format"`
+	Level        *int                                         `json:"level,omitempty"`
+	Password     string                                       `json:"password,omitempty"`
+	EncryptNames bool                                         `json:"encrypt_names,omitempty"`
+	SevenZip     *SevenZipOptions                             `json:"seven_zip,omitempty"`
+	TrackStaging func(CompressionStage) (func() error, error) `json:"-"`
 }
 
 type SevenZipOptions struct {
@@ -191,7 +194,7 @@ func (e *Extractor) Compress(ctx context.Context, sources []string, destination 
 		inputs = append(inputs, compressionSource{root: root, path: absolute})
 	}
 
-	stage, err := disk.MkdirTemp(filepath.Dir(target), stagingPrefix+"compress-")
+	stage, err := disk.MkdirTemp(filepath.Dir(target), compressionStagingPrefix)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -201,15 +204,28 @@ func (e *Extractor) Compress(ctx context.Context, sources []string, destination 
 		_ = disk.Remove(stage)
 		return CreateResult{}, err
 	}
-	defer func() {
-		_ = staging.Remove(partialName)
-		original, originalErr := staging.Stat(".")
-		current, currentErr := disk.Lstat(stage)
-		if originalErr == nil && currentErr == nil && os.SameFile(original, current) {
-			_ = disk.Remove(stage)
-		}
+	if err := verifyNewCompressionDirectory(staging); err != nil {
 		_ = staging.Close()
+		return CreateResult{}, err
+	}
+	var forget func() error
+	localInputs := options.Password == "" && options.extension() == ".7z"
+	defer func() {
+		defer staging.Close()
+		if err := removeCompressionStage(disk, staging, stage, partialName, localInputs); err != nil {
+			slog.Warn("clean compression staging", "path", stage, "err", err)
+		} else if forget != nil {
+			if err := forget(); err != nil {
+				slog.Warn("forget compression staging", "path", stage, "err", err)
+			}
+		}
 	}()
+	if options.TrackStaging != nil {
+		forget, err = recordCompressionStage(staging, stage, partialName, localInputs, options.TrackStaging)
+		if err != nil {
+			return CreateResult{}, fmt.Errorf("record compression staging: %w", err)
+		}
+	}
 	result := CreateResult{}
 	if options.extension() == ".7z" || options.Password != "" {
 		err = e.compressWithTool(ctx, disk, staging, partialName, inputs, options, &result, report)
@@ -329,7 +345,7 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 	if !e.Enabled() {
 		return clienterror.New("archive creation tool is not configured", clienterror.ArchiveToolUnavailable)
 	}
-	inputRoot, cleanup, err := openCompressionScratch(staging, options.Password != "")
+	inputRoot, cleanup, err := openCompressionScratch(staging, options.Password != "", options.TrackStaging)
 	if err != nil {
 		return err
 	}
@@ -474,23 +490,50 @@ func (e *Extractor) compressWithTool(ctx context.Context, disk *rootedio.FS, sta
 	return errors.Join(output.Chmod(0600), output.Sync(), output.Close())
 }
 
-func openCompressionScratch(staging *os.Root, encrypted bool) (*os.Root, func(), error) {
+func openCompressionScratch(staging *os.Root, encrypted bool, track func(CompressionStage) (func() error, error)) (*os.Root, func(), error) {
 	if encrypted {
 		// Only encrypted archive data may reach the destination filesystem.
 		// TMPDIR lets the worker use a trusted volume with enough capacity.
-		directory, err := os.MkdirTemp("", "webfile-compress-inputs-")
+		parent, err := compressionTempDir()
 		if err != nil {
 			return nil, nil, err
 		}
-		root, err := os.OpenRoot(directory)
+		directory, err := os.MkdirTemp(parent, compressionScratchPrefix)
 		if err != nil {
+			return nil, nil, err
+		}
+		disk := rootedio.New(parent)
+		root, err := disk.OpenRoot(directory)
+		if err != nil {
+			_ = disk.Close()
 			_ = os.Remove(directory)
 			return nil, nil, err
 		}
-		return root, func() {
+		if err := verifyNewCompressionDirectory(root); err != nil {
 			_ = root.Close()
-			_ = os.RemoveAll(directory)
-		}, nil
+			_ = disk.Close()
+			return nil, nil, err
+		}
+		var forget func() error
+		cleanup := func() {
+			defer disk.Close()
+			defer root.Close()
+			if err := removeCompressionStage(disk, root, directory, "", false); err != nil {
+				slog.Warn("clean private compression inputs", "path", directory, "err", err)
+			} else if forget != nil {
+				if err := forget(); err != nil {
+					slog.Warn("forget private compression inputs", "path", directory, "err", err)
+				}
+			}
+		}
+		if track != nil {
+			forget, err = recordCompressionStage(root, directory, "", false, track)
+			if err != nil {
+				cleanup()
+				return nil, nil, fmt.Errorf("record private compression inputs: %w", err)
+			}
+		}
+		return root, cleanup, nil
 	}
 	const name = "inputs"
 	if err := staging.Mkdir(name, 0700); err != nil {

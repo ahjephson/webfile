@@ -98,6 +98,11 @@ CREATE TABLE IF NOT EXISTS task_artifacts (
     PRIMARY KEY(task_id, path)
 );
 
+CREATE TABLE IF NOT EXISTS compression_staging (
+    directory TEXT PRIMARY KEY,
+    receipt BLOB NOT NULL
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS task_checkpoints (
     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -207,6 +212,12 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) Upsert(operation Operation, recordEvent bool) error {
+	return s.upsert(operation, recordEvent, nil)
+}
+
+var errAdmissionUndo = errors.New("update Undo history")
+
+func (s *Store) upsert(operation Operation, recordEvent bool, undoOwner *string) error {
 	sources, err := json.Marshal(operation.Sources)
 	if err != nil {
 		return err
@@ -228,6 +239,11 @@ func (s *Store) Upsert(operation Operation, recordEvent bool) error {
 		return err
 	}
 	defer tx.Rollback()
+	if undoOwner != nil {
+		if err := advanceUndo(tx, *undoOwner); err != nil {
+			return fmt.Errorf("%w: %w", errAdmissionUndo, err)
+		}
+	}
 	_, err = tx.Exec(`
 INSERT INTO tasks (
     id, kind, sources_json, destination, state, phase, message, error,
@@ -302,13 +318,20 @@ func (s *Store) advanceUndo(id string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := advanceUndo(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func advanceUndo(tx *sql.Tx, id string) error {
 	if _, err := tx.Exec(`UPDATE undo_slot SET task_id=? WHERE singleton=1`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM task_checkpoints WHERE name='undo'`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) List(limit int) ([]Operation, error) {
@@ -318,12 +341,12 @@ func (s *Store) List(limit int) ([]Operation, error) {
 func (s *Store) listForRecovery(limit int) ([]Operation, error) {
 	return s.list(`
 WHERE tasks.state NOT IN ('completed', 'failed', 'cancelled', 'interrupted')
-   OR tasks.kind IN ('generate_thumbnails', 'refresh_folder_sizes')
+   OR tasks.kind IN ('calculate_size', 'generate_thumbnails', 'refresh_folder_sizes')
    OR tasks.id = (SELECT task_id FROM undo_slot WHERE singleton=1)
    OR tasks.id IN (
        SELECT id FROM tasks
        WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted')
-         AND kind NOT IN ('generate_thumbnails', 'refresh_folder_sizes')
+         AND kind NOT IN ('calculate_size', 'generate_thumbnails', 'refresh_folder_sizes')
        ORDER BY updated_at DESC LIMIT ?
    )
 ORDER BY started_at DESC`, limit)
@@ -412,7 +435,7 @@ DELETE FROM tasks
 WHERE id IN (
     SELECT id FROM tasks
     WHERE state IN ('completed', 'failed', 'cancelled', 'interrupted') AND id != (SELECT task_id FROM undo_slot WHERE singleton=1)
-      AND kind NOT IN ('generate_thumbnails', 'refresh_folder_sizes')
+      AND kind NOT IN ('calculate_size', 'generate_thumbnails', 'refresh_folder_sizes')
     ORDER BY updated_at DESC
     LIMIT -1 OFFSET ?
 )`, maxKeep)

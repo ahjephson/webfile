@@ -286,7 +286,9 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			CleanupPolicy: "Cancelling removes the incomplete archive. Source items are kept.",
 			OnFinish:      func() { options.Password = "" },
 		}, func(ctx context.Context, reporter operations.Reporter) error {
-			result, err := s.extractor.Compress(ctx, req.Sources, destination, options, func(progress archive.Progress) {
+			compression := options
+			compression.TrackStaging = s.trackCompressionStage
+			result, err := s.extractor.Compress(ctx, req.Sources, destination, compression, func(progress archive.Progress) {
 				reporter.Report(operations.ProgressUpdate{
 					Phase: progress.Phase, Message: progress.Message, ProgressUnit: operations.ProgressUnitItems,
 					ProgressDone: progress.ItemsDone, ItemsDone: progress.ItemsDone, BytesDone: progress.BytesDone,
@@ -479,7 +481,10 @@ func (s *Server) startExtractOperation(source, destination string, policy archiv
 					ItemsDone:    progress.ItemsDone, ItemsTotal: progress.ItemsTotal,
 				})
 			}
-		}, archive.ExtractOptions{ExistingFiles: policy, DeleteArchive: deleteArchive, OnPublished: s.files.QueueThumbnailChange})
+		}, archive.ExtractOptions{
+			ExistingFiles: policy, DeleteArchive: deleteArchive, OnPublished: s.files.QueueThumbnailChange,
+			BeforeCommit: func() error { return reporter.BeginFinalizing("Finishing extraction") },
+		})
 		var recovery *archive.PublicationRecoveryError
 		if errors.As(err, &recovery) {
 			recoveryError = err

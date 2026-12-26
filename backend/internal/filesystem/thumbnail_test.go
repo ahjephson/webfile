@@ -9,9 +9,41 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestQueuedThumbnailCancelDoesNotResettleFinishedAttempt(t *testing.T) {
+	for range 128 {
+		q := &videoThumbnailQueue{
+			maxQueued: 4, jobs: make(map[string]*videoThumbnailJob), ids: make(map[string]*videoThumbnailJob),
+			completedLife: time.Millisecond,
+		}
+		source := thumbnailSource{virtualPath: "/Files/movie.mp4", key: "old", width: 320, height: 180}
+		key := videoThumbnailLogicalKey(source)
+		job := &videoThumbnailJob{
+			source: source, logicalKey: key, done: make(chan struct{}),
+			view: VideoThumbnailJob{ID: "movie", Path: source.virtualPath, State: "queued", Cancellable: true},
+		}
+		q.jobs[key], q.ids[job.view.ID], q.queued = job, job, []*videoThumbnailJob{job}
+		newSource := source
+		newSource.key = "new"
+		var workers sync.WaitGroup
+		workers.Go(func() { q.cancelPath(t.Context(), source.virtualPath) })
+		workers.Go(func() { q.scheduleBatch([]thumbnailSource{newSource}) })
+		workers.Wait()
+		q.mu.Lock()
+		for _, pending := range q.settling {
+			select {
+			case <-pending.done:
+				t.Error("source change queued an already finished thumbnail attempt")
+			default:
+			}
+		}
+		q.mu.Unlock()
+	}
+}
 
 func TestThumbnailCreatesBoundedImageAndInvalidatesChangedSource(t *testing.T) {
 	target, root := testService(t)

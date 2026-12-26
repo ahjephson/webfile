@@ -62,7 +62,7 @@ ON CONFLICT(singleton) DO UPDATE SET settings_json=excluded.settings_json`, data
 			rows.Close()
 			return err
 		}
-		if !slices.Contains(settings.Roots, root) {
+		if !settings.Enabled || !slices.Contains(settings.Roots, root) {
 			removed = append(removed, root)
 		}
 	}
@@ -87,6 +87,16 @@ func (m *Manager) LoadFolderSizeVerification(ctx context.Context, root string) (
 		err = nil
 	}
 	return data, err
+}
+
+// Invalidate the resume position without deleting the per-folder rows on a
+// file operation's path. The next fresh verification replaces those rows.
+func (m *Manager) InvalidateFolderSizeVerification(ctx context.Context, root string) error {
+	if m.store == nil {
+		return nil
+	}
+	_, err := m.store.db.ExecContext(ctx, "UPDATE folder_size_verification SET checkpoint_json = X'' WHERE root = ?", root)
+	return err
 }
 
 func (m *Manager) LoadFolderSizeVerificationTotals(ctx context.Context, root string, limit int) ([]foldersizecache.VerificationTotal, error) {

@@ -103,9 +103,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err := os.Chmod(s.WorkerDir, 0o751); err != nil {
 		return err
 	}
-	// Elevated workers are tied to this launcher process. Remove private state
-	// left by an unclean prior launcher exit before accepting requests.
-	_ = os.RemoveAll(filepath.Join(s.WorkerDir, "elevated"))
+	if err := s.recoverStaleElevations(ctx); err != nil {
+		slog.Warn("find stale elevated compression staging", "err", err)
+	}
 	_ = os.Remove(s.SocketPath)
 	ln, err := net.Listen("unix", s.SocketPath)
 	if err != nil {
@@ -299,7 +299,12 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 	userDir := filepath.Join(elevatedDir, token)
 	stateDir := filepath.Join(userDir, "state")
 	socket := filepath.Join(userDir, "worker.sock")
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	// The token directory may still hold recovery state from a prior worker.
+	if err := os.Mkdir(userDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(stateDir, 0o700); err != nil {
+		_ = os.Remove(userDir)
 		return "", err
 	}
 	if err := os.Chown(userDir, 0, brokerGID); err != nil {
@@ -308,8 +313,14 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 	if err := os.Chmod(userDir, 0o710); err != nil {
 		return "", err
 	}
-	cmd := exec.Command(s.Executable, "worker", "-config", s.ConfigPath, "-socket", socket, "-username", id.Username, "-home", id.Home, "-state-dir", stateDir, "-thumbnail-cache-socket", s.CacheSocket, "-thumbnail-cache-token", cacheToken,
-		"-elevation-expires-at", expiresAt.Format(time.RFC3339Nano))
+	receipt := elevationRecoveryIdentity{Username: id.Username, Home: id.Home}
+	if err := writeElevationRecoveryIdentity(stateDir, receipt); err != nil {
+		_ = os.RemoveAll(userDir)
+		return "", err
+	}
+	args := []string{"worker", "-config", s.ConfigPath, "-socket", socket, "-username", id.Username, "-home", id.Home, "-state-dir", stateDir, "-thumbnail-cache-socket", s.CacheSocket, "-thumbnail-cache-token", cacheToken,
+		"-elevation-expires-at", expiresAt.Format(time.RFC3339Nano)}
+	cmd := exec.Command(s.Executable, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Dir = id.Home
@@ -343,7 +354,9 @@ func (s *Server) startElevatedWorker(id identity.Identity, brokerGID int, token,
 			delete(s.elevated, token)
 		}
 		s.mu.Unlock()
-		_ = os.RemoveAll(userDir)
+		if err := s.recoverElevation(context.Background(), userDir); err != nil {
+			slog.Warn("recover elevated compression staging", "err", err)
+		}
 	}(cmd, done)
 	return socket, nil
 }

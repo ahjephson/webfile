@@ -4,12 +4,101 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"webfile/internal/clienterror"
 )
+
+func TestAdmissionRequiresDurableHistoryAndPreservesPreviousUndo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := Open(path, 50, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	first := manager.Start("copy", []string{"/Files/one"}, "/Files/two", func(_ context.Context, r Reporter) error {
+		journal, err := r.UndoJournalPath()
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(journal, []byte("test journal"), 0600); err != nil {
+			return err
+		}
+		return r.SetUndo(map[string]string{"output": "/Files/two/one"}, "")
+	})
+	waitForState(t, manager, first.ID, StateCompleted)
+	if _, err := manager.store.db.Exec(`CREATE TRIGGER refuse_admission BEFORE INSERT ON tasks
+WHEN NEW.state = 'queued' BEGIN SELECT RAISE(ABORT, 'task insert unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	move := manager.Start("move", []string{"/Files/three"}, "/Files/two", func(context.Context, Reporter) error {
+		t.Error("a move ran without durable admission")
+		return nil
+	})
+	if move.State != StateFailed || len(move.Diagnostics) != 1 || !strings.Contains(move.Diagnostics[0].Detail, "could not save the task") {
+		t.Fatalf("task admission failure was not surfaced: %+v", move)
+	}
+	upload, _ := manager.QueueExternal("upload-test", "upload", []string{"/Files/new"}, "/Files/new", 0, 4, "attempt")
+	if upload.State != StateFailed {
+		t.Fatalf("an upload was queued without durable admission: %+v", upload)
+	}
+	undo := manager.StartTask("undo_copy", first.Sources, first.Destination, TaskOptions{UndoSource: first.ID}, func(context.Context, Reporter) error {
+		t.Error("Undo ran without durable admission")
+		return nil
+	})
+	if undo.State != StateFailed || undo.Error == UndoUnavailable {
+		t.Fatalf("Undo admission did not expose the persistence failure: %+v", undo)
+	}
+	if err := manager.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, 50, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close(t.Context())
+	if saved, ok := reopened.Get(move.ID); !ok || saved.State != StateFailed {
+		t.Fatalf("rejected move history did not survive restart: %+v", saved)
+	}
+	if saved, ok := reopened.Get(first.ID); !ok || !saved.UndoAvailable {
+		t.Fatalf("rejected work cleared previously available Undo: %+v", saved)
+	}
+}
+
+func TestCalculateSizeUsesJobRetentionAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := Open(path, 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(t.Context())
+	run := func(context.Context, Reporter) error { return nil }
+	fileTask := manager.Start("delete", []string{"/Files/old"}, "", run)
+	waitForState(t, manager, fileTask.ID, StateCompleted)
+	ids := []string{fileTask.ID}
+	for _, source := range []string{"/Files/one", "/Files/two", "/Files/three"} {
+		job := manager.Start(FolderSizeJobKind, []string{source}, "", run)
+		waitForState(t, manager, job.ID, StateCompleted)
+		ids = append(ids, job.ID)
+	}
+	if err := manager.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path, 2, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close(t.Context())
+	for _, id := range ids {
+		if _, ok := reopened.Get(id); !ok {
+			t.Errorf("count-based trimming removed %s", id)
+		}
+	}
+}
 
 func TestHistoryLimitCountsOnlyFinishedTasks(t *testing.T) {
 	for _, persistent := range []bool{false, true} {

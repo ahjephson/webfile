@@ -12,6 +12,14 @@ import (
 
 const uploadRetention = 7 * 24 * time.Hour
 
+// SetExpiryHandler coordinates staging expiry with task history. It runs
+// outside the upload lock and receives a callback that rechecks the snapshot.
+func (m *UploadManager) SetExpiryHandler(expire func(string, func() (bool, error)) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expire = expire
+}
+
 func (m *UploadManager) pruneIfDue(now time.Time) error {
 	m.mu.Lock()
 	if now.Before(m.nextPrune) {
@@ -57,15 +65,21 @@ func (m *UploadManager) Prune(now time.Time) error {
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		m.mu.Lock()
 		record, readErr := m.readRecordLocked(id)
+		expire := m.expire
+		m.mu.Unlock()
 		if readErr == nil {
 			referenced[record.TempName] = true
-			info, statErr := os.Stat(filepath.Join(m.baseDir, record.TempName))
-			idle := now.Sub(record.UpdatedAt) >= uploadRetention && (errors.Is(statErr, os.ErrNotExist) || statErr == nil && now.Sub(info.ModTime()) >= uploadRetention)
-			if m.active[id] == nil && idle {
-				result = errors.Join(result, m.discardLocked(id, record))
+			if now.Sub(record.UpdatedAt) < uploadRetention {
+				continue
+			}
+			discard := func() (bool, error) { return m.expireCheckpoint(id, record, now) }
+			if expire != nil {
+				result = errors.Join(result, expire(record.OperationID, discard))
+			} else {
+				_, err := discard()
+				result = errors.Join(result, err)
 			}
 		}
-		m.mu.Unlock()
 	}
 	for _, entry := range entries {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".part") || referenced[entry.Name()] {
@@ -82,6 +96,31 @@ func (m *UploadManager) Prune(now time.Time) error {
 		m.mu.Unlock()
 	}
 	return result
+}
+
+func (m *UploadManager) expireCheckpoint(id string, snapshot uploadRecord, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, err := m.readRecordLocked(id)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if m.active[id] != nil || record.TempName != snapshot.TempName || !record.UpdatedAt.Equal(snapshot.UpdatedAt) {
+		return false, nil
+	}
+	info, err := os.Stat(filepath.Join(m.baseDir, record.TempName))
+	if !errors.Is(err, os.ErrNotExist) {
+		if err != nil || now.Sub(info.ModTime()) < uploadRetention {
+			return false, err
+		}
+	}
+	if err := m.discardLocked(id, record); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func removeUploadFile(path string) error {

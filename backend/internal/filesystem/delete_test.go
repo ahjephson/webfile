@@ -164,6 +164,47 @@ func TestDeleteStreamsAllChildrenAndDoesNotFollowLinks(t *testing.T) {
 	}
 }
 
+func TestRecursiveDeleteProtectsExcludedDescendants(t *testing.T) {
+	disk := t.TempDir()
+	for _, dir := range []string{"tree/private", "late"} {
+		if err := os.MkdirAll(filepath.Join(disk, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"tree/private/keep", "tree/visible"} {
+		if err := os.WriteFile(filepath.Join(disk, name), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resolver, err := NewResolver([]Root{{Name: "Files", Path: disk, ExcludedPaths: []string{"tree/private", "late/protected"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(resolver, 1024)
+	defer service.Close()
+	if _, err := service.CountDeleteEntries(t.Context(), "/Files/tree"); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("delete preflight accepted a protected tree: %v", err)
+	}
+	if err := service.DeleteWithProgress(t.Context(), "/Files/tree", nil); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("recursive delete accepted a protected tree: %v", err)
+	}
+	err = service.DeleteWithProgress(t.Context(), "/Files/late", func(deleted int64) {
+		if deleted == 0 {
+			if err := os.WriteFile(filepath.Join(disk, "late/protected"), []byte("keep"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("delete missed a protected path created after preflight: %v", err)
+	}
+	for _, name := range []string{"tree/private/keep", "tree/visible", "late/protected"} {
+		if data, err := os.ReadFile(filepath.Join(disk, name)); err != nil || string(data) != "keep" {
+			t.Errorf("%s was changed: %q, %v", name, data, err)
+		}
+	}
+}
+
 func TestDeleteCancellationStopsWithinLargeFolderAndCanResume(t *testing.T) {
 	service, root := testService(t)
 	tree := filepath.Join(root, "tree")

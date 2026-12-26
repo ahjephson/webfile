@@ -555,6 +555,11 @@ func (q *videoThumbnailQueue) finish(job *videoThumbnailJob, state, detail, expe
 
 func (q *videoThumbnailQueue) finishWithDiagnostic(job *videoThumbnailJob, state, detail, diagnostic, expectedKey string) {
 	q.mu.Lock()
+	q.finishLocked(job, state, detail, diagnostic, expectedKey)
+}
+
+// finishLocked takes ownership of the lock and releases it before returning.
+func (q *videoThumbnailQueue) finishLocked(job *videoThumbnailJob, state, detail, diagnostic, expectedKey string) {
 	select {
 	case <-q.stop:
 		state, detail, expectedKey = "cancelled", "service stopped", ""
@@ -701,9 +706,11 @@ func (q *videoThumbnailQueue) remove(job *videoThumbnailJob, finishedAt time.Tim
 func (q *videoThumbnailQueue) wait(ctx context.Context, key string) error {
 	q.mu.Lock()
 	var job *videoThumbnailJob
+	var done chan struct{}
 	for _, candidate := range q.jobs {
 		if candidate.source.key == key {
 			job = candidate
+			done = job.done
 			break
 		}
 	}
@@ -712,7 +719,12 @@ func (q *videoThumbnailQueue) wait(ctx context.Context, key string) error {
 		return errors.New("thumbnail job is unavailable")
 	}
 	select {
-	case <-job.done:
+	case <-done:
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if job.done != done {
+			return errors.New("thumbnail job was replaced")
+		}
 		if job.view.State != "ready" {
 			return errors.New(job.view.Error)
 		}
@@ -745,16 +757,14 @@ func (q *videoThumbnailQueue) cancelJobLocked(job *videoThumbnailJob) bool {
 	job.promoteOnFinish = false
 	if job.view.State == "queued" {
 		q.removeQueuedLocked(job)
-		q.mu.Unlock()
-		q.finish(job, "cancelled", "cancelled", "")
+		q.finishLocked(job, "cancelled", "cancelled", "", "")
 		return true
 	}
 	if job.view.State == "settling" {
 		for index, settling := range q.settling {
 			if settling == job {
 				q.settling = append(q.settling[:index], q.settling[index+1:]...)
-				q.mu.Unlock()
-				q.finish(job, "cancelled", "cancelled", "")
+				q.finishLocked(job, "cancelled", "cancelled", "", "")
 				return true
 			}
 		}
@@ -779,19 +789,30 @@ func (q *videoThumbnailQueue) cancelPath(ctx context.Context, virtualPath string
 	virtualPath = CleanVirtual(virtualPath)
 	prefix := virtualPath + "/"
 	q.mu.Lock()
-	jobs := make([]*videoThumbnailJob, 0)
+	type attempt struct {
+		id   string
+		job  *videoThumbnailJob
+		done chan struct{}
+	}
+	var jobs []attempt
 	for _, job := range q.ids {
 		if job.view.Path == virtualPath || strings.HasPrefix(job.view.Path, prefix) {
-			jobs = append(jobs, job)
+			jobs = append(jobs, attempt{job.view.ID, job, job.done})
 		}
 	}
 	q.mu.Unlock()
-	for _, job := range jobs {
-		q.cancelJob(job.view.ID)
+	for _, active := range jobs {
+		q.mu.Lock()
+		job := q.ids[active.id]
+		if job != active.job || job.done != active.done {
+			q.mu.Unlock()
+			continue
+		}
+		q.cancelJobLocked(job)
 	}
-	for _, job := range jobs {
+	for _, active := range jobs {
 		select {
-		case <-job.done:
+		case <-active.done:
 		case <-ctx.Done():
 			return
 		}

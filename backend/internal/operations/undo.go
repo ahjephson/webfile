@@ -12,6 +12,7 @@ import (
 )
 
 const UndoLifetime = time.Hour
+const UndoUnavailable = "Undo is unavailable for this task."
 
 type undoCheckpoint struct {
 	Data      json.RawMessage `json:"data,omitempty"`
@@ -84,29 +85,44 @@ func (m *Manager) discardJournalLocked(rec *record) {
 		_ = os.Remove(filepath.Join(m.undoDir, rec.op.ID+".undo"))
 	}
 }
+func (m *Manager) undoAvailableLocked(id string) bool {
+	_ = m.expireUndoLocked(time.Now().UTC())
+	rec := m.records[id]
+	return !m.closed && rec != nil && m.undoOwner == id && rec.op.State == StateCompleted && rec.op.UndoAvailable &&
+		len(rec.op.UndoData) != 0 && rec.op.UndoExpiresAt != nil && time.Now().Before(*rec.op.UndoExpiresAt) &&
+		(rec.op.Kind == "copy" || rec.op.Kind == "move")
+}
+
 func (m *Manager) ClaimUndo(id string) (Operation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_ = m.expireUndoLocked(time.Now().UTC())
-	rec := m.records[id]
-	if m.closed || rec == nil || m.undoOwner != id || rec.op.State != StateCompleted || !rec.op.UndoAvailable || len(rec.op.UndoData) == 0 || rec.op.UndoExpiresAt == nil || !time.Now().Before(*rec.op.UndoExpiresAt) || (rec.op.Kind != "copy" && rec.op.Kind != "move") {
-		return Operation{}, errors.New("undo is unavailable for this task")
+	if !m.undoAvailableLocked(id) {
+		return Operation{}, errors.New(UndoUnavailable)
 	}
-	original := cloneOperation(rec.op)
-	if err := m.replaceUndoLocked("", "Undo has been requested. See the undo task for its result."); err != nil {
+	original := cloneOperation(m.records[id].op)
+	if err := m.replaceUndoLocked("", undoClaimed); err != nil {
 		return Operation{}, err
 	}
 	return original, nil
 }
 func (m *Manager) advanceUndoLocked(id string) error {
-	return m.replaceUndoLocked(id, "A later filesystem operation replaced this undo set.")
+	return m.replaceUndoLocked(id, undoReplaced)
 }
+
+const undoReplaced = "A later filesystem operation replaced this undo set."
+const undoClaimed = "Undo has been requested. See the undo task for its result."
+
 func (m *Manager) replaceUndoLocked(id, reason string) error {
 	if m.store != nil {
 		if err := m.store.advanceUndo(id); err != nil {
 			return err
 		}
 	}
+	m.applyUndoOwnerLocked(id, reason)
+	return nil
+}
+
+func (m *Manager) applyUndoOwnerLocked(id, reason string) {
 	if m.undoTimer != nil {
 		m.undoTimer.Stop()
 		m.undoTimer = nil
@@ -123,7 +139,6 @@ func (m *Manager) replaceUndoLocked(id, reason string) error {
 		rec.op.advanceUpdatedAt(time.Now())
 		m.broadcastLocked(rec.op)
 	}
-	return nil
 }
 func (m *Manager) InvalidateUndo() error {
 	m.mu.Lock()

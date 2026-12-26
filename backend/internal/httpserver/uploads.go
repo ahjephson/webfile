@@ -58,6 +58,10 @@ func (s *Server) initUpload(w http.ResponseWriter, r *http.Request) {
 		op = s.ops.UpsertExternal(upload.OperationID, "upload", []string{upload.Path}, upload.Path, operations.StateRunning,
 			upload.Offset, upload.Size, 0, 1, "Uploading "+upload.Name, "", req.AttemptID)
 	}
+	if op.State == operations.StateFailed {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": op.Error, "operation": op})
+		return
+	}
 	if cancellable, ok := s.ops.SetExternalCancel(upload.OperationID, func() {
 		_ = s.uploads.Cancel(upload.ID)
 	}); ok {

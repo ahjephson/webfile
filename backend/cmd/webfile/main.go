@@ -394,9 +394,10 @@ func workerMain(args []string) {
 	cacheSocket := flags.String("thumbnail-cache-socket", "", "broker thumbnail cache socket")
 	cacheToken := flags.String("thumbnail-cache-token", "", "broker thumbnail cache capability")
 	elevationExpiry := flags.String("elevation-expires-at", "", "launcher-assigned deadline for elevated access")
+	recoverCompression := flags.Bool("recover-compression", false, "clean an exited elevated worker's compression staging")
 	_ = flags.Parse(args)
 
-	if *socketPath == "" || *username == "" || *home == "" || *cacheSocket == "" || *cacheToken == "" {
+	if *username == "" || *home == "" || (!*recoverCompression && (*socketPath == "" || *cacheSocket == "" || *cacheToken == "")) {
 		fatalIf(errors.New("worker requires socket, identity and thumbnail cache capability arguments"), "worker configuration failed")
 	}
 	var expiresAt time.Time
@@ -410,6 +411,14 @@ func workerMain(args []string) {
 	cfg, err := config.Load(*configPath)
 	fatalIf(err, "worker configuration failed")
 	fatalIf(validateBuildConfig(cfg), "worker configuration is incompatible with this "+buildMode+" build")
+	if *recoverCompression || !expiresAt.IsZero() {
+		if os.Geteuid() != 0 || *stateDir == "" {
+			fatalIf(errors.New("elevated worker requires a private state directory"), "worker configuration failed")
+		}
+		lock, err := launcher.LockElevatedState(*stateDir)
+		fatalIf(err, "lock elevated worker state")
+		defer lock.Close()
+	}
 	rootCfg, err := cfg.RootsForUser(*username, *home)
 	fatalIf(err, "resolve worker roots")
 	roots := make([]filesystem.Root, 0, len(rootCfg))
@@ -418,6 +427,11 @@ func workerMain(args []string) {
 	}
 	resolver, err := filesystem.NewResolver(roots)
 	fatalIf(err, "filesystem resolver failed")
+	if *recoverCompression {
+		extractor := archive.New(archive.Config{}, resolver)
+		fatalIf(operations.RecoverStoredCompressionStages(filepath.Join(*stateDir, "tasks.db"), extractor.RecoverCompressionReceipt), "recover compression staging")
+		return
+	}
 	folderSizes, err := cfg.FolderSizes.Policy()
 	fatalIf(err, "folder-size cache configuration failed")
 	workerStateDir := *stateDir
@@ -452,7 +466,6 @@ func workerMain(args []string) {
 	uploads := filesystem.NewUploadManager(resolver, filepath.Join(workerStateDir, "uploads"))
 	uploadCleanupCtx, stopUploadCleanup := context.WithCancel(context.Background())
 	defer stopUploadCleanup()
-	go uploads.RunCleanup(uploadCleanupCtx)
 	pollInterval, err := time.ParseDuration(cfg.Watch.PollInterval)
 	fatalIf(err, "invalid watch.poll_interval")
 	watchManager, err := watch.New(watch.Options{Polling: watch.PollingMode(cfg.Watch.Polling), PollInterval: pollInterval})
@@ -477,6 +490,7 @@ func workerMain(args []string) {
 		}
 	}()
 	app := httpserver.NewWorker(files, uploads, watchManager, extractor, opManager, filepath.Join(workerStateDir, "downloads"))
+	go uploads.RunCleanup(uploadCleanupCtx)
 
 	_ = os.Remove(*socketPath)
 	listener, err := net.Listen("unix", *socketPath)

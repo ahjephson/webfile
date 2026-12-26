@@ -42,7 +42,7 @@ func TestCancelledPublicationSkipsValidationAndChecksButCleansStaging(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	checked := false
-	_, err := publishStage(testRootedIO(t), ctx, stage, filepath.Join(parent, "destination"), false, ExistingFilesSkip, nil, func() error { checked = true; return nil })
+	_, err := publishStage(testRootedIO(t), ctx, stage, filepath.Join(parent, "destination"), false, ExistingFilesSkip, nil, nil, func() error { checked = true; return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
 	}

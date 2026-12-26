@@ -3,6 +3,7 @@ package filesystem
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ type managedSizeRoot struct {
 	issueDirs   map[string]struct{}
 	issuesDirty bool
 	resuming    bool
+	checkpoint  bool
 }
 
 type ManagedSizeSettings struct {
@@ -77,6 +79,7 @@ type ManagedSizeVerificationStore interface {
 	LoadFolderSizeVerification(context.Context, string) ([]byte, error)
 	LoadFolderSizeVerificationTotals(context.Context, string, int) ([]foldersizecache.VerificationTotal, error)
 	SaveFolderSizeVerification(context.Context, string, []byte, bool, []foldersizecache.VerificationTotal, int) error
+	InvalidateFolderSizeVerification(context.Context, string) error
 }
 
 func (s *Service) SetManagedSizeVerificationStore(store ManagedSizeVerificationStore) {
@@ -174,7 +177,7 @@ func (s *Service) RestoreManagedSizes(settings ManagedSizeSettings) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, p := range settings.Roots {
-		root := &managedSizeRoot{due: time.Now().Add(managedSizeStartupDelay)}
+		root := &managedSizeRoot{due: time.Now().Add(managedSizeStartupDelay), checkpoint: true}
 		root.setIssues(p, settings.Issues[p])
 		m.roots[p] = root
 	}
@@ -196,6 +199,13 @@ func (s *Service) SetManagedSizesEnabled(enabled bool, save func(ManagedSizeSett
 	defer m.mu.Unlock()
 	settings := m.settingsLocked()
 	settings.Enabled = enabled
+	if enabled && !m.enabled.Load() {
+		for scope, root := range m.roots {
+			if err := m.invalidateVerificationLocked(scope, root); err != nil {
+				return err
+			}
+		}
+	}
 	if err := save(settings); err != nil {
 		return err
 	}
@@ -204,6 +214,7 @@ func (s *Service) SetManagedSizesEnabled(enabled bool, save func(ManagedSizeSett
 			root.version++
 			root.complete = false
 			root.due = time.Now().Add(managedSizeStartupDelay)
+			root.resuming, root.checkpoint = false, false
 		}
 	}
 	return nil
@@ -230,8 +241,8 @@ func (s *Service) EnrollManagedSize(p string, incomplete bool, report foldersize
 		if p == scope && !incomplete {
 			root.failure, root.failures = "", 0
 		}
-		if changed && (p != scope || root.work != nil) {
-			root.scheduleChange(p, time.Now().Add(managedSizeDebounce))
+		if changed && (p != scope || root.work != nil || root.checkpoint) {
+			m.scheduleChangeLocked(scope, root, p, time.Now().Add(managedSizeDebounce))
 		}
 		return err
 	}
@@ -283,17 +294,36 @@ func (s *Service) noteManagedSizeChanges(paths []string) {
 	due := time.Now().Add(managedSizeDebounce)
 	for _, raw := range paths {
 		p := CleanVirtual(raw)
-		if _, root := m.scopeLocked(p); root != nil {
-			root.scheduleChange(p, due)
+		if scope, root := m.scopeLocked(p); root != nil {
+			m.scheduleChangeLocked(scope, root, p, due)
 			continue
 		}
 		for scope, root := range m.roots {
 			if p == "/" || virtualWithin(p, scope) {
-				root.version++
-				root.complete, root.due = false, due
+				m.scheduleChangeLocked(scope, root, scope, due)
+				root.complete = false
 			}
 		}
 	}
+}
+
+func (m *managedFolderSizes) scheduleChangeLocked(scope string, root *managedSizeRoot, changed string, due time.Time) {
+	root.scheduleChange(changed, due)
+	if err := m.invalidateVerificationLocked(scope, root); err != nil {
+		slog.Warn("invalidate managed folder-size checkpoint", "path", scope, "err", err)
+	}
+}
+
+func (m *managedFolderSizes) invalidateVerificationLocked(scope string, root *managedSizeRoot) error {
+	if root.checkpoint && m.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := m.store.InvalidateFolderSizeVerification(ctx, scope); err != nil {
+			return err
+		}
+	}
+	root.checkpoint = false
+	return nil
 }
 
 func (s *Service) ScheduleManagedSizes(start func(*ManagedSizeWork)) {

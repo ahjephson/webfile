@@ -36,13 +36,8 @@ func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	original, err := s.ops.ClaimUndo(id)
-	if err != nil {
-		reader.Close()
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Undo is unavailable for this task."})
-		return
-	}
-	op := s.startTask("undo_"+original.Kind, original.Sources, original.Destination, operations.TaskOptions{
+	op := s.startTask("undo_"+snapshot.Kind, snapshot.Sources, snapshot.Destination, operations.TaskOptions{
+		UndoSource:    id,
 		OnFinish:      func() { _ = reader.Close() },
 		Cancellable:   true,
 		CleanupPolicy: "Items already undone are kept. Remaining items stay in place. Undo cannot be retried.",
@@ -52,5 +47,9 @@ func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request) {
 			reportTransferProgress(reporter, p)
 		})
 	})
+	if op.Error == operations.UndoUnavailable {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": operations.UndoUnavailable})
+		return
+	}
 	writeJSON(w, http.StatusAccepted, op)
 }

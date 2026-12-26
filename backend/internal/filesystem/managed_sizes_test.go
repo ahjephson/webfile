@@ -377,8 +377,19 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 }
 
 func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
-	for _, backend := range []string{"memory", "direct"} {
-		t.Run(backend, func(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		direct     bool
+		changeFile string
+	}{
+		{name: "memory"},
+		{name: "direct", direct: true},
+		{name: "memory/change before restart", changeFile: "before"},
+		{name: "direct/change before restart", direct: true, changeFile: "before"},
+		{name: "memory/change after restart", changeFile: "after"},
+		{name: "direct/change after restart", direct: true, changeFile: "after"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			disk, state := t.TempDir(), t.TempDir()
 			const scope = "/Files/media"
 			for _, name := range []string{"films", "tv"} {
@@ -407,7 +418,7 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 				}
 				policy, _ := foldersizecache.DefaultOptions().Policy()
 				cache := foldersizecache.New(policy)
-				if backend == "direct" {
+				if test.direct {
 					policy.DirectSQLite = true
 					cache, err = foldersizecache.OpenSQLite(t.Context(), filepath.Join(state, "folder-sizes.db"), policy)
 					if err != nil {
@@ -493,6 +504,19 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			changeVerifiedFile := func() {
+				file := filepath.Join(disk, "media", filepath.Base(verifiedChild), "nested", "video")
+				if err := os.WriteFile(file, []byte("twelve bytes"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				service.InvalidateFolderSizes(verifiedChild + "/nested/video")
+			}
+			if test.changeFile == "before" {
+				changeVerifiedFile()
+				if checkpoint, err := manager.LoadFolderSizeVerification(t.Context(), scope); err != nil || len(checkpoint) != 0 {
+					t.Fatalf("a known change left a saved checkpoint: %d bytes, %v", len(checkpoint), err)
+				}
+			}
 			service.Close()
 			if err := manager.Close(t.Context()); err != nil {
 				t.Fatal(err)
@@ -500,13 +524,21 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 			service, manager = open()
 			defer manager.Close(t.Context())
 			defer service.Close()
+			expectedSize := int64(16)
+			if test.changeFile == "after" {
+				changeVerifiedFile()
+			}
+			changed := test.changeFile != ""
+			if changed {
+				expectedSize = 20
+			}
 			work = service.nextManagedSize(time.Now().Add(time.Minute))
 			if err := service.RefreshManagedSize(t.Context(), work, "resume", report, save); err != nil {
 				t.Fatal(err)
 			}
 			service.FinishManagedSize(work, nil)
 			view, err = service.ManagedSizeStatus(t.Context(), scope)
-			if err != nil || view.Size == nil || *view.Size != 16 || view.Status != "up_to_date" || !work.verification.Started.Equal(started) {
+			if err != nil || view.Size == nil || *view.Size != expectedSize || view.Status != "up_to_date" || work.verification.Started.Equal(started) == changed {
 				var size int64
 				if view.Size != nil {
 					size = *view.Size
@@ -514,15 +546,37 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 				t.Fatalf("resumed root: %+v, size=%d, started=%s, checkpoint started=%s, updated=%d, %v",
 					view, size, work.verification.Started, started, work.verification.Updated, err)
 			}
-			after, err := service.ManagedSizeStatus(t.Context(), verifiedChild)
-			if err != nil || after.CalculatedAt == nil || !after.CalculatedAt.Equal(*before.CalculatedAt) {
-				t.Fatalf("completed branch should survive restart without being scanned again: %+v, %v", after, err)
+			if !changed {
+				after, err := service.ManagedSizeStatus(t.Context(), verifiedChild)
+				if err != nil || after.CalculatedAt == nil || !after.CalculatedAt.Equal(*before.CalculatedAt) {
+					t.Fatalf("completed branch should survive restart without being scanned again: %+v, %v", after, err)
+				}
 			}
 			checkpoint, err := manager.LoadFolderSizeVerification(t.Context(), scope)
 			if err != nil || len(checkpoint) != 0 {
 				t.Fatalf("completed checkpoint was retained: %d bytes, %v", len(checkpoint), err)
 			}
 		})
+	}
+}
+
+func TestManagedVerificationPrioritizesKnownChangesOnCompleteRoot(t *testing.T) {
+	service, _ := testService(t)
+	defer service.Close()
+	const scope = "/Files/media"
+	service.RestoreManagedSizes(ManagedSizeSettings{Enabled: true, Roots: []string{scope}})
+	root := service.managedSizes.roots[scope]
+	root.complete, root.resuming = true, true
+	root.verifyAt = time.Now().Add(-time.Minute)
+	service.InvalidateFolderSizes(scope + "/later/changed-file")
+	work := service.nextManagedSize(time.Now().Add(time.Minute))
+	if work == nil || work.full || len(work.changes) != 1 || work.changes[0] != scope+"/later/changed-file" {
+		t.Fatalf("pending periodic scan blocked the targeted refresh: %+v", work)
+	}
+	service.FinishManagedSize(work, nil)
+	work = service.nextManagedSize(time.Now().Add(time.Minute))
+	if work == nil || !work.full {
+		t.Fatalf("periodic verification was not scheduled after the targeted refresh: %+v", work)
 	}
 }
 

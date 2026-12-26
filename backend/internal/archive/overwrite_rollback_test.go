@@ -49,7 +49,7 @@ func TestOverwritePublicationRollsBackEarlierReplacements(t *testing.T) {
 						}
 					}
 				}
-			})
+			}, nil)
 			if err == nil {
 				t.Fatal("expected publication failure")
 			}
@@ -106,7 +106,7 @@ func testFailedOverwriteRollback(t *testing.T, cancelRun bool) {
 				t.Fatal(err)
 			}
 		}
-	})
+	}, nil)
 	if err == nil || !strings.Contains(err.Error(), stage) {
 		t.Fatalf("recovery location not reported: %v", err)
 	}

@@ -60,6 +60,7 @@ type ExtractOptions struct {
 	ExistingFiles ExistingFilePolicy
 	DeleteArchive bool
 	OnPublished   func(virtualPath string, tree bool)
+	BeforeCommit  func() error
 }
 
 type ExtractResult struct {
@@ -225,7 +226,7 @@ func (e *Extractor) ExtractInteractiveWithOptions(ctx context.Context, archivePa
 			_ = removeStage(disk, stage)
 			return ExtractResult{}, runErr
 		}
-		result, err := publishStage(disk, ctx, stage, destinationAbs, destinationExists, options.ExistingFiles, report, func() error {
+		result, err := publishStage(disk, ctx, stage, destinationAbs, destinationExists, options.ExistingFiles, report, options.BeforeCommit, func() error {
 			return validateExtractionPathsContext(disk, ctx, stage, destinationRoot, destinationAbs)
 		})
 		if options.OnPublished != nil {
@@ -246,8 +247,9 @@ func (e *Extractor) ExtractInteractiveWithOptions(ctx context.Context, archivePa
 			result.ArchiveRetained = "archive kept because files were skipped"
 			return result, nil
 		}
-		if err := taskcontrol.Wait(ctx); err != nil {
-			return result, err
+		if ctx.Err() != nil {
+			result.ArchiveRetained = "archive kept because extraction had already finished when cancellation was requested"
+			return result, nil
 		}
 		// Delete only the unchanged source, through its configured root. Never
 		// recursively remove a replacement directory or follow a replacement link.
@@ -601,7 +603,7 @@ func (e *PublicationRecoveryError) Unwrap() error { return e.Err }
 
 func (e *PublicationRecoveryError) ClientMessage() clienterror.Message { return clienterror.Recovery }
 
-func publishStage(disk *rootedio.FS, ctx context.Context, stage, destination string, destinationExists bool, policy ExistingFilePolicy, report ProgressReporter, checks ...func() error) (result ExtractResult, err error) {
+func publishStage(disk *rootedio.FS, ctx context.Context, stage, destination string, destinationExists bool, policy ExistingFilePolicy, report ProgressReporter, beforeCommit func() error, checks ...func() error) (result ExtractResult, err error) {
 	retainStage := false
 	defer func() {
 		if stage != "" && !retainStage {
@@ -646,6 +648,9 @@ func publishStage(disk *rootedio.FS, ctx context.Context, stage, destination str
 	}
 	if err == nil {
 		err = ctx.Err()
+	}
+	if err == nil && beforeCommit != nil {
+		err = beforeCommit()
 	}
 	if err != nil {
 		if rollbackErr := rollbackPublished(disk, published); rollbackErr != nil {

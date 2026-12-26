@@ -37,6 +37,9 @@ func (s *Service) CountDeleteEntries(ctx context.Context, virtualPath string) (i
 	if relative == "." {
 		return 0, ErrInvalidPath
 	}
+	if err := configured.validateSourceExclusions(ctx, absolute, "delete"); err != nil {
+		return 0, err
+	}
 	parent, err := s.resolver.disk.OpenFile(filepath.Dir(absolute), os.O_RDONLY|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return 0, err
@@ -112,6 +115,9 @@ func (s *Service) DeleteWithProgress(ctx context.Context, virtualPath string, re
 	if relative == "." {
 		return ErrInvalidPath
 	}
+	if err := configured.validateSourceExclusions(ctx, absolute, "delete"); err != nil {
+		return err
+	}
 	s.videoQueue.cancelPath(ctx, CleanVirtual(virtualPath))
 	if report != nil {
 		report(0)
@@ -139,7 +145,7 @@ func (s *Service) DeleteWithProgress(ctx context.Context, virtualPath string, re
 		}
 	}
 	tickets := s.captureThumbnailChanges(ctx, []string{virtualPath})
-	if err := deleteEntryAt(ctx, s.resolver.disk, parentDir, filepath.Base(relative), removed); err != nil {
+	if err := deleteEntryAt(ctx, s.resolver.disk, configured, parentDir, filepath.Base(relative), removed); err != nil {
 		return err
 	}
 	if len(tickets) == 1 {
@@ -172,7 +178,10 @@ func (dir pinnedDeleteDirectory) checkBeforeUnlink(ctx context.Context, disk *ro
 	return err
 }
 
-func deleteEntryAt(ctx context.Context, disk *rootedio.FS, parent pinnedDeleteDirectory, name string, removed func()) error {
+func deleteEntryAt(ctx context.Context, disk *rootedio.FS, root Root, parent pinnedDeleteDirectory, name string, removed func()) error {
+	if len(root.ExcludedPaths) != 0 && isExcludedPath(root, filepath.Join(parent.path, name)) {
+		return sourceExclusionError("delete")
+	}
 	if err := parent.checkBeforeUnlink(ctx, disk); err != nil {
 		return err
 	}
@@ -223,7 +232,7 @@ func deleteEntryAt(ctx context.Context, disk *rootedio.FS, parent pinnedDeleteDi
 		}
 		names, readErr := directory.Readdirnames(128)
 		for _, child := range names {
-			if err := deleteEntryAt(ctx, disk, childDir, child, removed); err != nil {
+			if err := deleteEntryAt(ctx, disk, root, childDir, child, removed); err != nil {
 				return err
 			}
 		}

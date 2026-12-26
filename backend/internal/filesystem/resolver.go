@@ -142,6 +142,10 @@ func (r Root) ValidatePath(candidate string) error {
 // Moving an ancestor would change the root-relative identity of an excluded
 // path. Require users to move visible entries individually instead.
 func (r Root) validateMoveSource(ctx context.Context, source string) error {
+	return r.validateSourceExclusions(ctx, source, "move")
+}
+
+func (r Root) validateSourceExclusions(ctx context.Context, source, action string) error {
 	if len(r.ExcludedPaths) == 0 {
 		return ctx.Err()
 	}
@@ -171,12 +175,17 @@ func (r Root) validateMoveSource(ctx context.Context, source string) error {
 			return err
 		}
 		if _, err := root.Lstat(relative); err == nil {
-			return fmt.Errorf("%w: directory contains an excluded path; move visible items individually", fs.ErrPermission)
+			return sourceExclusionError(action)
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	return nil
+}
+
+func sourceExclusionError(action string) error {
+	reason := fmt.Sprintf("This directory contains a path excluded by WebFile configuration. To continue, %s visible items individually.", action)
+	return clienterror.WithDiagnostic(fmt.Errorf("%w: directory contains an excluded path; %s visible items individually", fs.ErrPermission, action), reason)
 }
 
 // ResolveEntry resolves a path without following the final path component.

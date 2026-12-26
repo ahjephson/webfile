@@ -157,6 +157,10 @@ func (r Reporter) ID() string {
 
 // BeginPublishing closes the cancellation window before saving completed output.
 func (r Reporter) BeginPublishing() error {
+	return r.BeginFinalizing("Saving archive")
+}
+
+func (r Reporter) BeginFinalizing(message string) error {
 	for {
 		if err := taskcontrol.Wait(r.ctx); err != nil {
 			return err
@@ -174,7 +178,8 @@ func (r Reporter) BeginPublishing() error {
 		}
 		rec.op.Cancellable = false
 		rec.op.Phase = "publishing"
-		rec.op.Message = "Saving archive"
+		rec.op.Message = message
+		rec.finalizing = true
 		rec.op.advanceUpdatedAt(time.Now())
 		m.persistLocked(rec, true)
 		m.broadcastLocked(rec.op)
@@ -243,6 +248,7 @@ var ErrUseRegularQueue = errors.New("task needs a regular worker slot")
 var ErrYieldMaintenance = errors.New("maintenance batch checkpointed")
 
 type TaskOptions struct {
+	UndoSource string
 	// OnFinish releases resources on every terminal path and must not call Manager.
 	OnFinish      func()
 	InputHandler  func(json.RawMessage) error
@@ -271,6 +277,7 @@ type record struct {
 	relatedPath        func(string) bool
 	yieldedSlot        bool
 	maintenanceYielded bool
+	finalizing         bool
 	cleanup            CleanupFunc
 	cancel             context.CancelFunc
 	external           bool
@@ -441,44 +448,78 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 		m.mu.Unlock()
 		return op
 	}
+	if options.UndoSource != "" && !m.undoAvailableLocked(options.UndoSource) {
+		m.mu.Unlock()
+		if options.OnFinish != nil {
+			options.OnFinish()
+		}
+		op.State, op.Phase, op.Error, op.Cancellable = StateFailed, "failed", UndoUnavailable, false
+		op.FinishedAt = timePointer(now)
+		return op
+	}
 	owner := ""
 	if kind == "copy" || kind == "move" {
 		owner = id
 	}
-	if changesUserFiles(kind) {
-		if err := m.advanceUndoLocked(owner); err != nil {
-			slog.Error("advance undo slot", "err", err)
-			op.State, op.Phase, op.Error, op.Cancellable = StateFailed, "failed", string(clienterror.Unavailable), false
-			op.Message = "Could not queue task"
-			detail := "WebFile could not update its Undo history before starting this task."
-			if reason := clienterror.Diagnostic(err); reason != "" {
-				detail += " " + reason
-			}
-			op.Diagnostics = []Diagnostic{{Phase: "queued", Detail: detail}}
-			op.FinishedAt = timePointer(now)
-			rec := &record{op: op}
-			m.records[id] = rec
-			m.persistLocked(rec, true)
-			m.trimLocked()
-			m.broadcastLocked(rec.op)
-			m.mu.Unlock()
-			if options.OnFinish != nil {
-				options.OnFinish()
-			}
-			return op
-		}
+	undoReason := undoReplaced
+	if options.UndoSource != "" {
+		undoReason = undoClaimed
 	}
-	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, relatedPath: options.RelatedPath, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish}
+	if err := m.admitLocked(op, owner, undoReason); err != nil {
+		op = rejectAdmission(op, err)
+		rec := &record{op: op}
+		m.records[id] = rec
+		m.persistLocked(rec, true)
+		m.trimLocked()
+		m.broadcastLocked(rec.op)
+		m.mu.Unlock()
+		if options.OnFinish != nil {
+			options.OnFinish()
+		}
+		return op
+	}
+	rec := &record{op: op, run: run, runEarly: options.RunEarly, paths: options.Paths, relatedPath: options.RelatedPath, cleanup: options.Cleanup, inputHandler: options.InputHandler, control: taskcontrol.New(), onFinish: options.OnFinish, lastPersistence: now}
 	m.records[id] = rec
 	m.queue = append(m.queue, id)
 	m.refreshQueuePositionsLocked()
-	m.persistLocked(rec, true)
 	m.trimLocked()
 	m.broadcastLocked(rec.op)
 	m.scheduleLocked()
 	result := cloneOperation(rec.op)
 	m.mu.Unlock()
 	return result
+}
+
+func (m *Manager) admitLocked(op Operation, owner, undoReason string) error {
+	var undoOwner *string
+	if changesUserFiles(op.Kind) {
+		undoOwner = &owner
+	}
+	if m.store != nil {
+		if err := m.store.upsert(op, true, undoOwner); err != nil {
+			return err
+		}
+	}
+	if undoOwner != nil {
+		m.applyUndoOwnerLocked(owner, undoReason)
+	}
+	return nil
+}
+
+func rejectAdmission(op Operation, err error) Operation {
+	slog.Error("admit task", "id", op.ID, "kind", op.Kind, "err", err)
+	op.State, op.Phase, op.Error, op.Cancellable = StateFailed, "failed", string(clienterror.Unavailable), false
+	op.Message = "Could not queue task"
+	detail := "WebFile could not save the task before starting it."
+	if errors.Is(err, errAdmissionUndo) {
+		detail = "WebFile could not update its Undo history before starting this task."
+	}
+	if reason := clienterror.Diagnostic(err); reason != "" {
+		detail += " " + reason
+	}
+	op.Diagnostics = []Diagnostic{{Phase: "queued", Detail: detail}}
+	op.FinishedAt = timePointer(op.UpdatedAt)
+	return op
 }
 
 func (m *Manager) scheduleLocked() {
@@ -853,52 +894,53 @@ func (m *Manager) StartExternal(id, attempt, message string) (Operation, bool) {
 func (m *Manager) upsertExternalLocked(id, kind string, sources []string, destination string, state State, bytesDone, bytesTotal, itemsDone, itemsTotal int64, message, errText, attempt string) Operation {
 	now := time.Now().UTC()
 	rec := m.records[id]
-	if changesUserFiles(kind) && (rec == nil || rec.op.AttemptID != attempt) {
-		if err := m.advanceUndoLocked(""); err != nil {
-			slog.Error("invalidate undo for external task", "err", err)
-			return Operation{ID: id, Kind: kind, State: StateFailed, Error: string(clienterror.Unavailable), StartedAt: now, UpdatedAt: now, FinishedAt: timePointer(now)}
-		}
-	}
+	newAttempt := rec == nil || rec.op.AttemptID != attempt
 	previousState := State("")
 	if rec == nil {
 		rec = &record{op: Operation{ID: id, Kind: kind, Sources: append([]string(nil), sources...), Destination: destination, StartedAt: now}, external: true}
-		m.records[id] = rec
 	} else {
 		previousState = rec.op.State
 	}
+	op := rec.op
+	op.AttemptID = attempt
+	op.Diagnostics = nil
+	op.Kind = kind
+	op.Sources = append([]string(nil), sources...)
+	op.Destination = destination
+	op.State, op.Phase = state, string(state)
+	op.BytesDone, op.BytesTotal = bytesDone, bytesTotal
+	op.ProgressDone, op.ProgressTotal, op.ProgressUnit = primaryProgress(bytesDone, bytesTotal, itemsDone, itemsTotal)
+	op.ItemsDone, op.ItemsTotal = itemsDone, itemsTotal
+	op.Message, op.Error = message, clienterror.Stored(errText)
+	op.advanceUpdatedAt(now)
+	op.Cancellable = rec.cancel != nil && activeState(state)
+	op.FinishedAt = nil
+	if terminalState(state) {
+		op.Paused, op.Cancellable = false, false
+		op.FinishedAt = timePointer(op.UpdatedAt)
+	}
+	if newAttempt {
+		if err := m.admitLocked(op, "", undoReplaced); err != nil {
+			return rejectAdmission(op, err)
+		}
+		rec.lastPersistence = now
+	}
+	m.records[id] = rec
 	rec.external = true
 	rec.clientFailure = false
-	if rec.op.AttemptID != attempt || previousState != state {
+	if newAttempt || previousState != state {
 		resetTransferRate(rec)
 	}
-	rec.op.AttemptID = attempt
-	rec.op.Diagnostics = nil
-	rec.op.Kind = kind
-	rec.op.Sources = append([]string(nil), sources...)
-	rec.op.Destination = destination
-	rec.op.State = state
-	rec.op.Phase = string(state)
-	rec.op.BytesDone = bytesDone
-	rec.op.BytesTotal = bytesTotal
-	rec.op.ProgressDone, rec.op.ProgressTotal, rec.op.ProgressUnit = primaryProgress(bytesDone, bytesTotal, itemsDone, itemsTotal)
-	rec.op.ItemsDone = itemsDone
-	rec.op.ItemsTotal = itemsTotal
-	rec.op.Message = message
+	op.BytesPerSecond, op.ItemsPerSecond, op.ETASeconds = rec.op.BytesPerSecond, rec.op.ItemsPerSecond, rec.op.ETASeconds
+	rec.op = op
 	if errText != "" {
 		slog.Error("external task failed", "id", id, "kind", kind, "err", errText)
 	}
-	rec.op.Error = clienterror.Stored(errText)
-	rec.externalProgressAt = rec.op.advanceUpdatedAt(now)
-	rec.op.Cancellable = rec.cancel != nil && activeState(state)
-	if terminalState(state) {
-		rec.op.Paused = false
-		rec.op.FinishedAt = timePointer(rec.op.UpdatedAt)
-		rec.op.Cancellable = false
-	} else {
-		rec.op.FinishedAt = nil
-	}
+	rec.externalProgressAt = rec.op.UpdatedAt
 	m.updateTaskMetricsLocked(rec, now)
-	m.persistLocked(rec, previousState != state)
+	if !newAttempt {
+		m.persistLocked(rec, previousState != state)
+	}
 	m.trimLocked()
 	m.broadcastLocked(rec.op)
 	return cloneOperation(rec.op)
@@ -958,6 +1000,23 @@ func (m *Manager) FailExternal(id string, observed time.Time, err error) {
 		return
 	}
 	m.failExternalLocked(rec, err)
+}
+
+// ExpireUpload holds the task lock until the upload manager has rechecked and
+// removed the idle checkpoint. Concurrent retry admission sees one outcome.
+func (m *Manager) ExpireUpload(id string, discard func() (bool, error)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed, err := discard()
+	if err != nil || !removed {
+		return err
+	}
+	rec := m.records[id]
+	if rec != nil && rec.op.Kind == "upload" && (rec.op.State == StateQueued || rec.op.State == StateRunning) {
+		m.failExternalLocked(rec, clienterror.WithDiagnostic(clienterror.New("upload checkpoint expired", clienterror.Incomplete),
+			"The upload expired after seven days without activity. Select the file again to restart it."))
+	}
+	return nil
 }
 
 func (m *Manager) failExternalLocked(rec *record, err error) {
@@ -1313,6 +1372,9 @@ func (m *Manager) Close(ctx context.Context) error {
 func (m *Manager) interruptTasksLocked(keepTransfers bool, reason, message string) {
 	now := time.Now().UTC()
 	for _, rec := range m.records {
+		if rec.finalizing {
+			continue
+		}
 		if keepTransfers && rec.op.State == StateRunning && !rec.op.Paused && !rec.external &&
 			(rec.op.Kind == "copy" || rec.op.Kind == "move") {
 			continue
@@ -1513,7 +1575,7 @@ func (m *Manager) trimLocked() {
 	cutoff := time.Now().Add(-thumbnailFailureLifetime)
 	for _, rec := range m.records {
 		if terminalState(rec.op.State) {
-			if !IsMaintenanceJob(rec.op.Kind) {
+			if !IsOperationJob(rec.op.Kind) {
 				finished = append(finished, rec)
 			} else if rec.op.UpdatedAt.Before(cutoff) {
 				if m.store != nil {

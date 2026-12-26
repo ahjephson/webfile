@@ -219,12 +219,21 @@ func TestEncryptedScratchStaysOutsideDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stage.Close()
-	scratch, cleanup, err := openCompressionScratch(stage, true)
+	scratch, cleanup, err := openCompressionScratch(stage, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(scratch.Name(), trusted+string(os.PathSeparator)) {
-		t.Errorf("scratch = %s, outside trusted directory %s", scratch.Name(), trusted)
+	entries, err := os.ReadDir(trusted)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one private scratch directory inside %s: %v, %v", trusted, entries, err)
+	}
+	created, err := os.Stat(filepath.Join(trusted, entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := scratch.Stat(".")
+	if err != nil || !os.SameFile(pinned, created) {
+		t.Fatalf("scratch is not pinned to its private directory: %v, %v", pinned, err)
 	}
 	cleanup()
 	for _, directory := range []string{trusted, destination} {

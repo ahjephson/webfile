@@ -49,6 +49,7 @@ type UploadManager struct {
 	resolver  *Resolver
 	baseDir   string
 	nextPrune time.Time
+	expire    func(string, func() (bool, error)) error
 }
 
 func NewUploadManager(resolver *Resolver, baseDir string) *UploadManager {

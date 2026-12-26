@@ -124,7 +124,9 @@ func (scan *managedSizeScan) openVerification(ctx context.Context, base string) 
 			}
 		}
 	}
-	if state.Started.IsZero() || state.Base != base || state.RootKey != scan.root.cacheID {
+	// A change may affect a directory already popped from the saved stack.
+	// Its contribution cannot be removed using the directory's resume cookie.
+	if state.Started.IsZero() || state.Base != base || state.RootKey != scan.root.cacheID || len(scan.work.changes) != 0 {
 		state = &managedVerification{RootKey: scan.root.cacheID, Base: base, Started: scan.started, Stack: []verificationDirectory{{}}, replace: true}
 	} else if m.store != nil && !scan.service.folderSizeCache.Persistent() {
 		totals, err := m.store.LoadFolderSizeVerificationTotals(ctx, scan.work.Path, scan.service.folderSizeCache.Policy.MaxEntries)
@@ -178,6 +180,7 @@ func (scan *managedSizeScan) commitVerification(ctx context.Context, state *mana
 		if err := m.store.SaveFolderSizeVerification(ctx, scan.work.Path, data, state.replace, state.Pending, limit); err != nil {
 			return verificationStoreError("Could not save verification progress.", err)
 		}
+		root.checkpoint = true
 		state.replace = false
 	}
 	if len(state.Pending) == 0 {
@@ -231,7 +234,7 @@ func (scan *managedSizeScan) finishVerification(ctx context.Context) error {
 			return verificationStoreError("Could not clear completed verification progress.", err)
 		}
 	}
-	root.resuming = false
+	root.resuming, root.checkpoint = false, false
 	return nil
 }
 

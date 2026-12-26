@@ -4,13 +4,37 @@ package launcher
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os/exec"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestElevatedStateLockFencesRecoveryUntilWorkerExits(t *testing.T) {
+	state := t.TempDir()
+	worker, err := LockElevatedState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := LockElevatedState(state); !errors.Is(err, syscall.EWOULDBLOCK) {
+		if lock != nil {
+			_ = lock.Close()
+		}
+		t.Fatalf("recovery was not fenced by the live worker: %v", err)
+	}
+	if err := worker.Close(); err != nil {
+		t.Fatal(err)
+	}
+	recovery, err := LockElevatedState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovery.Close()
+}
 
 func TestDropElevationRetainsTokenUntilWorkerExitIsConfirmed(t *testing.T) {
 	command := exec.Command("sleep", "60")
