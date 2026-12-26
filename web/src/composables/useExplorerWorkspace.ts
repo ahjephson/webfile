@@ -15,9 +15,9 @@ export type PaneController = {
   snapshot: () => { path: string; entries: FileEntry[]; singleRootPath: string } | null
 }
 
-export function createExplorerWorkspace() {
+export function createExplorerWorkspace(workerScope: () => string) {
   const preferences = shallowRef<UserPreferences | null>(null)
-  const thumbnails = createThumbnailJobs()
+  const thumbnails = createThumbnailJobs(workerScope)
   let preferenceWrites: Promise<unknown> = Promise.resolve()
   let uploadTail: Promise<void> = Promise.resolve()
   let disposed = false

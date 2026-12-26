@@ -18,7 +18,7 @@ function newer(left: VideoThumbnailJob, right: VideoThumbnailJob) {
   return right.failure_history === 'pending' && (left.failure_history === 'stored' || left.failure_history === 'unavailable')
 }
 
-export function createThumbnailJobs() {
+export function createThumbnailJobs(workerScope: () => string) {
   const jobs = ref<VideoThumbnailJob[]>([])
   const dismissedThrough = new Map<string, { updatedAt: string; expiresAt: number }>()
   let loadRevision = 0
@@ -42,7 +42,7 @@ export function createThumbnailJobs() {
     pruneDismissedFailures(Date.now())
     const revision = ++loadRevision
     const before = new Map(jobs.value.map(job => [job.id, job]))
-    const loaded = (await api.thumbnailJobs()).jobs
+    const loaded = (await api.thumbnailJobs(workerScope())).jobs
     if (disposed || revision !== loadRevision) return
     const current = new Map(jobs.value.map(job => [job.id, job]))
     const ids = new Set(loaded.map(job => job.id))
@@ -69,9 +69,9 @@ export function createThumbnailJobs() {
     jobs.value = []
   }
 
-  async function cancel(id: string) {
+  async function cancel(scope: string, id: string) {
     try {
-      await api.cancelThumbnailJob(id)
+      await api.cancelThumbnailJob(scope, id)
     } catch (err) {
       if (!(err instanceof ApiError) || err.status !== 404) throw err
       await load()

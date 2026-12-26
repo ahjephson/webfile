@@ -100,6 +100,19 @@ func TestCalculateSizeUsesJobRetentionAcrossRestart(t *testing.T) {
 	}
 }
 
+func TestCalculateSizeExpiresOnReadWithoutWorkerActivity(t *testing.T) {
+	manager := New(100)
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	now := time.Now()
+	for _, kind := range []string{FolderSizeJobKind, ThumbnailScanJobKind, ManagedSizeJobKind} {
+		manager.records[kind] = &record{op: Operation{ID: kind, Kind: kind, State: StateCompleted, UpdatedAt: now.Add(-31 * 24 * time.Hour)}}
+	}
+	manager.records["recent"] = &record{op: Operation{ID: "recent", Kind: FolderSizeJobKind, State: StateCompleted, UpdatedAt: now}}
+	if result := manager.List(); len(result) != 1 || result[0].ID != "recent" {
+		t.Fatalf("expected only the recent calculation: %+v", result)
+	}
+}
+
 func TestHistoryLimitCountsOnlyFinishedTasks(t *testing.T) {
 	for _, persistent := range []bool{false, true} {
 		t.Run(fmt.Sprintf("persistent=%v", persistent), func(t *testing.T) {

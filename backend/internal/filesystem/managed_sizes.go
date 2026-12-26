@@ -22,12 +22,19 @@ const maxManagedChanges = 1024
 var errManagedSizeChanged = errors.New("managed folder changed during refresh")
 
 type managedFolderSizes struct {
-	mu        sync.Mutex
-	enabled   atomic.Bool
-	suspended atomic.Bool
-	roots     map[string]*managedSizeRoot
-	permit    func(context.Context, int) error
-	store     ManagedSizeVerificationStore
+	mu         sync.Mutex
+	enabled    atomic.Bool
+	suspended  atomic.Bool
+	roots      map[string]*managedSizeRoot
+	permit     func(context.Context, int) error
+	store      ManagedSizeVerificationStore
+	generation string
+	listing    atomic.Pointer[map[string]managedListingRoot]
+}
+
+type managedListingRoot struct {
+	issueDirs map[string]struct{}
+	failed    bool
 }
 
 type managedSizeRoot struct {
@@ -101,6 +108,16 @@ func (m *managedFolderSizes) scopeLocked(p string) (string, *managedSizeRoot) {
 	return "", nil
 }
 
+// Listings need only the tracked scope and its warnings. Publish an immutable
+// view so reads don't wait for checkpoint or cache transactions.
+func (m *managedFolderSizes) publishListingLocked() {
+	listing := make(map[string]managedListingRoot, len(m.roots))
+	for scope, root := range m.roots {
+		listing[scope] = managedListingRoot{issueDirs: root.issueDirs, failed: root.failure != ""}
+	}
+	m.listing.Store(&listing)
+}
+
 func (m *managedFolderSizes) settingsLocked() ManagedSizeSettings {
 	settings := ManagedSizeSettings{Enabled: m.enabled.Load(), Roots: make([]string, 0, len(m.roots)),
 		Issues: make(map[string]foldersizecache.ScanIssues)}
@@ -145,6 +162,9 @@ func (root *managedSizeRoot) setIssues(scope string, report foldersizecache.Scan
 
 func (m *managedFolderSizes) saveIssuesLocked(scope string, root *managedSizeRoot, report foldersizecache.ScanIssues, save func(ManagedSizeSettings) error) (bool, error) {
 	changed := root.updateIssues(scope, report)
+	if changed {
+		m.publishListingLocked()
+	}
 	if !root.issuesDirty {
 		return changed, nil
 	}
@@ -186,6 +206,7 @@ func (s *Service) RestoreManagedSizes(settings ManagedSizeSettings) {
 		root.setIssues(p, settings.Issues[p])
 		m.roots[p] = root
 	}
+	m.publishListingLocked()
 	m.enabled.Store(settings.Enabled)
 }
 
@@ -244,7 +265,11 @@ func (s *Service) EnrollManagedSize(p string, incomplete bool, report foldersize
 		}
 		changed, err := m.saveIssuesLocked(scope, root, report, save)
 		if p == scope && !incomplete {
+			hadFailure := root.failure != ""
 			root.failure, root.failures = "", 0
+			if hadFailure {
+				m.publishListingLocked()
+			}
 		}
 		if changed && (p != scope || root.work != nil || root.checkpoint) {
 			m.scheduleChangeLocked(scope, root, p, time.Now().Add(managedSizeDebounce))
@@ -272,6 +297,7 @@ func (s *Service) EnrollManagedSize(p string, incomplete bool, report foldersize
 	root := &managedSizeRoot{complete: !incomplete, due: due, verifyAt: due}
 	root.setIssues(p, report)
 	m.roots[p] = root
+	m.publishListingLocked()
 	return nil
 }
 
@@ -286,6 +312,7 @@ func (s *Service) StopManagedSize(p string, save func(ManagedSizeSettings) error
 		return err
 	}
 	delete(m.roots, p)
+	m.publishListingLocked()
 	return nil
 }
 
@@ -402,6 +429,7 @@ func (s *Service) FinishManagedSize(work *ManagedSizeWork, runErr error) {
 		return
 	}
 	now := time.Now()
+	failure := root.failure
 	if runErr == nil {
 		root.complete, root.failure, root.changes = true, "", nil
 		root.failures = 0
@@ -424,6 +452,9 @@ func (s *Service) FinishManagedSize(work *ManagedSizeWork, runErr error) {
 		root.due = now.Add(min(15*time.Minute, s.folderSizeCache.Policy.FreshFor))
 	} else {
 		root.due = now.Add(s.folderSizeCache.Policy.FreshFor)
+	}
+	if root.failure != failure {
+		m.publishListingLocked()
 	}
 }
 
@@ -553,13 +584,16 @@ func (s *Service) decorateManagedSize(p string, state *folderSizeState) {
 	if !m.enabled.Load() {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	scope, root := m.scopeLocked(p)
-	if root == nil {
+	listing := m.listing.Load()
+	if listing == nil {
 		return
 	}
-	state.SizeManaged = true
-	_, hasIssues := root.issueDirs[p]
-	state.SizeNeedsAttention = hasIssues || p == scope && root.failure != ""
+	for scope := p; scope != "/" && scope != "."; scope = path.Dir(scope) {
+		if root, ok := (*listing)[scope]; ok {
+			state.SizeManaged = true
+			_, hasIssues := root.issueDirs[p]
+			state.SizeNeedsAttention = hasIssues || p == scope && root.failed
+			return
+		}
+	}
 }

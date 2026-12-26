@@ -17,12 +17,12 @@ const props = defineProps<{
   sessionExpired?: boolean
 }>()
 const emit = defineEmits<{ logout: []; requestElevation: []; refreshSession: []; connectionLost: [] }>()
-const workspace = createExplorerWorkspace()
+const workerScope = computed(() => props.elevated && !props.sessionExpired ? props.elevationExpiresAt ?? 'elevated' : '')
+const workspace = createExplorerWorkspace(() => workerScope.value || 'normal')
 const aboutVisible = ref(false)
 const build = ref<HealthStatus | null>(null)
 const buildRequest = new AbortController()
 provide(explorerWorkspaceKey, workspace)
-const workerScope = computed(() => props.elevated && !props.sessionExpired ? props.elevationExpiresAt ?? 'elevated' : '')
 const { activeOperations } = provideFileOperations(() => workerScope.value)
 watch(workerScope, () => workspace.thumbnails.resetScope(), { flush: 'sync' })
 const jobCount = computed(() => activeOperations.value.filter(isBackgroundOperation).length +

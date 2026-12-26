@@ -425,10 +425,11 @@ function forgetRemovedJobs(removed: JobHistoryRef[]) {
   workspace.thumbnails.forgetRemovedJobHistory(removed)
 }
 
-async function cancelThumbnailJob(id: string) {
+async function cancelThumbnailJob(id: string, scope: string) {
   try {
-    await workspace.thumbnails.cancel(id)
+    await workspace.thumbnails.cancel(scope, id)
   } catch (err) {
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
     showError(err, 'Could not cancel thumbnail')
   }
 }
@@ -868,21 +869,22 @@ function applyPreferences(preferences: UserPreferences) {
   preferencesLoaded = wasLoaded
 }
 
-async function saveSettings(preferences: UserPreferences, managedSizeEnabled?: boolean) {
+async function saveSettings(preferences: UserPreferences, managedSizes?: { scope: string; enabled: boolean }) {
   if (settingsSaving.value) return
   settingsSaving.value = true
   try {
-    const saved = normalizePreferences(await persistPreferences(preferences))
-    applyPreferences(saved)
-    if (managedSizeEnabled !== undefined) {
-      await api.setManagedSizes(managedSizeEnabled)
+    if (managedSizes) {
+      await api.setManagedSizes(managedSizes.scope, managedSizes.enabled)
       if (detailsVisible.value) detailsSizeRevision.value++
       void refreshInvalidatedDirectory()
     }
+    const saved = normalizePreferences(await persistPreferences(preferences))
+    applyPreferences(saved)
     await workspace.thumbnails.load()
     settingsVisible.value = false
     toast.add({ severity: 'success', summary: 'Settings saved', life: 2000 })
   } catch (err) {
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
     showError(err, 'Could not save settings')
   } finally {
     settingsSaving.value = false
@@ -1625,6 +1627,7 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
     if (kind !== 'calculate_size') signalTaskAdded()
     return true
   } catch (err) {
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
     showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`)
     return false
   }
@@ -2576,7 +2579,7 @@ function operationLabel(value: string) {
       @submit="onNameDialogSubmit"
     />
     <ConflictDialog v-if="isPrimary" v-model:visible="conflictVisible" :operation="conflictOperation" :busy="conflictBusy" :error="conflictError" @submit="resolveConflict" @cancel="cancelConflictTask" />
-    <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" @save="saveSettings" />
+    <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" :worker-scope="taskWorkerScope" @save="saveSettings" />
     <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible && !sessionExpired" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
     <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
     <ExtractDialog v-model:visible="extractVisible" :archive-name="extractTargets.length === 1 ? extractTargets[0].name : `${extractTargets.length} archives`" :archive-names="extractTargets.map(entry => entry.name)" :destination="extractDestination" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />

@@ -249,3 +249,66 @@ test('managed sizes show warnings only when they need attention', async ({ page 
   await expect(manual.getByLabel(/Restored from before WebFile restarted/)).toBeVisible()
   await expect(blocked.getByLabel(/Automatic size refresh needs attention/)).toBeVisible()
 })
+
+test('Settings reloads the refresh toggle after elevation expires and preserves other edits', async ({ page }) => {
+  const now = Date.now()
+  const expiresAt = new Date(now + 60_000).toISOString()
+  let elevated = true
+  const writes: string[] = []
+  await page.clock.install({ time: now })
+  await page.route('**/api/session', route => route.fulfill({ json: {
+    authenticated: true, mode: 'pam', user: { username: 'alex' }, elevated, elevation_available: true,
+    elevation_expires_at: elevated ? expiresAt : undefined,
+  } }))
+  await page.route('**/api/fs/jobs/managed-sizes', route => {
+    const scope = route.request().headers()['x-webfile-worker-scope']
+    if (route.request().method() === 'PUT') writes.push(scope)
+    if (scope !== (elevated ? expiresAt : 'normal')) {
+      return route.fulfill({ status: 409, json: { code: 'worker_scope_changed', error: 'The background worker changed.' } })
+    }
+    return route.fulfill({ json: { enabled: false, roots: [] } })
+  })
+
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  const toggle = settings.getByRole('switch', { name: 'Automatically refresh folder sizes' })
+  const wordWrap = settings.getByRole('switch', { name: 'Word wrap by default' })
+  await expect(toggle).toBeEnabled()
+  await toggle.check()
+  const wrapped = await wordWrap.isChecked()
+  await wordWrap.setChecked(!wrapped)
+  elevated = false
+  await page.clock.fastForward(61_000)
+  await expect(settings.getByText('The background worker changed. Review the automatic refresh setting again.')).toBeVisible()
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await expect(wordWrap).toHaveAttribute('aria-checked', String(!wrapped))
+  expect(writes).toEqual([])
+  await toggle.check()
+  await settings.getByRole('button', { name: 'Save settings' }).click()
+  await expect(settings).toBeHidden()
+  expect(writes).toEqual(['normal'])
+})
+
+test('Calculate size history does not consume file-task history slots', async ({ page }) => {
+  const timestamp = new Date().toISOString()
+  const operation = (id: string, kind: string) => ({
+    id, kind, sources: [`/Files/${id}`], state: 'completed', started_at: timestamp, updated_at: timestamp,
+  })
+  const operations = [
+    ...Array.from({ length: 105 }, (_, index) => operation(`calculation-${index}`, 'calculate_size')),
+    operation('file-copy.txt', 'copy'),
+  ]
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations } }))
+  await page.goto('/')
+  const dialog = await openJobs(page)
+  await expect(taskRow(dialog, 'Calculate size calculation-104')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Clear history', exact: true }).click()
+  const confirmation = page.getByRole('alertdialog', { name: 'Clear matching job history' })
+  await expect(confirmation).toContainText('105 finished jobs matching the current filters')
+  await confirmation.getByRole('button', { name: 'Cancel' }).click()
+  await dialog.getByRole('button', { name: 'Task history', exact: true }).click()
+  await expect(taskRow(dialog, 'Copy file-copy.txt')).toBeVisible()
+})

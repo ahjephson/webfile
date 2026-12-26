@@ -484,10 +484,12 @@ export const api = {
     }
   },
 
-  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions) {
+  startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions, workerScope?: string) {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    if (workerScope) headers.set('X-WebFile-Worker-Scope', workerScope)
     return request<FileOperation>('/api/fs/operations', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ kind, sources, destination, ...options }),
     })
   },
@@ -555,19 +557,19 @@ export const api = {
     })
   },
 
-  removeJobHistory(jobs: JobHistoryRef[], signal: AbortSignal) {
+  removeJobHistory(workerScope: string, jobs: JobHistoryRef[], signal: AbortSignal) {
     return request<{ removed: JobHistoryRef[] }>('/api/fs/jobs/remove-history', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-WebFile-Worker-Scope': workerScope },
       body: JSON.stringify({ jobs }),
       signal,
     })
   },
 
-  startThumbnailScan(path: string) {
+  startThumbnailScan(workerScope: string, path: string) {
     return request<FileOperation>('/api/fs/jobs/thumbnail-scan', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-WebFile-Worker-Scope': workerScope },
       body: JSON.stringify({ path }),
     })
   },
@@ -582,24 +584,28 @@ export const api = {
     })
   },
 
-  managedSizeSettings(signal?: AbortSignal) {
-    return request<ManagedSizeSettings>('/api/fs/jobs/managed-sizes', { signal })
+  managedSizeSettings(workerScope: string, signal?: AbortSignal) {
+    return request<ManagedSizeSettings>('/api/fs/jobs/managed-sizes', { headers: { 'X-WebFile-Worker-Scope': workerScope }, signal })
   },
 
-  managedSizeStatus(path: string, signal?: AbortSignal) {
-    return request<ManagedSizeStatus>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, { signal })
+  managedSizeStatus(workerScope: string, path: string, signal?: AbortSignal) {
+    return request<ManagedSizeStatus>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, {
+      headers: { 'X-WebFile-Worker-Scope': workerScope }, signal,
+    })
   },
 
-  setManagedSizes(enabled: boolean) {
+  setManagedSizes(workerScope: string, enabled: boolean) {
     return request<ManagedSizeSettings>('/api/fs/jobs/managed-sizes', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-WebFile-Worker-Scope': workerScope },
       body: JSON.stringify({ enabled }),
     })
   },
 
-  stopManagingSize(path: string) {
-    return request<ManagedSizeSettings>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, { method: 'DELETE' })
+  stopManagingSize(workerScope: string, path: string) {
+    return request<ManagedSizeSettings>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, {
+      method: 'DELETE', headers: { 'X-WebFile-Worker-Scope': workerScope },
+    })
   },
 
   extract(path: string, destination: string) {
@@ -661,12 +667,12 @@ export const api = {
     })
   },
 
-  async thumbnailJobs(): Promise<{ jobs: VideoThumbnailJob[] }> {
-    const response = await request<{ jobs?: VideoThumbnailJob[] | null }>('/api/fs/thumbnails/jobs')
+  async thumbnailJobs(workerScope: string): Promise<{ jobs: VideoThumbnailJob[] }> {
+    const response = await request<{ jobs?: VideoThumbnailJob[] | null }>('/api/fs/thumbnails/jobs', { headers: { 'X-WebFile-Worker-Scope': workerScope } })
     return { jobs: arrayOrEmpty(response.jobs) }
   },
 
-  thumbnailFailures(options: { query: string; locale: string; oldestFirst: boolean; cursor?: ThumbnailFailureCursor; asOf?: string }, signal: AbortSignal) {
+  thumbnailFailures(workerScope: string, options: { query: string; locale: string; oldestFirst: boolean; cursor?: ThumbnailFailureCursor; asOf?: string }, signal: AbortSignal) {
     const search = new URLSearchParams()
     if (options.query) {
       search.set('search', options.query)
@@ -679,16 +685,20 @@ export const api = {
     }
     if (options.asOf) search.set('as_of', options.asOf)
     return request<{ failures: ThumbnailFailure[]; next?: ThumbnailFailureCursor; as_of: string }>(
-      `/api/fs/thumbnails/failures${search.size ? `?${search}` : ''}`, { signal },
+      `/api/fs/thumbnails/failures${search.size ? `?${search}` : ''}`, { headers: { 'X-WebFile-Worker-Scope': workerScope }, signal },
     )
   },
 
-  dismissThumbnailFailure(failure: ThumbnailFailure, signal: AbortSignal) {
+  dismissThumbnailFailure(workerScope: string, failure: ThumbnailFailure, signal: AbortSignal) {
     const search = new URLSearchParams({ updated_at: failure.updated_at })
-    return request<void>(`/api/fs/thumbnails/failures/${encodeURIComponent(failure.id)}?${search}`, { method: 'DELETE', signal })
+    return request<void>(`/api/fs/thumbnails/failures/${encodeURIComponent(failure.id)}?${search}`, {
+      method: 'DELETE', headers: { 'X-WebFile-Worker-Scope': workerScope }, signal,
+    })
   },
 
-  cancelThumbnailJob(id: string) {
-    return request<{ ok: boolean }>(`/api/fs/thumbnails/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  cancelThumbnailJob(workerScope: string, id: string) {
+    return request<{ ok: boolean }>(`/api/fs/thumbnails/jobs/${encodeURIComponent(id)}`, {
+      method: 'DELETE', headers: { 'X-WebFile-Worker-Scope': workerScope },
+    })
   },
 }

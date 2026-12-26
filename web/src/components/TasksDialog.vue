@@ -49,7 +49,7 @@ const emit = defineEmits<{
   download: [operation: FileOperation]
   'start-job': [operation: FileOperation]
   'cancel-job': [operation: FileOperation]
-  'cancel-thumbnail': [id: string]
+  'cancel-thumbnail': [id: string, scope: string]
   'refresh-thumbnails': []
   'removed-job-history': [jobs: JobHistoryRef[]]
   'job-started': [operation: FileOperation]
@@ -159,13 +159,16 @@ async function queueThumbnailScan(path: string) {
   thumbnailStarting.value = true
   thumbnailStartError.value = ''
   try {
-    const job = await api.startThumbnailScan(path)
+    const job = await api.startThumbnailScan(scope, path)
     if (scope !== props.workerScope) return
     emit('job-started', job)
     thumbnailPicker.value = false
     openOperationJob(job.id)
   } catch (err) {
-    if (scope === props.workerScope) thumbnailStartError.value = err instanceof Error ? err.message : 'Could not queue the thumbnail scan.'
+    if (scope === props.workerScope) {
+      thumbnailStartError.value = err instanceof Error ? err.message : 'Could not queue the thumbnail scan.'
+      if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
+    }
   } finally {
     thumbnailStarting.value = false
   }
@@ -220,15 +223,17 @@ function refreshFailures() {
   loadingFailures.value = true
   loadError.value = false
   const stored = new Set(props.thumbnails.filter(job => job.failure_history === 'stored').map(failureVersion))
-  void api.thumbnailFailures({
+  void api.thumbnailFailures(props.workerScope, {
     query: state.value.jobs.query.trim(), locale: searchLocale, oldestFirst: state.value.jobs.oldestFirst, cursor: currentFailureCursor.value,
   }, request.signal).then(result => {
     if (request.signal.aborted) return
     failures.value = result.failures
     nextFailurePage.value = result.next
     checkedFailureVersions.value = stored
-  }).catch(() => {
-    if (!request.signal.aborted) loadError.value = true
+  }).catch(err => {
+    if (request.signal.aborted) return
+    loadError.value = true
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
   }).finally(() => {
     if (!request.signal.aborted) loadingFailures.value = false
   })
@@ -263,13 +268,16 @@ async function dismissFailure(failure: ThumbnailFailure) {
   dismissing.value = true
   dismissError.value = ''
   try {
-    await api.dismissThumbnailFailure(failure, request.signal)
+    await api.dismissThumbnailFailure(props.workerScope, failure, request.signal)
     if (request.signal.aborted) return
     emit('removed-job-history', [{ ...failureRef(failure), path: failure.path }])
     emit('refresh-thumbnails')
     refreshFailures()
-  } catch {
-    if (!request.signal.aborted) dismissError.value = failure.path
+  } catch (err) {
+    if (!request.signal.aborted) {
+      dismissError.value = failure.path
+      if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
+    }
   } finally {
     dismissing.value = false
   }
@@ -420,7 +428,7 @@ async function confirmClearMatchingJobHistory() {
         let cursor: ThumbnailFailureCursor | undefined
         let asOf: string | undefined
         do {
-          const page = await api.thumbnailFailures({ ...options, cursor, asOf }, controller.signal)
+          const page = await api.thumbnailFailures(scope, { ...options, cursor, asOf }, controller.signal)
           if (controller.signal.aborted) return
           jobs.push(...page.failures.map(failureRef))
           cursor = page.next
@@ -456,7 +464,7 @@ async function confirmClearMatchingJobHistory() {
       const batchSize = 1000
       try {
         for (; offset < jobs.length; offset += batchSize) {
-          const { removed } = await api.removeJobHistory(jobs.slice(offset, offset + batchSize), controller.signal)
+          const { removed } = await api.removeJobHistory(scope, jobs.slice(offset, offset + batchSize), controller.signal)
           if (controller.signal.aborted) return
           removedCount += removed.length
           const thumbnailVersions = new Map(removed.filter(job => job.kind === 'video_thumbnail').map(job => [job.id, job.updated_at]))
@@ -474,7 +482,10 @@ async function confirmClearMatchingJobHistory() {
           life: 3500,
         })
       } catch (err) {
-        if (!controller.signal.aborted) throw err
+        if (!controller.signal.aborted) {
+          if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
+          throw err
+        }
       } finally {
         if (!controller.signal.aborted) {
           emit('refresh-thumbnails')
@@ -527,7 +538,7 @@ watch([() => props.visible, () => props.workerScope], ([visible], _, onCleanup) 
   if (!visible) return
   const request = new AbortController()
   onCleanup(() => request.abort())
-  void api.managedSizeSettings(request.signal).then(settings => {
+  void api.managedSizeSettings(props.workerScope, request.signal).then(settings => {
     if (!request.signal.aborted) managedSizesEnabled.value = settings.enabled
   }).catch(() => { /* The tab requires a confirmed enabled setting. */ })
 }, { immediate: true })
@@ -696,10 +707,10 @@ function statusClass(row: Row) {
         <Button label="Reload worker status" size="small" text @click="loadSuspension()" />
       </div>
 
-      <ManagedFolderSizes v-if="activeTab === 'sizes' && visible" v-model:selection="state.managedSelection"
+      <ManagedFolderSizes v-if="activeTab === 'sizes' && visible" :key="workerScope" :worker-scope="workerScope" v-model:selection="state.managedSelection"
         v-model:detail="state.managedDetail" :has-job="id => operations.some(job => job.id === id)" :current-path="currentPath"
         :show-hidden="showHidden" :hide-inaccessible="hideInaccessible"
-        @open-job="openOperationJob" @availability="managedSizesEnabled = $event" @changed="emit('management-changed')" />
+        @open-job="openOperationJob" @availability="managedSizesEnabled = $event" @changed="emit('management-changed')" @refresh-session="emit('refresh-session')" />
       <template v-else-if="activeTab !== 'sizes'">
       <div class="tasks-filters shrink-0 items-center gap-2" :class="selected && view.detail ? 'hidden sm:grid' : 'grid'" role="group" aria-label="Search and filters">
         <InputText v-model="view.query" class="col-span-2 min-w-0 sm:col-span-1" type="search" aria-label="Search tasks and jobs" placeholder="Search name or path" maxlength="200" size="small" @update:model-value="resetScroll" />
@@ -805,7 +816,7 @@ function statusClass(row: Row) {
               </template>
               <template v-if="'state' in selectedThumbnail && selected.active">
                 <p v-if="selectedThumbnail.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedThumbnail.queue_position }}</p>
-                <Button v-if="selectedThumbnail.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-thumbnail', selectedThumbnail.id)" />
+                <Button v-if="selectedThumbnail.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-thumbnail', selectedThumbnail.id, workerScope)" />
               </template>
             </template>
           </article>

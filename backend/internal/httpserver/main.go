@@ -249,12 +249,17 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 	}
 	process := (*worker.Process)(nil)
 	state, elevated := s.elevationForRequest(r)
-	if s.opts.AuthMode != "none" && r.URL.Path == "/api/fs/jobs/suspension" {
+	scope := r.Header.Get("X-WebFile-Worker-Scope")
+	path := r.URL.Path
+	scopedOperation := path == "/api/fs/operations" && r.Method == http.MethodPost && scope != ""
+	if s.opts.AuthMode != "none" && (scopedOperation || strings.HasPrefix(path, "/api/fs/jobs/") ||
+		path == "/api/fs/thumbnails/failures" || strings.HasPrefix(path, "/api/fs/thumbnails/failures/") ||
+		path == "/api/fs/thumbnails/jobs" || strings.HasPrefix(path, "/api/fs/thumbnails/jobs/")) {
 		expected := "normal"
 		if elevated {
 			expected = elevationScope(state)
 		}
-		if r.Header.Get("X-WebFile-Worker-Scope") != expected {
+		if scope != expected {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "The background worker changed. Reload its status and try again.", "code": "worker_scope_changed"})
 			return
 		}

@@ -179,7 +179,10 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 		ON CONFLICT(path) DO UPDATE SET size = excluded.size, calculated_at = excluded.calculated_at,
 			directory_modified = excluded.directory_modified, incomplete = excluded.incomplete, direct_bytes = excluded.direct_bytes,
 			verification_start = excluded.verification_start
-		WHERE excluded.calculated_at >= folder_sizes.calculated_at`
+		WHERE excluded.calculated_at >= folder_sizes.calculated_at
+			AND (? IS NULL OR folder_sizes.calculated_at <= ?
+				OR folder_sizes.calculated_at = ?
+				OR excluded.verification_start != 0 AND folder_sizes.verification_start = excluded.verification_start)`
 	if c.Direct() {
 		upsert = `INSERT INTO folder_sizes (path, size, calculated_at, directory_modified, incomplete, direct_bytes, verification_start, limit_reached_at, scan_generation)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -204,20 +207,21 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 		}
 		directBytes := sql.NullInt64{Int64: entry.DirectBytes, Valid: entry.DirectBytesKnown}
 		args := []any{update.Path, entry.Size, entry.CalculatedAt.UnixNano(), modified, entry.Incomplete, directBytes, entry.VerificationStart}
+		var notAfter, replaceAt any
+		if !update.NotAfter.IsZero() {
+			notAfter = update.NotAfter.UnixNano()
+		}
+		if !update.ReplaceAt.IsZero() {
+			replaceAt = update.ReplaceAt.UnixNano()
+		}
 		if c.Direct() {
 			var limited int64
 			if entry.CacheLimitReached {
 				limited = entry.CalculatedAt.UnixNano()
 			}
-			var notAfter, replaceAt any
-			if !update.NotAfter.IsZero() {
-				notAfter = update.NotAfter.UnixNano()
-			}
-			if !update.ReplaceAt.IsZero() {
-				replaceAt = update.ReplaceAt.UnixNano()
-			}
-			args = append(args, limited, c.direct.generation, notAfter, notAfter, replaceAt)
+			args = append(args, limited, c.direct.generation)
 		}
+		args = append(args, notAfter, notAfter, replaceAt)
 		if _, err := stmt.ExecContext(ctx, args...); err != nil {
 			return err
 		}

@@ -13,17 +13,19 @@ const props = defineProps<{
   visible: boolean
   preferences: UserPreferences
   saving: boolean
+  workerScope: string
 }>()
 
 const emit = defineEmits<{
   'update:visible': [value: boolean]
-  save: [preferences: UserPreferences, managedSizeEnabled?: boolean]
+  save: [preferences: UserPreferences, managedSizes?: { scope: string; enabled: boolean }]
 }>()
 
 const draft = ref<UserPreferences>({ ...props.preferences, thumbnails: { ...props.preferences.thumbnails } })
-const savedManagedSizeEnabled = ref<boolean>()
+const savedManagedSizes = ref<{ scope: string; enabled: boolean }>()
 const managedSizeEnabled = ref(false)
 const managedSizeLoadError = ref(false)
+const managedSizeScopeChanged = ref(false)
 const themeOptions = [
   { label: 'System', value: 'system' },
   { label: 'Light', value: 'light' },
@@ -53,17 +55,23 @@ const extractExistingOptions = [
   { label: 'Overwrite existing files', value: 'overwrite' },
 ]
 
-watch(() => props.visible, (visible, _, onCleanup) => {
+watch([() => props.visible, () => props.workerScope], ([visible, scope], [wasVisible], onCleanup) => {
   if (!visible) return
-  draft.value = { ...props.preferences, thumbnails: { ...props.preferences.thumbnails } }
-  savedManagedSizeEnabled.value = undefined
+  if (!wasVisible) {
+    draft.value = { ...props.preferences, thumbnails: { ...props.preferences.thumbnails } }
+    managedSizeScopeChanged.value = false
+  } else if (savedManagedSizes.value && savedManagedSizes.value.enabled !== managedSizeEnabled.value) {
+    managedSizeScopeChanged.value = true
+  }
+  savedManagedSizes.value = undefined
   managedSizeEnabled.value = false
   managedSizeLoadError.value = false
   const request = new AbortController()
   onCleanup(() => request.abort())
-  void api.managedSizeSettings(request.signal).then(settings => {
+  void api.managedSizeSettings(scope, request.signal).then(settings => {
     if (request.signal.aborted) return
-    savedManagedSizeEnabled.value = managedSizeEnabled.value = settings.enabled
+    savedManagedSizes.value = { scope, enabled: settings.enabled }
+    managedSizeEnabled.value = settings.enabled
   }).catch(() => {
     if (!request.signal.aborted) managedSizeLoadError.value = true
   })
@@ -76,8 +84,11 @@ function close() {
 
 function save() {
   if (props.saving) return
-  const changed = savedManagedSizeEnabled.value !== undefined && savedManagedSizeEnabled.value !== managedSizeEnabled.value
-  emit('save', { ...draft.value, thumbnails: { ...draft.value.thumbnails } }, changed ? managedSizeEnabled.value : undefined)
+  const saved = savedManagedSizes.value
+  const managedSizes = saved && saved.enabled !== managedSizeEnabled.value
+    ? { scope: saved.scope, enabled: managedSizeEnabled.value }
+    : undefined
+  emit('save', { ...draft.value, thumbnails: { ...draft.value.thumbnails } }, managedSizes)
 }
 </script>
 
@@ -166,11 +177,12 @@ function save() {
               <strong>Automatically refresh folder sizes</strong>
               <small>Keep folders and their subfolders up to date after you use Calculate size.</small>
             </span>
-            <ToggleSwitch v-model="managedSizeEnabled" :disabled="savedManagedSizeEnabled === undefined || saving"
+            <ToggleSwitch v-model="managedSizeEnabled" :disabled="!savedManagedSizes || saving"
               aria-label="Automatically refresh folder sizes" />
           </label>
         </div>
         <p v-if="managedSizeLoadError" role="status" class="mt-2 text-xs webfile-text-error">Could not load the automatic refresh setting.</p>
+        <p v-else-if="managedSizeScopeChanged" role="status" class="mt-2 text-xs text-zinc-400">The background worker changed. Review the automatic refresh setting again.</p>
       </section>
 
       <section aria-labelledby="editor-settings-heading">

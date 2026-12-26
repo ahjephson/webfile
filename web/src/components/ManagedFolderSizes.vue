@@ -2,7 +2,7 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
 import DestinationDialog from './DestinationDialog.vue'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import type { ManagedSizeSettings, ManagedSizeStatus } from '@/types/files'
 
 const selected = defineModel<string>('selection', { required: true })
@@ -12,8 +12,9 @@ const props = defineProps<{
   currentPath: string
   showHidden: boolean
   hideInaccessible: boolean
+  workerScope: string
 }>()
-const emit = defineEmits<{ 'open-job': [id: string]; changed: []; availability: [enabled: boolean] }>()
+const emit = defineEmits<{ 'open-job': [id: string]; changed: []; availability: [enabled: boolean]; 'refresh-session': [] }>()
 const settings = ref<ManagedSizeSettings>()
 const pathStatus = ref<ManagedSizeStatus>()
 const error = ref('')
@@ -55,13 +56,16 @@ async function loadSettings() {
   const pending = new AbortController()
   settingsRequest = pending
   try {
-    const result = await api.managedSizeSettings(pending.signal)
+    const result = await api.managedSizeSettings(props.workerScope, pending.signal)
     if (!pending.signal.aborted) {
       settings.value = result
       emit('availability', result.enabled)
     }
-  } catch {
-    if (!pending.signal.aborted && !settings.value) error.value = 'Could not load managed folder sizes.'
+  } catch (err) {
+    if (!pending.signal.aborted) {
+      if (!settings.value) error.value = 'Could not load managed folder sizes.'
+      if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
+    }
   } finally {
     if (settingsRequest === pending) settingsRequest = undefined
   }
@@ -100,7 +104,7 @@ async function lookup(path: string, refresh = false) {
   const pending = new AbortController()
   request = pending
   try {
-    const result = await api.managedSizeStatus(path, pending.signal)
+    const result = await api.managedSizeStatus(props.workerScope, path, pending.signal)
     if (!pending.signal.aborted) {
       pathStatus.value = result
       lookupError.value = ''
@@ -109,6 +113,7 @@ async function lookup(path: string, refresh = false) {
     if (!pending.signal.aborted) {
       pathStatus.value = undefined
       lookupError.value = err instanceof Error ? err.message : 'Could not look up this folder.'
+      if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
     }
   } finally {
     if (request === pending) request = undefined
@@ -121,11 +126,12 @@ async function stopRefreshing(root: string) {
   settingsRequest?.abort()
   error.value = ''
   try {
-    settings.value = await api.stopManagingSize(root)
+    settings.value = await api.stopManagingSize(props.workerScope, root)
     emit('changed')
     if (selected.value) await lookup(selected.value)
-  } catch {
-    error.value = 'Could not stop refreshing this folder.'
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : 'Could not stop refreshing this folder.'
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refresh-session')
   } finally {
     busy.value = false
   }

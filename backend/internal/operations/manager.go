@@ -1157,7 +1157,7 @@ func (m *Manager) List() []Operation {
 	cutoff := now.Add(-thumbnailFailureLifetime)
 	out := make([]Operation, 0, len(m.records))
 	for _, rec := range m.records {
-		if IsMaintenanceJob(rec.op.Kind) && terminalState(rec.op.State) && rec.op.UpdatedAt.Before(cutoff) {
+		if IsOperationJob(rec.op.Kind) && terminalState(rec.op.State) && rec.op.UpdatedAt.Before(cutoff) {
 			continue
 		}
 		out = append(out, cloneOperation(rec.op))

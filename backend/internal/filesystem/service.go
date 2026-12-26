@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -131,6 +132,7 @@ func NewServiceWithOptions(resolver *Resolver, editorMaxBytes int64, options Thu
 	}
 	service.folderSizeContext, service.folderSizeCancel = context.WithCancel(context.Background())
 	service.managedSizes.roots = make(map[string]*managedSizeRoot)
+	service.managedSizes.generation = rand.Text()
 	service.managedSizes.permit = thumbnailcache.NewScanBudget(folderSizes.Policy.RefreshEntriesPerSecond).Wait
 	if budget, ok := options.Cache.(interface {
 		WaitForFolderSizeScanPermit(context.Context, int) error

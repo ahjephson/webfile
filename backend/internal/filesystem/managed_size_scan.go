@@ -62,16 +62,16 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 	defer cancel()
 	stop := context.AfterFunc(s.folderSizeContext, cancel)
 	defer stop()
-	if err := taskcontrol.Wait(ctx); err != nil {
+	scan := managedSizeScan{service: s, work: work, started: time.Now(),
+		permitEntries: s.managedSizes.permit, report: report, results: make(map[string]foldersizecache.Entry)}
+	if err := scan.permit(ctx, work.Path, 1); err != nil {
 		return false, err
 	}
 	root, absolute, err := s.BackgroundFolder(work.Path)
 	if err != nil {
 		return false, err
 	}
-	scan := managedSizeScan{service: s, work: work, root: root, started: time.Now(),
-		permitEntries: s.managedSizes.permit, excluded: makeNameSet(root.ExcludedNames),
-		report: report, results: make(map[string]foldersizecache.Entry)}
+	scan.root, scan.excluded = root, makeNameSet(root.ExcludedNames)
 	m := &s.managedSizes
 	m.mu.Lock()
 	if tracked := m.roots[work.Path]; tracked != nil && tracked.work == work {
@@ -122,13 +122,20 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 
 func (scan *managedSizeScan) run(ctx context.Context) error {
 	targets := make(map[string]bool)
+	missing := make(map[string]struct{})
 	for _, changed := range scan.work.changes {
-		if err := taskcontrol.Wait(ctx); err != nil {
-			return err
-		}
 		// A disappeared entry contributes through its parent. Walk up to the
 		// nearest surviving directory, without leaving the enrolled subtree.
 		for p := changed; virtualWithin(scan.work.Path, p); p = path.Dir(p) {
+			if targets[p] {
+				break
+			}
+			if _, ok := missing[p]; ok {
+				continue
+			}
+			if err := scan.permit(ctx, p, 1); err != nil {
+				return err
+			}
 			if _, _, err := scan.service.BackgroundFolder(p); err == nil {
 				targets[p] = true
 				for p = path.Dir(p); virtualWithin(scan.work.Path, p); p = path.Dir(p) {
@@ -138,6 +145,7 @@ func (scan *managedSizeScan) run(ctx context.Context) error {
 				}
 				break
 			}
+			missing[p] = struct{}{}
 		}
 	}
 	if len(targets) == 0 {
@@ -154,6 +162,9 @@ func (scan *managedSizeScan) run(ctx context.Context) error {
 		return strings.Compare(a, b)
 	})
 	for _, p := range paths {
+		if err := scan.permit(ctx, p, 1); err != nil {
+			return err
+		}
 		_, absolute, err := scan.service.BackgroundFolder(p)
 		if err != nil {
 			return err
@@ -179,7 +190,11 @@ func (scan *managedSizeScan) setCurrent(p string) error {
 	return nil
 }
 
-func (scan *managedSizeScan) permit(ctx context.Context, p string) error {
+func (scan *managedSizeScan) grantSize() int {
+	return min(managedSizeBatch, max(1, scan.service.folderSizeCache.Policy.RefreshEntriesPerSecond/10))
+}
+
+func (scan *managedSizeScan) permit(ctx context.Context, p string, entries int) error {
 	if err := taskcontrol.Wait(ctx); err != nil {
 		return err
 	}
@@ -194,8 +209,7 @@ func (scan *managedSizeScan) permit(ctx context.Context, p string) error {
 	if err := scan.waitForForeground(ctx); err != nil {
 		return err
 	}
-	rate := scan.service.folderSizeCache.Policy.RefreshEntriesPerSecond
-	if err := scan.permitEntries(ctx, min(managedSizeBatch, max(1, rate/10))); err != nil {
+	if err := scan.permitEntries(ctx, entries); err != nil {
 		return err
 	}
 	return taskcontrol.Wait(ctx)
@@ -213,7 +227,7 @@ func (scan *managedSizeScan) waitForForeground(ctx context.Context) error {
 }
 
 func (scan *managedSizeScan) directory(ctx context.Context, p, absolute string, scanOwnFiles bool) (foldersizecache.Entry, error) {
-	if err := scan.permit(ctx, p); err != nil {
+	if err := scan.permit(ctx, p, 1); err != nil {
 		return foldersizecache.Entry{}, err
 	}
 	dir, err := scan.service.resolver.disk.OpenFile(absolute, unix.O_RDONLY|unix.O_DIRECTORY, 0)
@@ -237,8 +251,12 @@ func (scan *managedSizeScan) directory(ctx context.Context, p, absolute string, 
 			reuseDirect = true
 		}
 	}
+	batchSize := scan.grantSize()
 	for {
-		entries, readErr := dir.ReadDir(managedSizeBatch)
+		if err := scan.permit(ctx, p, batchSize); err != nil {
+			return foldersizecache.Entry{}, err
+		}
+		entries, readErr := dir.ReadDir(batchSize)
 		if err := scan.addEntries(ctx, p, absolute, entries, reuseDirect, &total); err != nil {
 			return foldersizecache.Entry{}, err
 		}
@@ -247,9 +265,6 @@ func (scan *managedSizeScan) directory(ctx context.Context, p, absolute string, 
 		}
 		if readErr != nil {
 			return scan.unreadable(ctx, p, absolute, readErr)
-		}
-		if err := scan.permit(ctx, p); err != nil {
-			return foldersizecache.Entry{}, err
 		}
 	}
 	latest, err := scan.service.resolver.disk.Lstat(absolute)
@@ -434,7 +449,9 @@ func (scan *managedSizeScan) publishIssue(issue foldersizecache.ScanIssue) {
 		report.Entries = slices.Clone(report.Entries)
 		report.Add(issue)
 	}
-	root.updateIssues(scope, report)
+	if root.updateIssues(scope, report) {
+		m.publishListingLocked()
+	}
 }
 
 func (scan *managedSizeScan) flush(ctx context.Context) error {
@@ -452,33 +469,58 @@ func (scan *managedSizeScan) flush(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := time.Now()
-	cache := s.folderSizeCache
-	s.folderSizeMu.Lock()
-	defer s.folderSizeMu.Unlock()
-	updates := scan.updates[:0]
-	for _, update := range scan.updates {
-		if s.folderSizePending[update.Path] != nil {
-			continue
-		}
-		if !cache.Direct() {
-			old, _ := cache.Get(update.Path, now)
-			if old.CalculatedAt.After(scan.started) && !old.CalculatedAt.Equal(update.ReplaceAt) {
-				continue
-			}
-		}
-		updates = append(updates, update)
+	if err := s.persistManagedSizeUpdates(ctx, scan.updates, false); err != nil {
+		return err
 	}
-	if err := cache.Persist(ctx, updates); err != nil {
+	scan.updates, scan.flushed = scan.updates[:0], time.Now()
+	return nil
+}
+
+// The managed-state lock serializes updates with invalidation of this
+// verification. Manual scans can still publish while SQLite is writing, so
+// recheck in-memory entries before applying the completed transaction.
+func (s *Service) persistManagedSizeUpdates(ctx context.Context, updates []foldersizecache.Update, restoring bool) error {
+	cache := s.folderSizeCache
+	now := time.Now()
+	s.folderSizeMu.Lock()
+	ready := updates[:0]
+	for _, update := range updates {
+		if s.canPublishManagedSizeLocked(update, now, restoring) {
+			ready = append(ready, update)
+		}
+	}
+	s.folderSizeMu.Unlock()
+	if err := cache.Persist(ctx, ready); err != nil {
 		return err
 	}
 	if !cache.Direct() {
-		for _, update := range updates {
-			cache.Set(update.Path, update.Entry)
+		s.folderSizeMu.Lock()
+		defer s.folderSizeMu.Unlock()
+		for _, update := range ready {
+			if s.canPublishManagedSizeLocked(update, now, restoring) {
+				cache.Set(update.Path, update.Entry)
+			}
 		}
 	}
-	scan.updates, scan.flushed = scan.updates[:0], now
 	return nil
+}
+
+func (s *Service) canPublishManagedSizeLocked(update foldersizecache.Update, now time.Time, restoring bool) bool {
+	if s.folderSizePending[update.Path] != nil {
+		return false
+	}
+	if s.folderSizeCache.Direct() {
+		return true
+	}
+	old, found := s.folderSizeCache.Get(update.Path, now)
+	if !found {
+		return true
+	}
+	if restoring || old.CalculatedAt.After(update.Entry.CalculatedAt) {
+		return false
+	}
+	sameVerification := update.Entry.VerificationStart != 0 && old.VerificationStart == update.Entry.VerificationStart
+	return !old.CalculatedAt.After(update.NotAfter) || old.CalculatedAt.Equal(update.ReplaceAt) || sameVerification
 }
 
 // Keep a verified replacement newer than the cached revision it observed

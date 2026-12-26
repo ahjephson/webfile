@@ -120,6 +120,54 @@ func TestManagedRefreshRepairsAChangedBranchAndRollsUpItsParents(t *testing.T) {
 	}
 }
 
+func TestTargetedManagedRefreshRespectsLowEntryBudget(t *testing.T) {
+	service, disk := testService(t)
+	const scope = "/Files/media"
+	const fileCount = 72
+	folder := filepath.Join(disk, "media", "branch")
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range fileCount {
+		if err := os.WriteFile(filepath.Join(folder, fmt.Sprint(i)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(ManagedSizeSettings) error { return nil }
+	if err := service.SetManagedSizesEnabled(true, save); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.EnrollManagedSize(scope, false, foldersizecache.ScanIssues{}, save); err != nil {
+		t.Fatal(err)
+	}
+	var changes []string
+	for i := range 30 {
+		changes = append(changes, fmt.Sprintf("%s/branch/%d", scope, i))
+	}
+	service.InvalidateFolderSizes(changes...)
+	service.folderSizeCache.Policy.RefreshEntriesPerSecond = 32
+	credits := 0
+	service.managedSizes.permit = func(_ context.Context, count int) error {
+		credits += count
+		if count > 3 {
+			return fmt.Errorf("batch requested %d credits, maximum is 3", count)
+		}
+		return nil
+	}
+	work := service.nextManagedSize(time.Now().Add(managedSizeDebounce + time.Second))
+	if work == nil || work.full {
+		t.Fatalf("expected targeted refresh, got %+v", work)
+	}
+	if err := service.RefreshManagedSize(t.Context(), work, "", func(ManagedSizeProgress) {}, save); err != nil {
+		t.Fatal(err)
+	}
+	status, err := service.ManagedSizeStatus(t.Context(), scope)
+	if err != nil || status.Size == nil || *status.Size != fileCount || credits < fileCount+len(changes) {
+		t.Fatalf("targeted refresh: status=%+v, error=%v, credits=%d for %d files and %d target probes",
+			status, err, credits, fileCount, len(changes))
+	}
+}
+
 func TestManagedChildDiagnosticRepairQueuesParentRollup(t *testing.T) {
 	t.Parallel()
 	service, disk := testService(t)
@@ -384,7 +432,7 @@ func TestManagedRefreshPublishesAChildBeforeFinishingTheRoot(t *testing.T) {
 	}
 }
 
-func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
+func TestManagedVerificationRechecksCompletedSubtreesAcrossRestart(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name       string
@@ -397,6 +445,8 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 		{name: "direct/change before restart", direct: true, changeFile: "before"},
 		{name: "memory/change after restart", changeFile: "after"},
 		{name: "direct/change after restart", direct: true, changeFile: "after"},
+		{name: "memory/offline edit", changeFile: "offline"},
+		{name: "direct/offline edit", direct: true, changeFile: "offline"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			disk, state := t.TempDir(), t.TempDir()
@@ -508,20 +558,18 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 				}
 				t.Fatalf("expected one child adjustment and pending verification: child=%q, root=%+v, size=%d, %v", verifiedChild, view, size, err)
 			}
-			started := work.verification.Started
-			before, err := service.ManagedSizeStatus(t.Context(), verifiedChild)
-			if err != nil {
-				t.Fatal(err)
-			}
-			changeVerifiedFile := func() {
+			generation := work.verification.Generation
+			changeVerifiedFile := func(notify bool) {
 				file := filepath.Join(disk, "media", filepath.Base(verifiedChild), "nested", "video")
 				if err := os.WriteFile(file, []byte("twelve bytes"), 0600); err != nil {
 					t.Fatal(err)
 				}
-				service.InvalidateFolderSizes(verifiedChild + "/nested/video")
+				if notify {
+					service.InvalidateFolderSizes(verifiedChild + "/nested/video")
+				}
 			}
 			if test.changeFile == "before" {
-				changeVerifiedFile()
+				changeVerifiedFile(true)
 				if checkpoint, err := manager.LoadFolderSizeVerification(t.Context(), scope); err != nil || len(checkpoint) != 0 {
 					t.Fatalf("a known change left a saved checkpoint: %d bytes, %v", len(checkpoint), err)
 				}
@@ -530,12 +578,15 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 			if err := manager.Close(t.Context()); err != nil {
 				t.Fatal(err)
 			}
+			if test.changeFile == "offline" {
+				changeVerifiedFile(false)
+			}
 			service, manager = open()
 			defer manager.Close(t.Context())
 			defer service.Close()
 			expectedSize := int64(16)
 			if test.changeFile == "after" {
-				changeVerifiedFile()
+				changeVerifiedFile(true)
 			}
 			changed := test.changeFile != ""
 			if changed {
@@ -547,19 +598,13 @@ func TestManagedVerificationResumesAndRollsUpOnceAcrossRestart(t *testing.T) {
 			}
 			service.FinishManagedSize(work, nil)
 			view, err = service.ManagedSizeStatus(t.Context(), scope)
-			if err != nil || view.Size == nil || *view.Size != expectedSize || view.Status != "up_to_date" || work.verification.Started.Equal(started) == changed {
+			if err != nil || view.Size == nil || *view.Size != expectedSize || view.Status != "up_to_date" || work.verification.Generation == generation {
 				var size int64
 				if view.Size != nil {
 					size = *view.Size
 				}
-				t.Fatalf("resumed root: %+v, size=%d, started=%s, checkpoint started=%s, updated=%d, %v",
-					view, size, work.verification.Started, started, work.verification.Updated, err)
-			}
-			if !changed {
-				after, err := service.ManagedSizeStatus(t.Context(), verifiedChild)
-				if err != nil || after.CalculatedAt == nil || !after.CalculatedAt.Equal(*before.CalculatedAt) {
-					t.Fatalf("completed branch should survive restart without being scanned again: %+v, %v", after, err)
-				}
+				t.Fatalf("reverified root: %+v, size=%d, generation=%s, previous=%s, updated=%d, %v",
+					view, size, work.verification.Generation, generation, work.verification.Updated, err)
 			}
 			checkpoint, err := manager.LoadFolderSizeVerification(t.Context(), scope)
 			if err != nil || len(checkpoint) != 0 {

@@ -186,7 +186,7 @@ func TestElevationExpiryDisablesBrokerRoutingAndKeepsGrantRevocable(t *testing.T
 	}
 }
 
-func TestSuspensionUsesTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
+func TestJobActionsUseTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
 	state, err := persistence.Open(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -213,9 +213,9 @@ func TestSuspensionUsesTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	broker := NewMain(MainOptions{AuthMode: "pam", Sessions: sessions, State: state})
-	request := func(method, scope string, grant elevationState, want int) {
+	request := func(method, path, scope string, grant elevationState, want int) {
 		t.Helper()
-		r := httptest.NewRequest(method, "/api/fs/jobs/suspension", strings.NewReader(`{"worker":"thumbnails","suspended":true}`))
+		r := httptest.NewRequest(method, path, nil)
 		r.AddCookie(issued.Result().Cookies()[0])
 		r.Header.Set("X-WebFile-CSRF", csrf)
 		r.Header.Set("X-WebFile-Worker-Scope", scope)
@@ -224,16 +224,30 @@ func TestSuspensionUsesTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
 		w := httptest.NewRecorder()
 		broker.Handler().ServeHTTP(w, r)
 		if w.Code != want || want == http.StatusConflict && !strings.Contains(w.Body.String(), "worker_scope_changed") {
-			t.Fatalf("%s with scope %s returned %d: %s", method, scope, w.Code, w.Body)
+			t.Fatalf("%s %s with scope %s returned %d: %s", method, path, scope, w.Code, w.Body)
 		}
 	}
 	old := elevationState{token: "old", process: &worker.Process{ElevationExpiresAt: time.Now().Add(-time.Second)}}
 	active := elevationState{token: "active", process: &worker.Process{ElevationExpiresAt: time.Now().Add(time.Minute), Proxy: httputil.NewSingleHostReverseProxy(target)}}
-	request(http.MethodPut, elevationScope(old), old, http.StatusConflict)
-	request(http.MethodPut, "normal", active, http.StatusConflict)
-	request(http.MethodPut, elevationScope(old), active, http.StatusConflict)
-	request(http.MethodGet, "normal", active, http.StatusConflict)
-	request(http.MethodPut, elevationScope(active), active, http.StatusNoContent)
+	for _, endpoint := range []struct{ method, path string }{
+		{http.MethodGet, "/api/fs/jobs/suspension"},
+		{http.MethodPut, "/api/fs/jobs/suspension"},
+		{http.MethodGet, "/api/fs/jobs/managed-sizes"},
+		{http.MethodPut, "/api/fs/jobs/managed-sizes"},
+		{http.MethodDelete, "/api/fs/jobs/managed-sizes?path=/Files/media"},
+		{http.MethodPost, "/api/fs/jobs/thumbnail-scan"},
+		{http.MethodPost, "/api/fs/jobs/remove-history"},
+		{http.MethodGet, "/api/fs/thumbnails/failures"},
+		{http.MethodDelete, "/api/fs/thumbnails/failures/failure"},
+		{http.MethodGet, "/api/fs/thumbnails/jobs"},
+		{http.MethodDelete, "/api/fs/thumbnails/jobs/same-id"},
+		{http.MethodPost, "/api/fs/operations"},
+	} {
+		request(endpoint.method, endpoint.path, elevationScope(old), old, http.StatusConflict)
+		request(endpoint.method, endpoint.path, "normal", active, http.StatusConflict)
+		request(endpoint.method, endpoint.path, elevationScope(old), active, http.StatusConflict)
+		request(endpoint.method, endpoint.path, elevationScope(active), active, http.StatusNoContent)
+	}
 }
 
 func TestLogoutPersistenceFailureIsReportedAndCanBeRetried(t *testing.T) {

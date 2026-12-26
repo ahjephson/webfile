@@ -25,16 +25,17 @@ const managedVerificationBatch = 512
 // depth-first walk. Completed siblings contribute to their parent's subtotal
 // and need no individual traversal records.
 type managedVerification struct {
-	RootKey   string
-	Base      string
-	Started   time.Time
-	Stack     []verificationDirectory
-	Pending   []foldersizecache.VerificationTotal
-	Issues    foldersizecache.ScanIssues
-	Updated   int64
-	Failed    int64
-	replace   bool
-	restoring bool
+	Generation string
+	RootKey    string
+	Base       string
+	Started    time.Time
+	Stack      []verificationDirectory
+	Pending    []foldersizecache.VerificationTotal
+	Issues     foldersizecache.ScanIssues
+	Updated    int64
+	Failed     int64
+	replace    bool
+	restoring  bool
 }
 
 type verificationDirectory struct {
@@ -86,7 +87,7 @@ func (scan *managedSizeScan) verifyBatch(ctx context.Context, base string) (bool
 	scan.progress = ManagedSizeProgress{Updated: state.Updated, Failed: state.Failed}
 	policy := scan.service.folderSizeCache.Policy
 	batch := verificationBatch{scan: scan, state: state, base: base, deadline: time.Now().Add(policy.RefreshBatchDuration), duration: policy.RefreshBatchDuration,
-		remaining: managedVerificationBatch, grantSize: min(managedSizeBatch, max(1, policy.RefreshEntriesPerSecond/10)),
+		remaining: managedVerificationBatch, grantSize: scan.grantSize(),
 		totals: make(map[string]foldersizecache.VerificationTotal)}
 	for len(state.Stack) != 0 && batch.hasTime() && len(batch.totals) < managedSizeWriteBatch {
 		if err := batch.walkDirectory(ctx); err != nil {
@@ -125,18 +126,27 @@ func (scan *managedSizeScan) openVerification(ctx context.Context, base string) 
 			}
 		}
 	}
-	// A change may affect a directory already popped from the saved stack.
-	// Its contribution cannot be removed using the directory's resume cookie.
-	if state.Started.IsZero() || state.Base != base || state.RootKey != scan.root.cacheID || len(scan.work.changes) != 0 {
-		state = &managedVerification{RootKey: scan.root.cacheID, Base: base, Started: scan.started, Stack: []verificationDirectory{{}}, replace: true}
-	} else if m.store != nil && !scan.service.folderSizeCache.Persistent() {
+	matchingTree := !state.Started.IsZero() && state.Base == base && state.RootKey == scan.root.cacheID && len(scan.work.changes) == 0
+	sameWorker := state.Generation == m.generation
+	if matchingTree && m.store != nil && !scan.service.folderSizeCache.Persistent() {
 		totals, err := m.store.LoadFolderSizeVerificationTotals(ctx, scan.work.Path, scan.service.folderSizeCache.Policy.MaxEntries)
 		if err != nil {
 			return nil, verificationStoreError("Could not restore verified totals.", err)
 		}
+		if !sameWorker {
+			for i := range totals {
+				totals[i].Entry.Restored = true
+			}
+		}
 		if err := scan.commitVerification(ctx, &managedVerification{Base: base, Started: state.Started, Pending: totals, restoring: true}, false); err != nil {
 			return nil, err
 		}
+	}
+	// A change may affect a directory already popped from the saved stack.
+	// Across worker restarts there is no watcher history for those directories.
+	if !matchingTree || !sameWorker {
+		state = &managedVerification{Generation: m.generation, RootKey: scan.root.cacheID, Base: base,
+			Started: scan.started, Stack: []verificationDirectory{{}}, replace: true}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -187,37 +197,16 @@ func (scan *managedSizeScan) commitVerification(ctx context.Context, state *mana
 	if len(state.Pending) == 0 {
 		return nil
 	}
-	s.folderSizeMu.Lock()
-	defer s.folderSizeMu.Unlock()
-	cache := s.folderSizeCache
-	now := time.Now()
 	updates := make([]foldersizecache.Update, 0, len(state.Pending))
 	for _, total := range state.Pending {
 		absolute := filepath.Join(state.Base, string(total.Relative))
-		if !isSameOrDescendant(state.Base, absolute) || s.folderSizePending[absolute] != nil {
+		if !isSameOrDescendant(state.Base, absolute) {
 			continue
-		}
-		if !cache.Direct() {
-			old, found := cache.Get(absolute, now)
-			if state.restoring && found {
-				continue
-			}
-			sameVerification := total.Entry.VerificationStart != 0 && old.VerificationStart == total.Entry.VerificationStart
-			calculated := old.CalculatedAt.UnixNano()
-			if found && !old.CalculatedAt.Equal(total.Previous) &&
-				(calculated > total.Entry.CalculatedAt.UnixNano() || calculated > state.Started.UnixNano() && !sameVerification) {
-				continue
-			}
 		}
 		updates = append(updates, foldersizecache.Update{Path: absolute, Entry: total.Entry, NotAfter: state.Started, ReplaceAt: total.Previous})
 	}
-	if err := cache.Persist(ctx, updates); err != nil {
+	if err := s.persistManagedSizeUpdates(ctx, updates, state.restoring); err != nil {
 		return verificationStoreError("Could not save verified totals.", err)
-	}
-	if !cache.Direct() {
-		for _, update := range updates {
-			cache.Set(update.Path, update.Entry)
-		}
 	}
 	return nil
 }

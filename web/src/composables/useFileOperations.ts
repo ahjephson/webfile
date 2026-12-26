@@ -1,7 +1,7 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
 import { api } from '@/api/client'
 import type { JobHistoryRef, FileOperation, OperationOptions } from '@/types/files'
-import { isActiveOperation, isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
+import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
 
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
 
@@ -12,7 +12,7 @@ export function canDiscardUpload(operation: FileOperation): boolean {
 function retainOperations(operations: FileOperation[]): FileOperation[] {
   const undoCount = operations.filter(operation => operation.undo_available).length
   let history = 0
-  return operations.filter(operation => isActiveOperation(operation) || isMaintenanceJob(operation) || operation.undo_available || history++ < 100 - undoCount)
+  return operations.filter(operation => isActiveOperation(operation) || isBackgroundOperation(operation) || operation.undo_available || history++ < 100 - undoCount)
 }
 
 function updatedAfter(left: FileOperation, right: FileOperation): boolean {
@@ -142,7 +142,7 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
 
   async function start(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions) {
     const scope = workerScope()
-    const operation = await api.startOperation(kind, sources, destination, options)
+    const operation = await api.startOperation(kind, sources, destination, options, kind === 'calculate_size' ? scope || 'normal' : undefined)
     if (!isBackgroundOperation(operation) || scope === workerScope()) update(operation)
     return operation
   }
