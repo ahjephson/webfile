@@ -11,9 +11,9 @@ WebFile 2.0 adds a dedicated **Jobs** view, automatic refresh for the folder siz
 ## Generate thumbnails and keep folder sizes current
 
 - **Generate video thumbnails for a folder.** Choose **Jobs → Actions → Generate video thumbnails** and pick a folder. WebFile scans its subfolders in the background, skips valid cached thumbnails, and gives browsing requests priority.
-- **Track folder sizes.** Turn on **Automatically refresh folder sizes** in Settings, then use **Calculate size** on a folder. WebFile checks the tree in small batches, including after a restart, and updates parent totals as enough child results become available. The **Folder sizes** tab shows saved totals, refresh status, and any warnings. Turning refresh off keeps the tracked folders.
-- **Pause background work.** Suspend thumbnail generation and folder-size refresh independently from **Jobs → Actions**. Suspension survives a restart. Manual calculations and thumbnails requested while browsing remain available.
-- **Keep partial scan results.** Manual calculations cache each subfolder as it finishes. If you cancel, those totals stay available. SQLite retains them across worker restarts. The selected folder gets its new total when the scan finishes.
+- **Track folder sizes.** Turn on **Automatically refresh folder sizes** in Settings, then use **Calculate size** on a folder. WebFile checks folders in small batches, prioritizes known changes, and resumes queued checks after a restart. **Jobs** shows the managed root, the folder being checked, and the reason for the check. The **Folder sizes** tab shows saved totals, refresh status, and warnings. Turning refresh off keeps the tracked folders.
+- **Pause background work.** Pause or resume an individual running thumbnail or folder-size job from **Jobs**. To suspend a whole worker, use **Jobs → Actions**. Worker suspension survives a restart. Manual calculations and thumbnails requested while browsing remain available.
+- **Keep partial scan results.** Manual calculations cache each subfolder as it finishes, even if you cancel the scan. SQLite retains these totals across worker restarts. When **Calculate size** finishes on a tracked subfolder, WebFile updates its managed parent totals immediately without rescanning them.
 
 ## Select files and finish transfers
 
