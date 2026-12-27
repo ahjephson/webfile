@@ -41,6 +41,55 @@ CREATE TABLE IF NOT EXISTS folder_size_verification_totals (
 CREATE INDEX IF NOT EXISTS folder_size_verification_totals_age
     ON folder_size_verification_totals(root, updated_at DESC, relative);
 
+CREATE TABLE IF NOT EXISTS managed_size_queues (
+    root TEXT PRIMARY KEY,
+    identity TEXT NOT NULL DEFAULT ''
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS managed_size_queue (
+    root TEXT NOT NULL REFERENCES managed_size_queues(root) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    attached INTEGER NOT NULL DEFAULT 0,
+    seen INTEGER NOT NULL DEFAULT 0,
+    due INTEGER NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 0,
+    changed TEXT NOT NULL DEFAULT '',
+    checkpoint BLOB,
+    size INTEGER NOT NULL DEFAULT 0,
+    pending INTEGER NOT NULL DEFAULT 1,
+    direct_bytes INTEGER,
+    directory_modified INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 0,
+    publication_generation TEXT NOT NULL DEFAULT '',
+    publish INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(root, path)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS managed_size_queue_next
+    ON managed_size_queue(root, priority DESC, due, path) WHERE attached=1;
+CREATE INDEX IF NOT EXISTS managed_size_queue_children ON managed_size_queue(root, parent, seen);
+CREATE INDEX IF NOT EXISTS managed_size_queue_publish ON managed_size_queue(root, path) WHERE publish=1;
+CREATE INDEX IF NOT EXISTS managed_size_queue_restore
+    ON managed_size_queue(root, revision DESC, path) WHERE pending=0 AND direct_bytes IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS managed_size_changes (
+    root TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    target TEXT NOT NULL,
+    PRIMARY KEY(root, folder, target),
+    FOREIGN KEY(root, folder) REFERENCES managed_size_queue(root, path) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS managed_size_manual_totals (
+    scan TEXT NOT NULL,
+    path TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    direct_bytes INTEGER NOT NULL,
+    directory_modified INTEGER NOT NULL,
+    PRIMARY KEY(scan, path)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -157,6 +206,17 @@ func OpenStore(path string) (*Store, error) {
 		if _, err := db.Exec(`ALTER TABLE thumbnail_failures ADD COLUMN diagnostic TEXT NOT NULL DEFAULT ''`); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate thumbnail failures: %w", err)
+		}
+	}
+	var publicationGeneration bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('managed_size_queue') WHERE name = 'publication_generation')`).Scan(&publicationGeneration); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("inspect managed size queue schema: %w", err)
+	}
+	if !publicationGeneration {
+		if _, err := db.Exec(`ALTER TABLE managed_size_queue ADD COLUMN publication_generation TEXT NOT NULL DEFAULT ''`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate managed size queue: %w", err)
 		}
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -302,6 +362,17 @@ ON CONFLICT(id) DO UPDATE SET
 	if err != nil {
 		return err
 	}
+	if operation.FolderCheck != nil {
+		data, err := json.Marshal(operation.FolderCheck)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_checkpoints(task_id,name,value_json,updated_at)
+VALUES(?,'folder_check',?,?) ON CONFLICT(task_id,name) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`,
+			operation.ID, string(data), formatTime(operation.UpdatedAt)); err != nil {
+			return err
+		}
+	}
 	undo, err := json.Marshal(undoCheckpoint{Data: operation.UndoData, Reason: operation.UndoReason, ExpiresAt: operation.UndoExpiresAt})
 	if err != nil {
 		return err
@@ -394,9 +465,10 @@ func (s *Store) listContext(ctx context.Context, tail string, limit int) ([]Oper
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, kind, sources_json, destination, state, phase, message, error,
        progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
-       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json
+       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json, COALESCE(folder_check.value_json,'null')
 FROM tasks LEFT JOIN task_checkpoints checkpoint ON tasks.id=checkpoint.task_id AND checkpoint.name='input'
 LEFT JOIN task_checkpoints undo_checkpoint ON tasks.id=undo_checkpoint.task_id AND undo_checkpoint.name='undo'
+LEFT JOIN task_checkpoints folder_check ON tasks.id=folder_check.task_id AND folder_check.name='folder_check'
 `+tail, limit)
 	if err != nil {
 		return nil, err
@@ -413,16 +485,20 @@ LEFT JOIN task_checkpoints undo_checkpoint ON tasks.id=undo_checkpoint.task_id A
 		var input string
 		var undoJSON string
 		var diagnosticsJSON string
+		var folderCheckJSON string
 		if err := rows.Scan(
 			&operation.ID, &operation.Kind, &sources, &operation.Destination, &state, &operation.Phase,
 			&operation.Message, &operation.Error, &operation.ProgressDone, &operation.ProgressTotal,
 			&operation.ProgressUnit, &operation.BytesDone, &operation.BytesTotal,
 			&operation.ItemsDone, &operation.ItemsTotal, &operation.QueuePosition, &operation.Cancellable, &operation.CleanupPolicy,
-			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON,
+			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON, &folderCheckJSON,
 		); err != nil {
 			return nil, err
 		}
 		operation.State = State(state)
+		if err := json.Unmarshal([]byte(folderCheckJSON), &operation.FolderCheck); err != nil {
+			return nil, err
+		}
 		if err := json.Unmarshal([]byte(diagnosticsJSON), &operation.Diagnostics); err != nil {
 			return nil, err
 		}

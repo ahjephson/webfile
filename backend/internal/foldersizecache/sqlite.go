@@ -219,7 +219,11 @@ func (c *Cache) Persist(ctx context.Context, updates []Update) error {
 			if entry.CacheLimitReached {
 				limited = entry.CalculatedAt.UnixNano()
 			}
-			args = append(args, limited, c.direct.generation)
+			generation := c.direct.generation
+			if entry.Restored {
+				generation = ""
+			}
+			args = append(args, limited, generation)
 		}
 		args = append(args, notAfter, notAfter, replaceAt)
 		if _, err := stmt.ExecContext(ctx, args...); err != nil {

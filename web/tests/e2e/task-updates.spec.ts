@@ -334,6 +334,62 @@ async function taskFolder(page: Page) {
   return { send: (message: unknown) => send(message) }
 }
 
+test('manual folder size completion updates the tracked ancestor in an open listing', async ({ page }) => {
+  const realtime = await taskFolder(page)
+  let size = 10
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/docs', entries: [{
+    path: '/docs/media', name: 'media', is_dir: true, size, size_status: 'ready', size_managed: true,
+    modified: '2000-01-01T00:00:00Z', mode: 'drwxr-xr-x',
+  }] } }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
+  await page.goto('/#path=%2Fdocs')
+  const row = page.locator('[data-drop-directory="/docs/media"]')
+  await expect(row.getByText('10 B', { exact: true })).toBeVisible()
+  const operation = { ...task('folder-sizes', 'running'), kind: 'calculate_size', sources: ['/docs/media/series/season'] }
+  realtime.send({ type: 'operation-updated', operation })
+  await expect(page.getByRole('button', { name: 'Jobs (1 active or queued)' })).toBeVisible()
+  size = 24
+  realtime.send({ type: 'operation-updated', operation: {
+    ...operation, state: 'completed', cancellable: false, updated_at: task('folder-sizes', 'completed', 2).updated_at,
+    size_rollup_root: '/docs/media',
+  } })
+  await expect(row.getByText('24 B', { exact: true })).toBeVisible()
+})
+
+test('publishing a deferred rollup refreshes the listing after a paused parent is cancelled', async ({ page }) => {
+  const realtime = await taskFolder(page)
+  const parent = { ...task('parent-size', 'running'), kind: 'calculate_size', sources: ['/docs/media'], paused: true }
+  const child = { ...task('child-size', 'running'), kind: 'calculate_size', sources: ['/docs/media/season'] }
+  let size = 10
+  let reads = 0
+  await page.route('**/api/fs/dir**', route => {
+    reads++
+    return route.fulfill({ json: { path: '/docs', entries: [{
+      path: '/docs/media', name: 'media', is_dir: true, size, size_status: 'ready', size_managed: true,
+      modified: '2000-01-01T00:00:00Z', mode: 'drwxr-xr-x',
+    }] } })
+  })
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [parent, child] } }))
+  await page.goto('/#path=%2Fdocs')
+  const row = page.locator('[data-drop-directory="/docs/media"]')
+  await expect(page.getByRole('button', { name: 'Jobs (2 active or queued)' })).toBeVisible()
+  await expect(row.getByText('10 B', { exact: true })).toBeVisible()
+  const initialReads = reads
+  realtime.send({ type: 'operation-updated', operation: {
+    ...child, state: 'completed', cancellable: false, updated_at: task('child-size', 'completed', 2).updated_at,
+    size_rollup_root: '/docs/media',
+  } })
+  await expect.poll(() => reads).toBeGreaterThan(initialReads)
+  await expect(row.getByText('10 B', { exact: true })).toBeVisible()
+  realtime.send({ type: 'operation-updated', operation: {
+    ...parent, state: 'cancelled', paused: false, cancellable: false, updated_at: task('parent-size', 'cancelled', 2).updated_at,
+  } })
+  await expect(page.getByRole('button', { name: 'Jobs (0 active or queued)' })).toBeVisible()
+  size = 24
+  realtime.send({ type: 'managed-sizes-updated', managed_sizes: { scope: '/docs/media', paths: ['/docs/media'] } })
+  await expect(row.getByText('24 B', { exact: true })).toBeVisible()
+})
+
 test('a proxy failure still fails newer realtime progress when history and reporting are unavailable', async ({ page }) => {
   const realtime = await taskFolder(page)
   const running = { ...task('newer-progress', 'running'), attempt_id: 'a'.repeat(32) }

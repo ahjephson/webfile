@@ -529,8 +529,10 @@ export const api = {
     })
   },
 
-  setOperationPaused(id: string, paused: boolean) {
-    return request<FileOperation>(`/api/fs/operations/${encodeURIComponent(id)}/${paused ? 'pause' : 'resume'}`, { method: 'POST' })
+  setOperationPaused(id: string, paused: boolean, workerScope?: string) {
+    return request<FileOperation>(`/api/fs/${workerScope ? 'jobs' : 'operations'}/${encodeURIComponent(id)}/${paused ? 'pause' : 'resume'}`, {
+      method: 'POST', headers: workerScope ? { 'X-WebFile-Worker-Scope': workerScope } : undefined,
+    })
   },
 
   startQueuedTask(id: string) {
@@ -699,6 +701,12 @@ export const api = {
   cancelThumbnailJob(workerScope: string, id: string) {
     return request<{ ok: boolean }>(`/api/fs/thumbnails/jobs/${encodeURIComponent(id)}`, {
       method: 'DELETE', headers: { 'X-WebFile-Worker-Scope': workerScope },
+    })
+  },
+
+  setThumbnailJobPaused(workerScope: string, id: string, paused: boolean) {
+    return request<VideoThumbnailJob>(`/api/fs/thumbnails/jobs/${encodeURIComponent(id)}/${paused ? 'pause' : 'resume'}`, {
+      method: 'POST', headers: { 'X-WebFile-Worker-Scope': workerScope },
     })
   },
 }

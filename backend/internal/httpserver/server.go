@@ -134,6 +134,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/fs/jobs/managed-sizes", s.setManagedSizes)
 	s.mux.HandleFunc("DELETE /api/fs/jobs/managed-sizes", s.stopManagingSize)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/jobs/{id}", s.cancelThumbnailJob)
+	s.mux.HandleFunc("POST /api/fs/thumbnails/jobs/{id}/pause", s.setThumbnailJobPaused)
+	s.mux.HandleFunc("POST /api/fs/thumbnails/jobs/{id}/resume", s.setThumbnailJobPaused)
+	s.mux.HandleFunc("POST /api/fs/jobs/{id}/pause", s.pauseOperation)
+	s.mux.HandleFunc("POST /api/fs/jobs/{id}/resume", s.resumeOperation)
 	s.mux.HandleFunc("GET /api/fs/details", s.details)
 	s.mux.HandleFunc("GET /api/fs/diagnostics/folder-sizes", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -491,6 +495,15 @@ func (s *Server) cancelThumbnailJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) setThumbnailJobPaused(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.files.SetVideoThumbnailPaused(r.PathValue("id"), strings.HasSuffix(r.URL.Path, "/pause"))
+	if !ok {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "video thumbnail job cannot be paused or resumed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, job)
 }
 
 func thumbnailDimension(value string, fallback int) int {

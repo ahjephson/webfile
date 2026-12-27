@@ -6,7 +6,74 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"webfile/internal/taskcontrol"
 )
+
+func TestPausedManualFolderSizeReleasesTheRegularQueue(t *testing.T) {
+	manager := New(1)
+	defer manager.Close(t.Context())
+	started, checkpoint := make(chan struct{}), make(chan struct{})
+	job := manager.StartTask(FolderSizeJobKind, []string{"/Files/media"}, "", TaskOptions{
+		Cancellable: true, Paths: []string{"/data/media"},
+	}, func(ctx context.Context, _ Reporter) error {
+		close(started)
+		select {
+		case <-checkpoint:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		local := taskcontrol.SharePause(context.Background(), ctx)
+		return taskcontrol.Wait(taskcontrol.OnPark(local, func() {}))
+	})
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("manual calculation did not start")
+	}
+	if _, err := manager.SetPaused(job.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.SetPaused(job.ID, false)
+	close(checkpoint)
+	copy := manager.StartTask("copy", []string{"/Files/documents"}, "", TaskOptions{
+		Paths: []string{"/data/documents"},
+	}, func(context.Context, Reporter) error { return nil })
+	waitForState(t, manager, copy.ID, StateCompleted)
+	if op, _ := manager.Get(job.ID); !op.Paused || op.State != StateRunning {
+		t.Fatalf("manual calculation should still be paused: %+v", op)
+	}
+	if _, err := manager.SetPaused(job.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, manager, job.ID, StateCompleted)
+}
+
+func TestFolderCheckDetailsSurviveJobHistoryReload(t *testing.T) {
+	database := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := Open(database, 100, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := FolderCheck{Folder: "/Files/media/TV", Reason: "change", Changed: "/Files/media/TV/episode"}
+	job := manager.Start(ManagedSizeJobKind, []string{"/Files/media"}, "", func(_ context.Context, reporter Reporter) error {
+		reporter.Report(ProgressUpdate{Phase: "refreshing", FolderCheck: &check})
+		return nil
+	})
+	waitForState(t, manager, job.ID, StateCompleted)
+	if err := manager.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(database, 100, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close(t.Context())
+	stored, ok := reopened.Get(job.ID)
+	if !ok || stored.FolderCheck == nil || *stored.FolderCheck != check {
+		t.Fatalf("folder check details did not survive history reload: %+v", stored)
+	}
+}
 
 func TestManagedSizeBatchesYieldToAnotherRootUnderTheSameJobID(t *testing.T) {
 	manager, err := Open(filepath.Join(t.TempDir(), "tasks.db"), 100, 2)

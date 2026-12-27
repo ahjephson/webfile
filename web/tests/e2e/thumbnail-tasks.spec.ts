@@ -6,6 +6,40 @@ const queued = {
   cancellable: true, queue_position: 2, updated_at: '2000-01-01T00:00:00.000000001Z',
 }
 
+test('pauses and resumes a single running job from its details', async ({ page }) => {
+  const timestamp = new Date().toISOString()
+  const job = { id: 'managed', kind: 'refresh_folder_sizes', sources: ['/Files/media'], cancellable: true,
+    state: 'running', started_at: timestamp, updated_at: timestamp, paused: false }
+  const thumbnail = { ...queued, state: 'generating', started_at: timestamp, updated_at: timestamp, paused: false }
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [job] } }))
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [thumbnail] } }))
+  for (const [endpoint, item] of [['/jobs/managed', job], ['/thumbnails/jobs/video-job', thumbnail]] as const) {
+    await page.route(`**/api/fs${endpoint}/*`, route => {
+      expect(route.request().method()).toBe('POST')
+      expect(route.request().headers()['x-webfile-worker-scope']).toBe('normal')
+      item.paused = route.request().url().endsWith('/pause')
+      if (item === thumbnail) thumbnail.state = item.paused ? 'settling' : 'generating'
+      item.updated_at = new Date(Date.parse(item.updated_at) + 1000).toISOString()
+      return route.fulfill({ json: item })
+    })
+  }
+  await page.goto('/')
+  let dialog = await openJobs(page)
+  for (const label of ['Refresh folder sizes media', 'Video thumbnail · movie.mp4']) {
+    let details = await selectTask(dialog, label)
+    await details.getByRole('button', { name: 'Pause', exact: true }).click()
+    await expect(details.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
+    if (label === 'Video thumbnail · movie.mp4') {
+      await expect(details.getByRole('button', { name: 'Resume', exact: true })).toBeVisible()
+      await page.reload()
+      dialog = await openJobs(page)
+      details = await selectTask(dialog, label)
+    }
+    await details.getByRole('button', { name: 'Resume', exact: true }).click()
+    await expect(details.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  }
+})
+
 test('suspends and resumes background workers independently from Jobs', async ({ page }) => {
   const status = { thumbnails: false, folder_sizes: false }
   await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: ['/Files'] } }))

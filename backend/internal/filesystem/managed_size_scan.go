@@ -27,6 +27,8 @@ const managedSizeWriteBatch = 64
 type ManagedSizeProgress struct {
 	Updated, Failed  int64
 	Path, Diagnostic string
+	Folder, Reason   string
+	Changed          string
 }
 
 type managedSizeScan struct {
@@ -46,6 +48,7 @@ type managedSizeScan struct {
 	previousDirectIssues map[string]struct{}
 	previousTruncated    bool
 	issues               foldersizecache.ScanIssues
+	onQueuedPublication  func(string)
 }
 
 func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork, id string, report func(ManagedSizeProgress), save func(ManagedSizeSettings) error) error {
@@ -64,7 +67,12 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 	defer stop()
 	scan := managedSizeScan{service: s, work: work, started: time.Now(),
 		permitEntries: s.managedSizes.permit, report: report, results: make(map[string]foldersizecache.Entry)}
-	if err := scan.permit(ctx, work.Path, 1); err != nil {
+	m := &s.managedSizes
+	if m.queue == nil {
+		if err := scan.permit(ctx, work.Path, 1); err != nil {
+			return false, err
+		}
+	} else if err := scan.permitQueuedMetadata(ctx); err != nil {
 		return false, err
 	}
 	root, absolute, err := s.BackgroundFolder(work.Path)
@@ -72,7 +80,6 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 		return false, err
 	}
 	scan.root, scan.excluded = root, makeNameSet(root.ExcludedNames)
-	m := &s.managedSizes
 	m.mu.Lock()
 	if tracked := m.roots[work.Path]; tracked != nil && tracked.work == work {
 		tracked.jobID = id
@@ -88,6 +95,13 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 		scan.previousTruncated = tracked.issues.More
 	}
 	m.mu.Unlock()
+	if m.queue != nil {
+		more, err := scan.checkQueuedFolder(ctx, absolute, save)
+		if errors.Is(err, errManagedSizeChanged) {
+			return false, errors.Join(context.Canceled, errManagedSizeChanged)
+		}
+		return more, err
+	}
 	if work.full {
 		var more bool
 		more, err = scan.verifyBatch(ctx, absolute)
@@ -480,35 +494,56 @@ func (scan *managedSizeScan) flush(ctx context.Context) error {
 // verification. Manual scans can still publish while SQLite is writing, so
 // recheck in-memory entries before applying the completed transaction.
 func (s *Service) persistManagedSizeUpdates(ctx context.Context, updates []foldersizecache.Update, restoring bool) error {
+	_, err := s.persistManagedSizeUpdatesWithDeferred(ctx, updates, restoring)
+	return err
+}
+
+type managedSizePublication struct {
+	waiting   map[string]bool
+	published bool
+}
+
+func (s *Service) persistManagedSizeUpdatesWithDeferred(ctx context.Context, updates []foldersizecache.Update, restoring bool) (managedSizePublication, error) {
 	cache := s.folderSizeCache
 	now := time.Now()
+	var result managedSizePublication
+	deferPending := func(path string) bool {
+		if s.folderSizePending[path] == nil {
+			return false
+		}
+		if result.waiting == nil {
+			result.waiting = make(map[string]bool)
+		}
+		result.waiting[path] = true
+		return true
+	}
 	s.folderSizeMu.Lock()
 	ready := updates[:0]
 	for _, update := range updates {
-		if s.canPublishManagedSizeLocked(update, now, restoring) {
+		if !deferPending(update.Path) && s.canPublishManagedSizeLocked(update, now, restoring) {
 			ready = append(ready, update)
 		}
 	}
 	s.folderSizeMu.Unlock()
 	if err := cache.Persist(ctx, ready); err != nil {
-		return err
+		return result, err
 	}
-	if !cache.Direct() {
+	if cache.Direct() {
+		result.published = len(ready) != 0
+	} else {
 		s.folderSizeMu.Lock()
 		defer s.folderSizeMu.Unlock()
 		for _, update := range ready {
-			if s.canPublishManagedSizeLocked(update, now, restoring) {
+			if !deferPending(update.Path) && s.canPublishManagedSizeLocked(update, now, restoring) {
 				cache.Set(update.Path, update.Entry)
+				result.published = true
 			}
 		}
 	}
-	return nil
+	return result, nil
 }
 
 func (s *Service) canPublishManagedSizeLocked(update foldersizecache.Update, now time.Time, restoring bool) bool {
-	if s.folderSizePending[update.Path] != nil {
-		return false
-	}
 	if s.folderSizeCache.Direct() {
 		return true
 	}

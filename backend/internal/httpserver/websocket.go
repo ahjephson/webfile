@@ -37,6 +37,7 @@ type websocketServerMessage struct {
 	Message      string                        `json:"message,omitempty"`
 	Operation    *operations.Operation         `json:"operation,omitempty"`
 	ThumbnailJob *filesystem.VideoThumbnailJob `json:"thumbnail_job,omitempty"`
+	ManagedSizes *filesystem.ManagedSizeUpdate `json:"managed_sizes,omitempty"`
 }
 
 // websocket is the worker's realtime channel. The browser uses ordinary HTTP
@@ -84,6 +85,8 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	defer cancelOps()
 	thumbnailEvents, cancelThumbnails := s.files.SubscribeVideoThumbnails()
 	defer cancelThumbnails()
+	sizeEvents, cancelSizes := s.files.SubscribeManagedSizeUpdates()
+	defer cancelSizes()
 
 	if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{Type: "ready"}); err != nil {
 		return
@@ -180,6 +183,15 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{Type: "thumbnail-job-updated", ThumbnailJob: &job}); err != nil {
+				return
+			}
+
+		case update, ok := <-sizeEvents:
+			if !ok {
+				sizeEvents = nil
+				continue
+			}
+			if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{Type: "managed-sizes-updated", ManagedSizes: &update}); err != nil {
 				return
 			}
 

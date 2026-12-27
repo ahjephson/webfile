@@ -61,6 +61,9 @@ func (s *Server) initManagedSizes() {
 	}
 	s.files.RestoreManagedSizes(filesystem.ManagedSizeSettings(settings))
 	s.files.SetManagedSizeVerificationStore(s.ops)
+	if s.ops.HasDurableStore() {
+		s.files.SetManagedSizeQueueStore(s.ops)
+	}
 	for _, operation := range s.ops.List() {
 		if len(operation.Sources) == 1 && (operation.Kind == operations.ManagedSizeJobKind ||
 			operation.Kind == "calculate_size" && len(legacySizeWarnings(operation)) > 0) {
@@ -93,8 +96,16 @@ func (s *Server) startManagedSize(work *filesystem.ManagedSizeWork) {
 			if progress.Updated == 1 {
 				message = "1 directory updated"
 			}
+			var check *operations.FolderCheck
+			if progress.Folder != "" {
+				check = &operations.FolderCheck{Folder: progress.Folder, Reason: progress.Reason, Changed: progress.Changed}
+				message = fmt.Sprintf("%d directories checked", progress.Updated)
+				if progress.Updated == 1 {
+					message = "1 directory checked"
+				}
+			}
 			reporter.Report(operations.ProgressUpdate{Phase: "refreshing", ItemsDone: progress.Updated,
-				Message: message})
+				Message: message, FolderCheck: check})
 			if progress.Diagnostic != "" && progress.Failed <= 5 {
 				reporter.Warn("refreshing", fmt.Sprintf("%q: %s", progress.Path, progress.Diagnostic))
 			}

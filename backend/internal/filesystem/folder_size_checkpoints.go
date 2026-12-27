@@ -52,16 +52,8 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 	}()
 	checkpoint := func(path string, entry foldersizecache.Entry) {
 		s.folderSizeMu.Lock()
-		manual := false
-		now := time.Now()
-		for _, lease := range job.leases {
-			if lease.cacheDescendants && now.Before(lease.until) {
-				manual = true
-				break
-			}
-		}
 		// A completed subtree may arrive at the callback as its manual lease is cancelled.
-		manual = manual || job.flushOnCancel
+		manual := job.hasManualLease(time.Now()) || job.flushOnCancel
 		s.folderSizeMu.Unlock()
 		if !manual {
 			return
@@ -79,6 +71,15 @@ func (s *Service) folderSizeCheckpoints(root string, job *folderSizeJob, started
 		<-done
 	}
 	return checkpoint, finish
+}
+
+func (job *folderSizeJob) hasManualLease(now time.Time) bool {
+	for _, lease := range job.leases {
+		if lease.cacheDescendants && now.Before(lease.until) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) publishFolderSizeCheckpoints(root string, job *folderSizeJob, started time.Time, batch []foldersizecache.Update) error {

@@ -50,7 +50,10 @@ type Operation struct {
 	UndoAvailable  bool            `json:"undo_available,omitempty"`
 	UndoReason     string          `json:"undo_reason,omitempty"`
 	Paused         bool            `json:"paused"`
+	WorkerPaused   bool            `json:"worker_suspended,omitempty"`
 	Input          json.RawMessage `json:"input,omitempty"`
+	FolderCheck    *FolderCheck    `json:"folder_check,omitempty"`
+	SizeRollupRoot string          `json:"size_rollup_root,omitempty"`
 	ID             string          `json:"id"`
 	AttemptID      string          `json:"attempt_id,omitempty"`
 	Kind           string          `json:"kind"`
@@ -91,6 +94,14 @@ type ProgressUpdate struct {
 	BytesTotal    int64
 	ItemsDone     int64
 	ItemsTotal    int64
+	FolderCheck   *FolderCheck
+	RollupRoot    string
+}
+
+type FolderCheck struct {
+	Folder  string `json:"folder"`
+	Reason  string `json:"reason"`
+	Changed string `json:"changed,omitempty"`
 }
 
 type Diagnostic struct {
@@ -278,6 +289,7 @@ type record struct {
 	paths              []string
 	relatedPath        func(string) bool
 	yieldedSlot        bool
+	individuallyPaused bool
 	maintenanceYielded bool
 	finalizing         bool
 	cleanup            CleanupFunc
@@ -306,7 +318,6 @@ type Manager struct {
 	maxConcurrent         int
 	automaticID           string
 	maintenance           map[string]string
-	maintenanceControls   map[string]*taskcontrol.Control
 	maintenanceSuspension MaintenanceSuspension
 	manualID              string
 	earlyID               string
@@ -320,12 +331,18 @@ func New(maxKeep int) *Manager {
 	return newManager(nil, maxKeep, 2)
 }
 
+func (m *Manager) HasDurableStore() bool { return m.store != nil }
+
 func Open(databasePath string, maxKeep, maxConcurrent int) (*Manager, error) {
 	store, err := OpenStore(databasePath)
 	if err != nil {
 		return nil, err
 	}
 	manager := newManager(store, maxKeep, maxConcurrent)
+	if err := manager.clearInterruptedManagedSizeScans(); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
 	if err := manager.loadMaintenanceSuspension(); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -396,9 +413,6 @@ func newManager(store *Store, maxKeep, maxConcurrent int) *Manager {
 		maxKeep:       maxKeep,
 		maxConcurrent: maxConcurrent,
 		maintenance:   make(map[string]string),
-		maintenanceControls: map[string]*taskcontrol.Control{
-			ManagedSizeJobKind: taskcontrol.New(), ThumbnailScanJobKind: taskcontrol.New(),
-		},
 	}
 }
 
@@ -477,12 +491,10 @@ func (m *Manager) StartTask(kind string, sources []string, destination string, o
 	if options.UndoSource != "" {
 		undoReason = undoClaimed
 	}
-	control := m.maintenanceControls[kind]
-	if control != nil {
-		op.Paused = m.maintenanceSuspension.paused(kind)
-	} else {
-		control = taskcontrol.New()
-	}
+	control := taskcontrol.New()
+	op.Paused = m.maintenanceSuspension.paused(kind)
+	op.WorkerPaused = op.Paused
+	_ = control.SetPaused(op.Paused)
 	if err := m.admitLocked(op, owner, undoReason); err != nil {
 		op = rejectAdmission(op, err)
 		rec := &record{op: op}
@@ -585,11 +597,12 @@ func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
 		m.removeFromQueueLocked(id)
 		if IsMaintenanceJob(kind) {
 			m.maintenance[kind] = id
+			ctx = taskcontrol.OnPark(ctx, func() { m.maintenanceParked(id) })
 		} else {
 			m.acquireRegularSlotLocked(id)
 		}
-		if (kind == "copy" || kind == "move") && len(rec.paths) > 0 {
-			ctx = taskcontrol.OnPark(ctx, func() { m.transferParked(id) })
+		if kind == FolderSizeJobKind || (kind == "copy" || kind == "move") && len(rec.paths) > 0 {
+			ctx = taskcontrol.OnPark(ctx, func() { m.regularTaskParked(id) })
 		}
 	}
 	rec.runEarly = nil
@@ -1492,6 +1505,13 @@ func (m *Manager) updateProgress(id string, p ProgressUpdate) {
 		rec.op.Phase = p.Phase
 	}
 	rec.op.Message = p.Message
+	if p.FolderCheck != nil {
+		check := *p.FolderCheck
+		rec.op.FolderCheck = &check
+	}
+	if p.RollupRoot != "" {
+		rec.op.SizeRollupRoot = p.RollupRoot
+	}
 	rec.op.advanceUpdatedAt(now)
 	m.updateTaskMetricsLocked(rec, now)
 
@@ -1699,6 +1719,10 @@ func cloneOperation(op Operation) Operation {
 	out := op
 	if op.UndoExpiresAt != nil {
 		out.UndoExpiresAt = timePointer(*op.UndoExpiresAt)
+	}
+	if op.FolderCheck != nil {
+		check := *op.FolderCheck
+		out.FolderCheck = &check
 	}
 	out.UndoData = append(json.RawMessage(nil), op.UndoData...)
 	out.Input = append(json.RawMessage(nil), op.Input...)

@@ -64,6 +64,11 @@ type verificationBatch struct {
 	grantSize  int
 	readBuffer [8192]byte
 	totals     map[string]foldersizecache.VerificationTotal
+	folder     string
+	children   []string
+	entry      *foldersizecache.Entry
+	retry      bool
+	reset      bool
 }
 
 func (scan *managedSizeScan) verifyBatch(ctx context.Context, base string) (bool, error) {
@@ -271,6 +276,9 @@ func (batch *verificationBatch) walkDirectory(ctx context.Context) error {
 	frame := &batch.state.Stack[len(batch.state.Stack)-1]
 	absolute := filepath.Join(batch.base, string(frame.Relative))
 	virtual := VirtualJoin(batch.scan.work.Path, string(frame.Relative))
+	if batch.folder != "" {
+		virtual = batch.folder
+	}
 	if err := batch.scan.setCurrent(virtual); err != nil {
 		return err
 	}
@@ -295,9 +303,18 @@ func (batch *verificationBatch) walkDirectory(ctx context.Context) error {
 	}
 	identity := directoryVerificationIdentity(info)
 	if frame.Identity != identity {
-		previous, _, err := batch.scan.service.managedSizeEntry(ctx, absolute, time.Now())
-		if err != nil {
-			return err
+		batch.reset = frame.Identity != (verificationIdentity{})
+		if batch.folder != "" && batch.reset {
+			batch.scan.issues = foldersizecache.ScanIssues{}
+			batch.scan.progress.Failed = batch.scan.work.failed
+		}
+		var previous foldersizecache.Entry
+		if batch.folder == "" {
+			var err error
+			previous, _, err = batch.scan.service.managedSizeEntry(ctx, absolute, time.Now())
+			if err != nil {
+				return err
+			}
 		}
 		*frame = verificationDirectory{Relative: frame.Relative, Identity: identity, Previous: previous, Rollup: previous.Size,
 			Baseline: previous.Successful && !previous.Incomplete && !previous.Dirty && previous.VerificationStart != batch.state.Started.UnixNano(),
@@ -323,6 +340,11 @@ func (batch *verificationBatch) walkDirectory(ctx context.Context) error {
 			}
 			if directoryVerificationIdentity(latest) != frame.Identity {
 				*frame = verificationDirectory{Relative: frame.Relative}
+				batch.retry = true
+				return nil
+			}
+			if batch.folder != "" {
+				batch.entry = &frame.Total
 				return nil
 			}
 			batch.complete(frame.Total)
@@ -355,6 +377,10 @@ func (batch *verificationBatch) walkDirectory(ctx context.Context) error {
 				continue
 			}
 			if entry.IsDir() {
+				if batch.folder != "" {
+					batch.children = append(batch.children, VirtualJoin(virtual, name))
+					continue
+				}
 				relative := filepath.Join(string(frame.Relative), name)
 				batch.state.Stack = append(batch.state.Stack, verificationDirectory{Relative: []byte(relative)})
 				return nil
@@ -397,6 +423,10 @@ func verificationDirent(data []byte) (name string, cookie int64, size int, err e
 
 func (batch *verificationBatch) unreadable(ctx context.Context, frame *verificationDirectory, virtual, absolute string, cause error) error {
 	batch.scan.issue(virtual, cause)
+	if batch.folder != "" {
+		batch.entry = &foldersizecache.Entry{Incomplete: true}
+		return nil
+	}
 	entry, _, err := batch.scan.service.managedSizeEntry(ctx, absolute, time.Now())
 	if err != nil {
 		return err

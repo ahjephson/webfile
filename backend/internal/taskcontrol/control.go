@@ -22,8 +22,39 @@ func With(ctx context.Context, control *Control) context.Context {
 	return context.WithValue(ctx, contextKey{}, control)
 }
 
+// SharePause carries the task's control into a separately leased operation.
+func SharePause(ctx, task context.Context) context.Context {
+	ctx = With(ctx, from(task))
+	if observe, ok := task.Value(parkObserverKey{}).(func()); ok {
+		ctx = OnPark(ctx, observe)
+	}
+	return ctx
+}
+
+// WhenPaused wakes a task waiting on another worker when its pause is requested.
+func WhenPaused(ctx context.Context) <-chan struct{} {
+	control := from(ctx)
+	if control == nil {
+		return nil
+	}
+	control.mu.Lock()
+	defer control.mu.Unlock()
+	if control.paused {
+		ready := make(chan struct{})
+		close(ready)
+		return ready
+	}
+	return control.changed
+}
+
 // OnPark observes the worker reaching a pause checkpoint before it blocks.
 func OnPark(ctx context.Context, observe func()) context.Context {
+	if previous, ok := ctx.Value(parkObserverKey{}).(func()); ok {
+		return context.WithValue(ctx, parkObserverKey{}, func() {
+			observe()
+			previous()
+		})
+	}
 	return context.WithValue(ctx, parkObserverKey{}, observe)
 }
 

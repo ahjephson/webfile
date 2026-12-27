@@ -9,12 +9,14 @@ type ServerMessage =
   | { type: 'directory-invalidated'; path: string; reason?: string; at?: string }
   | { type: 'operation-updated'; operation: FileOperation }
   | { type: 'thumbnail-job-updated'; thumbnail_job: VideoThumbnailJob }
+  | { type: 'managed-sizes-updated'; managed_sizes: { scope: string; paths?: string[] } }
   | { type: 'error'; path?: string; code?: string; message?: string }
 
 export function useRealtime(options: {
   onInvalidate: (path: string) => void
   onOperation: (operation: FileOperation) => void
   onThumbnailJob?: (job: VideoThumbnailJob) => void
+  onManagedSizes?: (scope: string, paths: string[]) => void
   onConnected?: () => void
   onDisconnected?: () => void
 }) {
@@ -83,6 +85,8 @@ export function useRealtime(options: {
         options.onOperation(message.operation)
       } else if (message.type === 'thumbnail-job-updated') {
         options.onThumbnailJob?.(message.thumbnail_job)
+      } else if (message.type === 'managed-sizes-updated') {
+        options.onManagedSizes?.(message.managed_sizes.scope, message.managed_sizes.paths ?? [])
       }
     }
     connection.onerror = () => connection.close()

@@ -208,6 +208,13 @@ export interface FileOperation {
   undo_expires_at?: string
   undo_reason?: string
   paused?: boolean
+  worker_suspended?: boolean
+  folder_check?: {
+    folder: string
+    reason: 'change' | 'discovery' | 'periodic' | 'restart'
+    changed?: string
+  }
+  size_rollup_root?: string
   attempt_id?: string
   client_failure?: boolean
   input?: TransferConflict
@@ -257,6 +264,7 @@ export interface ConflictDecision {
 export type VideoThumbnailState = 'settling' | 'queued' | 'probing' | 'generating' | 'publishing' | 'ready' | 'failed' | 'cancelled'
 
 export interface VideoThumbnailJob {
+  paused?: boolean
   scan_parent?: string
   id: string
   path: string

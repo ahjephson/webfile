@@ -19,6 +19,22 @@ type blockedVerificationStore struct {
 	release chan struct{}
 }
 
+type blockedFolderQueue struct {
+	ManagedSizeQueueStore
+	started chan struct{}
+	release chan struct{}
+}
+
+func (q *blockedFolderQueue) SaveManagedSizeBatch(ctx context.Context, root string, batch foldersizecache.CheckBatch) error {
+	close(q.started)
+	select {
+	case <-q.release:
+		return q.ManagedSizeQueueStore.SaveManagedSizeBatch(ctx, root, batch)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *blockedVerificationStore) SaveFolderSizeVerification(ctx context.Context, root string, data []byte, replace bool, totals []foldersizecache.VerificationTotal, limit int) error {
 	if data != nil {
 		close(s.started)
@@ -75,6 +91,11 @@ func startBlockedVerification(t testing.TB, service *Service, store ManagedSizeV
 	t.Helper()
 	blocked := &blockedVerificationStore{ManagedSizeVerificationStore: store, started: make(chan struct{}), release: make(chan struct{})}
 	service.SetManagedSizeVerificationStore(blocked)
+	return blocked, waitForManagedCheckpoint(t, service, blocked.started)
+}
+
+func waitForManagedCheckpoint(t testing.TB, service *Service, started <-chan struct{}) <-chan error {
+	t.Helper()
 	work := service.nextManagedSize(time.Now().Add(time.Hour))
 	if work == nil {
 		t.Fatal("expected verification to be due")
@@ -85,13 +106,50 @@ func startBlockedVerification(t testing.TB, service *Service, store ManagedSizeV
 		done <- err
 	}()
 	select {
-	case <-blocked.started:
+	case <-started:
 	case err := <-done:
 		t.Fatalf("verification ended without writing a checkpoint: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("verification did not reach the checkpoint")
 	}
-	return blocked, done
+	return done
+}
+
+func BenchmarkListingDuringFolderQueueCheckpoint(b *testing.B) {
+	for _, implementation := range []string{"tree-scan", "folder-queue"} {
+		b.Run(implementation, func(b *testing.B) {
+			durations := make([]time.Duration, 0, b.N)
+			for range b.N {
+				b.StopTimer()
+				service, store := managedListingFixture(b, 1000, "direct")
+				var release chan struct{}
+				var done <-chan error
+				if implementation == "folder-queue" {
+					blocked := &blockedFolderQueue{ManagedSizeQueueStore: store, started: make(chan struct{}), release: make(chan struct{})}
+					service.SetManagedSizeQueueStore(blocked)
+					release, done = blocked.release, waitForManagedCheckpoint(b, service, blocked.started)
+				} else {
+					blocked, refresh := startBlockedVerification(b, service, store)
+					release, done = blocked.release, refresh
+				}
+				b.StartTimer()
+				start := time.Now()
+				entries, err := service.List(b.Context(), "/Files/media")
+				durations = append(durations, time.Since(start))
+				b.StopTimer()
+				close(release)
+				if refreshErr := <-done; refreshErr != nil {
+					b.Fatal(refreshErr)
+				}
+				if err != nil || len(entries) != 1000 {
+					b.Fatalf("listing returned %d entries: %v", len(entries), err)
+				}
+			}
+			slices.Sort(durations)
+			b.ReportMetric(float64(durations[len(durations)/2].Microseconds()), "p50-us")
+			b.ReportMetric(float64(durations[(len(durations)*95-1)/100].Microseconds()), "p95-us")
+		})
+	}
 }
 
 func BenchmarkListingDuringManagedRefresh(b *testing.B) {

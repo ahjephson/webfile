@@ -373,11 +373,12 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			if details.SizeCacheLimitReached {
 				message += " · some subfolder totals exceeded the cache limit"
 			}
-			if err := s.files.EnrollManagedSize(source, details.SizeIncomplete, details.ScanReport.Issues, s.saveManagedSizes(ctx)); err != nil {
+			if err := s.files.RecordManagedSizeCalculation(details, s.saveManagedSizes(ctx)); err != nil {
 				slog.Error("save managed folder size details", "path", source, "err", err)
 				reporter.Warn("saving_cache", "The total was calculated, but automatic refresh settings or diagnostics could not be saved.")
 			}
-			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: message, BytesDone: details.Size, BytesTotal: details.Size})
+			reporter.Report(operations.ProgressUpdate{Phase: "scanning", Message: message, BytesDone: details.Size, BytesTotal: details.Size,
+				RollupRoot: details.ScanReport.RollupRoot})
 			return nil
 		})
 		writeJSON(w, http.StatusAccepted, op)

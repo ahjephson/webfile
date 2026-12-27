@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"webfile/internal/clienterror"
+	"webfile/internal/taskcontrol"
 	"webfile/internal/thumbnailcache"
 )
 
@@ -117,6 +119,9 @@ type thumbnailWalk struct {
 }
 
 func (walk *thumbnailWalk) grant(ctx context.Context) error {
+	if err := taskcontrol.Wait(ctx); err != nil {
+		return err
+	}
 	if err := walk.service.videoQueue.waitForBackgroundResume(ctx); err != nil {
 		return err
 	}
@@ -159,7 +164,7 @@ func (walk *thumbnailWalk) directory(ctx context.Context, root Root, excluded ma
 		entries, readErr := dir.ReadDir(walk.credits)
 		walk.credits -= len(entries)
 		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
+			if err := taskcontrol.Wait(ctx); err != nil {
 				return err
 			}
 			name := entry.Name()
@@ -347,6 +352,23 @@ func (s *Service) scanVideoThumbnailForJob(ctx context.Context, path, absolute, 
 					q.mu.Unlock()
 				}
 				return ctx.Err()
+			case <-taskcontrol.WhenPaused(ctx):
+				q.mu.Lock()
+				if q.background == job && !job.promoteOnFinish {
+					job.retryWhenEnabled = true
+					q.cancelJobLocked(job)
+				} else {
+					q.mu.Unlock()
+				}
+				if err := q.waitForScanIdle(ctx); err != nil {
+					return err
+				}
+				source, missing, err = s.inspectUncachedVideo(ctx, path, absolute)
+				if err != nil || !missing {
+					return err
+				}
+				key = videoThumbnailLogicalKey(source)
+				continue
 			}
 		}
 		q.mu.Unlock()
@@ -412,11 +434,15 @@ func (s *Service) videoThumbnailMetadataKey(absolute string) (string, error) {
 }
 
 func (q *videoThumbnailQueue) scanIdleLocked() bool {
-	return !q.disabled && !q.backgroundSuspended && q.background == nil && q.active == 0 && !q.preparing && len(q.queued) == 0 && len(q.settling) == 0
+	return !q.disabled && !q.backgroundSuspended && q.background == nil && q.active == 0 && !q.preparing &&
+		!slices.ContainsFunc(q.queued, unpausedThumbnail) && !slices.ContainsFunc(q.settling, unpausedThumbnail)
 }
 
 func (q *videoThumbnailQueue) waitForScanIdle(ctx context.Context) error {
 	for ctx.Err() == nil {
+		if err := taskcontrol.Wait(ctx); err != nil {
+			return err
+		}
 		if err := q.waitForBackgroundResume(ctx); err != nil {
 			return err
 		}

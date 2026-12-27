@@ -14,6 +14,68 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestPausedThumbnailReleasesEncoderForAnotherJob(t *testing.T) {
+	service := &Service{}
+	q := &videoThumbnailQueue{
+		workers: 1, ids: make(map[string]*videoThumbnailJob), jobs: make(map[string]*videoThumbnailJob),
+		wake: make(chan struct{}, 1), settleWake: make(chan struct{}, 1), stop: make(chan struct{}),
+	}
+	service.videoQueue = q
+	job := &videoThumbnailJob{view: VideoThumbnailJob{ID: "first", State: "queued", Cancellable: true}, done: make(chan struct{})}
+	q.ids[job.view.ID] = job
+	q.jobs[job.logicalKey] = job
+	q.queued = append(q.queued, job)
+	if active, _ := q.next(); active != job {
+		t.Fatal("thumbnail did not start")
+	}
+	if view, ok := service.SetVideoThumbnailPaused(job.view.ID, true); !ok || !view.Paused || job.ctx.Err() == nil {
+		t.Fatalf("encoder was not interrupted for pause: %+v", view)
+	}
+	q.finish(job, "cancelled", "", "")
+	q.active--
+	if job.view.State != "settling" || !job.view.Paused {
+		t.Fatalf("thumbnail did not stay parked: %+v", job.view)
+	}
+	if jobs := service.VideoThumbnailJobs(); len(jobs) != 1 || jobs[0].ID != job.view.ID || !jobs[0].Paused {
+		t.Fatalf("paused thumbnail disappeared from the jobs list: %+v", jobs)
+	}
+	other := &videoThumbnailJob{view: VideoThumbnailJob{ID: "next", State: "queued"}}
+	q.queued = append(q.queued, other)
+	if active, _ := q.next(); active != other {
+		t.Fatal("paused thumbnail blocked another encode")
+	}
+	defer other.cancel()
+	if view, ok := service.SetVideoThumbnailPaused(job.view.ID, false); !ok || view.Paused {
+		t.Fatalf("could not resume thumbnail: %+v", view)
+	}
+	if next, _ := q.nextSettling(); next != job {
+		t.Fatal("resumed thumbnail did not return to preparation")
+	}
+	job.cancel()
+}
+
+func TestResumedBackgroundThumbnailDoesNotBlockCurrentBackgroundJob(t *testing.T) {
+	resumed := &videoThumbnailJob{view: VideoThumbnailJob{ID: "resumed", State: "settling"}, parkedBackground: true}
+	current := &videoThumbnailJob{view: VideoThumbnailJob{ID: "current", State: "queued"}}
+	q := &videoThumbnailQueue{
+		workers: 1, background: current,
+		settling: []*videoThumbnailJob{resumed}, queued: []*videoThumbnailJob{current},
+	}
+	if next, _ := q.nextSettling(); next != nil {
+		t.Fatal("the resumed job tried to reclaim an occupied background slot")
+	}
+	if next, _ := q.next(); next != current {
+		t.Fatal("the resumed job blocked the current background job")
+	}
+	current.cancel()
+	q.active--
+	q.clearBackgroundLocked(current)
+	if next, _ := q.nextSettling(); next != resumed {
+		t.Fatal("the resumed job did not reclaim the background slot")
+	}
+	resumed.cancel()
+}
+
 func TestBackgroundVideoThumbnailScan(t *testing.T) {
 	if _, err := exec.LookPath("nice"); err != nil {
 		t.Skip("nice is unavailable")

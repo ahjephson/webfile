@@ -28,8 +28,13 @@ type managedFolderSizes struct {
 	roots      map[string]*managedSizeRoot
 	permit     func(context.Context, int) error
 	store      ManagedSizeVerificationStore
+	queue      ManagedSizeQueueStore
 	generation string
+	manualID   uint64
 	listing    atomic.Pointer[map[string]managedListingRoot]
+
+	updatesMu   sync.Mutex
+	subscribers map[chan ManagedSizeUpdate]struct{}
 }
 
 type managedListingRoot struct {
@@ -50,11 +55,19 @@ type managedSizeRoot struct {
 	complete bool
 	started  time.Time
 
-	issues      foldersizecache.ScanIssues
-	issueDirs   map[string]struct{}
-	issuesDirty bool
-	resuming    bool
-	checkpoint  bool
+	issues        foldersizecache.ScanIssues
+	issueDirs     map[string]struct{}
+	issuesDirty   bool
+	resuming      bool
+	checkpoint    bool
+	queueLoaded   bool
+	queueUrgent   bool
+	replayAt      time.Time
+	restoreMemory bool
+	manualScans   map[*managedManualSize]struct{}
+
+	cachedRollups  map[string]cachedSizeRollup
+	pendingRollups map[string]foldersizecache.Update
 }
 
 type ManagedSizeSettings struct {
@@ -81,6 +94,28 @@ type ManagedSizeWork struct {
 	changes      []string
 	full         bool
 	verification *managedVerification
+	queueReady   bool
+	nextDue      time.Time
+	checked      int64
+	failed       int64
+	unreadable   int64
+	tickets      int
+	lastPublish  time.Time
+	publishCount int
+}
+
+type ManagedSizeQueueStore interface {
+	EnsureManagedSizeQueue(context.Context, string, string, time.Time) error
+	MarkManagedSizeChange(context.Context, string, string, time.Time) error
+	NextManagedSizeFolder(context.Context, string, time.Time) (foldersizecache.CheckFolder, error)
+	NextManagedSizeDue(context.Context, string) (time.Time, error)
+	SaveManagedSizeBatch(context.Context, string, foldersizecache.CheckBatch) error
+	ManagedSizeTotalsToPublish(context.Context, string, string, int) ([]foldersizecache.CheckedTotal, error)
+	ManagedSizeTotalsToRestore(context.Context, string, int) ([]foldersizecache.CheckedTotal, error)
+	AckManagedSizeTotals(context.Context, string, []string) error
+	StageManagedSizeScan(context.Context, string, []foldersizecache.CheckedTotal) error
+	ApplyManagedSizeScan(context.Context, foldersizecache.ManualSizeScan) error
+	DiscardManagedSizeScan(context.Context, string) error
 }
 
 type ManagedSizeVerificationStore interface {
@@ -92,6 +127,10 @@ type ManagedSizeVerificationStore interface {
 
 func (s *Service) SetManagedSizeVerificationStore(store ManagedSizeVerificationStore) {
 	s.managedSizes.store = store
+}
+
+func (s *Service) SetManagedSizeQueueStore(store ManagedSizeQueueStore) {
+	s.managedSizes.queue = store
 }
 
 func virtualWithin(parent, child string) bool {
@@ -202,7 +241,8 @@ func (s *Service) RestoreManagedSizes(settings ManagedSizeSettings) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, p := range settings.Roots {
-		root := &managedSizeRoot{due: time.Now().Add(managedSizeStartupDelay), checkpoint: true}
+		root := &managedSizeRoot{due: time.Now().Add(managedSizeStartupDelay), checkpoint: true,
+			replayAt: time.Now(), restoreMemory: !s.folderSizeCache.Persistent()}
 		root.setIssues(p, settings.Issues[p])
 		m.roots[p] = root
 	}
@@ -247,6 +287,14 @@ func (s *Service) SetManagedSizesEnabled(enabled bool, save func(ManagedSizeSett
 }
 
 func (s *Service) EnrollManagedSize(p string, incomplete bool, report foldersizecache.ScanIssues, save func(ManagedSizeSettings) error) error {
+	return s.enrollManagedSize(p, incomplete, report, "", save)
+}
+
+func (s *Service) RecordManagedSizeCalculation(details Details, save func(ManagedSizeSettings) error) error {
+	return s.enrollManagedSize(details.Path, details.SizeIncomplete, details.ScanReport.Issues, details.ScanReport.RollupRoot, save)
+}
+
+func (s *Service) enrollManagedSize(p string, incomplete bool, report foldersizecache.ScanIssues, rollupRoot string, save func(ManagedSizeSettings) error) error {
 	m := &s.managedSizes
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -271,7 +319,7 @@ func (s *Service) EnrollManagedSize(p string, incomplete bool, report foldersize
 				m.publishListingLocked()
 			}
 		}
-		if changed && (p != scope || root.work != nil || root.checkpoint) {
+		if changed && scope != rollupRoot && (p != scope || root.work != nil || root.checkpoint) {
 			m.scheduleChangeLocked(scope, root, p, time.Now().Add(managedSizeDebounce))
 		}
 		return err
@@ -340,6 +388,23 @@ func (s *Service) noteManagedSizeChanges(paths []string) {
 }
 
 func (m *managedFolderSizes) scheduleChangeLocked(scope string, root *managedSizeRoot, changed string, due time.Time) {
+	if m.queue != nil {
+		if _, queued := root.changes[changed]; queued && root.work == nil {
+			return
+		}
+		previous := root.due
+		root.scheduleChange(changed, due)
+		if !previous.IsZero() && previous.Before(due) {
+			root.due = previous
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := m.queue.MarkManagedSizeChange(ctx, scope, changed, due); err != nil {
+			delete(root.changes, changed)
+			slog.Warn("queue managed folder-size change", "path", scope, "err", err)
+		}
+		return
+	}
 	root.scheduleChange(changed, due)
 	if err := m.invalidateVerificationLocked(scope, root); err != nil {
 		slog.Warn("invalidate managed folder-size checkpoint", "path", scope, "err", err)
@@ -374,6 +439,7 @@ func (s *Service) ScheduleManagedSizes(start func(*ManagedSizeWork)) {
 			case <-s.folderSizeContext.Done():
 				return
 			case now := <-ticker.C:
+				s.replayManagedSizeCache(s.folderSizeContext, now)
 				if work := s.nextManagedSize(now); work != nil {
 					start(work)
 				}
@@ -392,12 +458,29 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	var selected string
 	var next *managedSizeRoot
 	for p, root := range m.roots {
-		if root.work != nil {
+		if root.work != nil || now.Before(root.due) {
 			continue
 		}
-		priority := len(root.changes) != 0
-		if !now.Before(root.due) && (next == nil || priority && len(next.changes) == 0 ||
-			priority == (len(next.changes) != 0) && (root.due.Before(next.due) || root.due.Equal(next.due) && p < selected)) {
+		if m.queue != nil && !root.queueLoaded {
+			ctx, cancel := context.WithTimeout(s.folderSizeContext, time.Second)
+			due, err := m.queue.NextManagedSizeDue(ctx, p)
+			if err == nil && !due.IsZero() {
+				root.due = due
+				if !now.Before(due) {
+					folder, err := m.queue.NextManagedSizeFolder(ctx, p, now)
+					root.queueUrgent = err == nil && folder.Changed != ""
+				}
+			}
+			cancel()
+			root.queueLoaded = err == nil
+			if now.Before(root.due) {
+				continue
+			}
+		}
+		priority := len(root.changes) != 0 || root.queueUrgent
+		nextPriority := next != nil && (len(next.changes) != 0 || next.queueUrgent)
+		if next == nil || priority && !nextPriority ||
+			priority == nextPriority && (root.due.Before(next.due) || root.due.Equal(next.due) && p < selected) {
 			selected, next = p, root
 		}
 	}
@@ -425,12 +508,19 @@ func (s *Service) FinishManagedSize(work *ManagedSizeWork, runErr error) {
 		return
 	}
 	root.work, root.current, root.started = nil, "", time.Time{}
+	root.queueUrgent = false
 	if root.version != work.version {
 		return
 	}
 	now := time.Now()
 	failure := root.failure
-	if runErr == nil {
+	if m.queue != nil && !work.nextDue.IsZero() {
+		root.due, root.changes = work.nextDue, nil
+		root.complete = runErr == nil
+		if runErr == nil {
+			root.failures, root.failure = 0, ""
+		}
+	} else if runErr == nil {
 		root.complete, root.failure, root.changes = true, "", nil
 		root.failures = 0
 		if work.full {
@@ -506,9 +596,9 @@ func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeS
 	}
 	view.MoreIssues = view.MoreIssues || root.issues.More && p == scope
 	active, current, due, dirty := root.work != nil, root.current, root.due, managedPathDirty(root, p)
-	full := root.work != nil && root.work.full
+	full := m.queue == nil && root.work != nil && root.work.full
 	started := root.started
-	startup := root.verifyAt.IsZero()
+	startup := m.queue == nil && root.verifyAt.IsZero()
 	m.mu.Unlock()
 	_, absolute, err := s.BackgroundFolder(p)
 	if err != nil {

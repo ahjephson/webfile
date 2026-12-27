@@ -74,6 +74,9 @@ ON CONFLICT(singleton) DO UPDATE SET settings_json=excluded.settings_json`, data
 			return err
 		}
 	}
+	if err := removeUnmanagedQueues(ctx, tx, settings.Roots); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

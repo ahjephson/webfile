@@ -1,6 +1,35 @@
-import { expect, test } from '@playwright/test'
-import { openJobs, taskRow } from './task-views'
+import { expect, test, type WebSocketRoute } from '@playwright/test'
+import { openJobs, selectTask, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
+
+test('shows which managed folder is being checked and updates the reason live', async ({ page }) => {
+  let socket: WebSocketRoute | undefined
+  const job = {
+    id: 'folder-refresh', kind: 'refresh_folder_sizes', state: 'running', cancellable: true,
+    sources: ['/Files/media'], started_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:01Z',
+    folder_check: { folder: '/Files/media/Films', reason: 'restart' },
+  }
+  await page.setViewportSize({ width: 360, height: 720 })
+  await page.routeWebSocket('**/api/fs/ws', route => { socket = route })
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [job] } }))
+  await page.goto('/')
+  const dialog = await openJobs(page)
+  const details = await selectTask(dialog, 'Refresh folder sizes media')
+  await expect(details.getByText('Managed root', { exact: true })).toBeVisible()
+  await expect(details.getByText('/Files/media', { exact: true })).toBeVisible()
+  await expect(details.getByText('Current folder', { exact: true })).toBeVisible()
+  await expect(details.getByText('/Files/media/Films', { exact: true })).toBeVisible()
+  await expect(details.getByText('Resuming after restart', { exact: true })).toBeVisible()
+  await expect.poll(() => !!socket).toBe(true)
+  socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
+    ...job, updated_at: '2026-12-20T00:00:02Z',
+    folder_check: { folder: '/Files/media/TV', reason: 'change', changed: '/Files/media/TV/episode.mkv' },
+  } }))
+  await expect(details.getByText('/Files/media/Films', { exact: true })).toHaveCount(0)
+  await expect(details.getByText('/Files/media/TV', { exact: true })).toBeVisible()
+  await expect(details.getByText('Change detected', { exact: true })).toBeVisible()
+  await expect(details.getByText('/Files/media/TV/episode.mkv', { exact: true })).toBeVisible()
+})
 
 test('aligns Actions on Jobs and Task history and hides it on Folder sizes', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 720 })

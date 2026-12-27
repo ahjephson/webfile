@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
 
 async function enterSearchQuery(page: Page, value: string) {
@@ -153,6 +153,40 @@ test('search results distinguish duplicate names and retain normal sorting and s
   await page.getByRole('button', { name: 'Open filter', exact: true }).click()
   await page.getByRole('textbox', { name: 'Filter search results' }).fill('absent')
   await expect(page.getByText('No matching files')).toBeVisible()
+})
+
+test('publishing a deferred rollup refreshes only the changed search results', async ({ page }) => {
+  let socket: WebSocketRoute | undefined
+  await page.routeWebSocket('**/api/fs/ws', connection => { socket = connection })
+  await page.route('**/api/preferences', route => route.fulfill({ json: { view_mode: 'list' } }))
+  const results = ['Media', 'Media backup'].map(name => ({
+    name, path: `/Files/${name}`, is_dir: true, size: 10, size_status: 'ready', size_managed: true,
+    modified: '2000-01-01T00:00:00Z', mode: 'drwxr-xr-x',
+  }))
+  await page.route('**/api/fs/search', route => route.fulfill({
+    contentType: 'application/x-ndjson',
+    body: [...results.map(entry => ({ entry, scanned: 2, skipped: 0 })), { done: true, scanned: 2, skipped: 0 }]
+      .map(update => JSON.stringify(update)).join('\n') + '\n',
+  }))
+  const checked: string[] = []
+  await page.route('**/api/fs/details?**', route => {
+    const path = new URL(route.request().url()).searchParams.get('path')!
+    checked.push(path)
+    return route.fulfill({ json: { ...results[0], path, size: 24 } })
+  })
+  await page.goto('/#path=%2FFiles')
+  await page.getByRole('button', { name: 'Search beneath this folder', exact: true }).click()
+  await enterSearchQuery(page, 'Media')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByRole('status')).toContainText('Search complete')
+  await expect.poll(() => !!socket).toBe(true)
+  const changed = page.locator('[data-file-entry]').filter({ has: page.getByText('Media', { exact: true }) })
+  await expect(changed.getByText('10 B', { exact: true })).toBeVisible()
+  socket!.send(JSON.stringify({ type: 'managed-sizes-updated', managed_sizes: { scope: '/Files', paths: ['/Files/Media'] } }))
+  await expect(changed.getByText('24 B', { exact: true })).toBeVisible()
+  const other = page.locator('[data-file-entry]').filter({ has: page.getByText('Media backup', { exact: true }) })
+  await expect(other.getByText('10 B', { exact: true })).toBeVisible()
+  expect(checked).toEqual(['/Files/Media'])
 })
 
 test('search can be cancelled in the main view and late responses cannot restore a closed search', async ({ page }) => {

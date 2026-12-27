@@ -92,7 +92,7 @@ test('queued task actions stay in More actions while another task runs', async (
   await expect(task.getByRole('button', { name: 'Pause Move report.txt', exact: true })).toBeVisible()
 })
 
-test('folder-size jobs can start or be cancelled from the Jobs view', async ({ page }) => {
+test('folder-size jobs show controls for their current state in Jobs', async ({ page }) => {
   const task = {
     kind: 'calculate_size', cancellable: true, paused: false, progress_done: 0, progress_total: 0,
     bytes_done: 0, bytes_total: 0, items_done: 0, items_total: 0,
@@ -111,10 +111,11 @@ test('folder-size jobs can start or be cancelled from the Jobs view', async ({ p
   const jobs = await openJobs(page)
   const running = await selectTask(jobs, 'Calculate size scanning')
   await expect(running.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
-  await expect(running.getByRole('button', { name: /^Pause/ })).toHaveCount(0)
+  await expect(running.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
   const queued = await selectTask(jobs, 'Calculate size waiting')
   await expect(queued.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
   await expect(queued.getByRole('button', { name: 'Start now', exact: true })).toBeVisible()
+  await expect(queued.getByRole('button', { name: 'Pause', exact: true })).toHaveCount(0)
   await expect(queued.getByRole('button', { name: 'Hold', exact: true })).toHaveCount(0)
 })
 

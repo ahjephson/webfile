@@ -366,6 +366,20 @@ const {
   },
   onOperation: handleOperationUpdate,
   onThumbnailJob: updateThumbnailJob,
+  onManagedSizes: (scope, paths) => {
+    if (!props.paneVisible) return
+    const within = (path: string) => path === scope || path.startsWith(`${scope}/`)
+    if (detailsVisible.value && within(detailsPath.value)) detailsSizeRevision.value++
+    const parent = scope.slice(0, scope.lastIndexOf('/')) || '/'
+    if (viewingSearch.value) {
+      const changed = new Set(paths)
+      for (const entry of searchResults.value) {
+        if (entry.is_dir && changed.has(entry.path)) void updateSearchFolderSize(entry.path)
+      }
+    } else if (within(currentPath.value) || parent === currentPath.value) {
+      scheduleTerminalRefresh()
+    }
+  },
   onDisconnected: () => emit('connectionLost'),
   onConnected: () => {
     void Promise.all([loadOperations(), loadThumbnailJobs()]).then(() => restorePasswordPrompt())
@@ -1145,12 +1159,18 @@ function onOperationTerminal(operation: FileOperation) {
     if (operation.kind === 'calculate_size' && operation.state !== 'completed') return
     const source = operation.sources?.[0]
     if (!source) return
-    if (detailsVisible.value && (detailsPath.value === source || detailsPath.value.startsWith(`${source}/`))) {
+    const rollupRoot = operation.size_rollup_root
+    const rolledUp = (path: string) => !!rollupRoot && (path === rollupRoot || path.startsWith(`${rollupRoot}/`)) &&
+      source.startsWith(`${path}/`)
+    if (detailsVisible.value && (detailsPath.value === source || detailsPath.value.startsWith(`${source}/`) || rolledUp(detailsPath.value))) {
       detailsSizeRevision.value++
     }
     if (viewingSearch.value) {
-      if (searchResults.value.some(entry => entry.path === source)) void updateSearchFolderSize(source)
-    } else if (source === currentPath.value || folder(source) === currentPath.value || currentPath.value.startsWith(`${source}/`)) {
+      for (const entry of searchResults.value) {
+        if (entry.path === source || rolledUp(entry.path)) void updateSearchFolderSize(entry.path)
+      }
+    } else if (source === currentPath.value || folder(source) === currentPath.value || currentPath.value.startsWith(`${source}/`) ||
+      rolledUp(currentPath.value) || (rollupRoot && folder(rollupRoot) === currentPath.value)) {
       scheduleTerminalRefresh()
     }
     return
@@ -1917,11 +1937,25 @@ function reorderOperation(id: string, direction: 'up' | 'down') {
 	void reorderFileOperation(id, direction).catch(err => showError(err, 'Could not reorder operation'))
 }
 
-async function toggleOperationPause(operation: FileOperation) {
-  try { updateOperation(await api.setOperationPaused(operation.id, !operation.paused)) }
+async function toggleOperationPause(operation: FileOperation, scope?: string) {
+  try {
+    const updated = await api.setOperationPaused(operation.id, !operation.paused, scope)
+    if (!scope || scope === taskWorkerScope.value) updateOperation(updated)
+  }
   catch (err) {
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
     if (operation.state === 'queued') showError(err, operation.paused ? 'Could not release hold' : 'Could not hold task')
     else showError(err, operation.paused ? 'Could not resume task' : 'Could not pause task')
+  }
+}
+
+async function toggleThumbnailPause(job: VideoThumbnailJob, scope: string) {
+  try {
+    const updated = await api.setThumbnailJobPaused(scope, job.id, !job.paused)
+    if (scope === taskWorkerScope.value) workspace.thumbnails.update(updated)
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
+    showError(err, job.paused ? 'Could not resume thumbnail' : 'Could not pause thumbnail')
   }
 }
 
@@ -2601,6 +2635,7 @@ function operationLabel(value: string) {
       :current-path="currentPath" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible"
       @job-started="handleOperationUpdate" @management-changed="refreshInvalidatedDirectory" @refresh-session="emit('refreshSession')"
       @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
+      @pause-job="toggleOperationPause" @pause-thumbnail="toggleThumbnailPause"
       @refresh-thumbnails="loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"
       @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
   </section>

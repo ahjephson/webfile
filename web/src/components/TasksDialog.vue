@@ -48,6 +48,8 @@ const emit = defineEmits<{
   undo: [operation: FileOperation]
   download: [operation: FileOperation]
   'start-job': [operation: FileOperation]
+  'pause-job': [operation: FileOperation, scope: string]
+  'pause-thumbnail': [job: VideoThumbnailJob, scope: string]
   'cancel-job': [operation: FileOperation]
   'cancel-thumbnail': [id: string, scope: string]
   'refresh-thumbnails': []
@@ -308,7 +310,7 @@ function thumbnailRow(thumbnail: VideoThumbnailJob | ThumbnailFailure): Row {
   return {
     key: active ? `thumbnail:${thumbnail.id}` : `thumbnail-failure:${thumbnail.path}`,
     label: `${discovery ? 'Thumbnail discovery' : 'Video thumbnail'} · ${name}`, path: thumbnail.path,
-    status: active ? thumbnail.state : 'failed', timestamp: thumbnail.updated_at,
+    status: active ? (thumbnail.paused ? 'paused' : thumbnail.state) : 'failed', timestamp: thumbnail.updated_at,
     active, attention: !active, completed: false, thumbnail,
   }
 }
@@ -503,6 +505,12 @@ function failureRef(failure: ThumbnailFailure): JobHistoryRef {
 const selected = computed(() => rows.value.find(row => row.key === view.value.selection) ??
   (activeTab.value === 'jobs' && view.value.linked ? localJobs.value.find(row => row.key === view.value.selection) : undefined))
 const selectedOperation = computed(() => selected.value && 'operation' in selected.value ? selected.value.operation : undefined)
+const folderCheckReasons = {
+  change: 'Change detected',
+  discovery: 'Checking a newly discovered folder',
+  periodic: 'Periodic check due',
+  restart: 'Resuming after restart',
+}
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
 const thumbnailPhase = computed(() => {
   const thumbnail = selectedThumbnail.value
@@ -761,12 +769,30 @@ function statusClass(row: Row) {
                 <time class="text-xs text-zinc-500" :datetime="selected.timestamp">{{ dateTime.format(new Date(selected.timestamp)) }}</time>
               </div>
               <h2 ref="detailHeading" tabindex="-1" class="break-words text-lg font-semibold">{{ selected.label }}</h2>
-              <p class="mt-1 break-words text-sm text-zinc-500">{{ selected.path }}</p>
+              <p v-if="selectedOperation?.kind !== 'refresh_folder_sizes'" class="mt-1 break-words text-sm text-zinc-500">{{ selected.path }}</p>
             </div>
 
             <template v-if="selectedOperation">
+              <dl v-if="selectedOperation.kind === 'refresh_folder_sizes'" class="space-y-3 text-sm">
+                <div>
+                  <dt class="text-xs text-zinc-500">Managed root</dt>
+                  <dd class="break-words">{{ selected.path }}</dd>
+                </div>
+                <template v-if="selectedOperation.folder_check">
+                  <div>
+                    <dt class="text-xs text-zinc-500">{{ selected.active ? 'Current folder' : 'Last folder' }}</dt>
+                    <dd class="break-words">{{ selectedOperation.folder_check.folder }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-xs text-zinc-500">Reason</dt>
+                    <dd>{{ folderCheckReasons[selectedOperation.folder_check.reason] }}</dd>
+                    <dd v-if="selectedOperation.folder_check.changed && selectedOperation.folder_check.changed !== selectedOperation.folder_check.folder"
+                      class="break-words text-zinc-500">{{ selectedOperation.folder_check.changed }}</dd>
+                  </div>
+                </template>
+              </dl>
               <p v-if="selected.active && selectedOperation.state !== 'queued'" role="status" class="text-sm">
-                <i class="pi pi-spinner mr-1 motion-safe:animate-spin" aria-hidden="true" />{{ selectedOperation.message || selectedOperation.phase || 'Calculating folder size…' }}
+                <i v-if="!selectedOperation.paused" class="pi pi-spinner mr-1 motion-safe:animate-spin" aria-hidden="true" />{{ selectedOperation.message || selectedOperation.phase || 'Calculating folder size…' }}
               </p>
               <p v-if="selected.active && selectedOperation.state === 'queued' && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
               <p v-if="selectedOperation.error" class="webfile-text-error break-words text-sm">{{ selectedOperation.error }}</p>
@@ -784,11 +810,15 @@ function statusClass(row: Row) {
               <p v-if="canUndo(selectedOperation) && selectedOperation.undo_expires_at" class="text-sm text-zinc-500">Undo available until {{ dateTime.format(new Date(selectedOperation.undo_expires_at)) }}</p>
               <OperationDetails :operation="selectedOperation" :show-result="!selected.active" />
               <div class="flex flex-wrap gap-2" data-task-actions>
-                <Button v-if="selected.active && selectedOperation.state === 'queued' && !isMaintenanceJob(selectedOperation)" label="Start now" icon="pi pi-play"
+                <Button v-if="selected.active && selectedOperation.state === 'queued' && !selectedOperation.paused && !isMaintenanceJob(selectedOperation)" label="Start now" icon="pi pi-play"
                   size="small" severity="secondary" outlined @click="emit('start-job', selectedOperation)" />
                 <Button v-if="selectedOperation.kind === 'generate_thumbnails' && !selected.active" label="Run again" icon="pi pi-refresh"
                   size="small" severity="secondary" outlined :loading="thumbnailStarting" @click="queueThumbnailScan(selectedOperation.sources?.[0] ?? '')" />
                 <p v-if="thumbnailStartError && selectedOperation.kind === 'generate_thumbnails' && !thumbnailPicker" class="webfile-text-error text-sm" role="alert">{{ thumbnailStartError }}</p>
+                <Button v-if="activeTab === 'jobs' && selectedOperation.cancellable && (selectedOperation.state === 'running' || (selectedOperation.state === 'queued' && selectedOperation.paused))"
+                  :label="selectedOperation.paused && !selectedOperation.worker_suspended ? 'Resume' : 'Pause'"
+                  :icon="selectedOperation.paused && !selectedOperation.worker_suspended ? 'pi pi-play' : 'pi pi-pause'"
+                  :disabled="selectedOperation.worker_suspended" size="small" severity="secondary" outlined @click="emit('pause-job', selectedOperation, workerScope)" />
                 <Button v-if="selected.active && selectedOperation.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-job', selectedOperation)" />
                 <Button v-if="canUndo(selectedOperation)" label="Undo" icon="pi pi-undo" size="small" severity="secondary" outlined
                   :aria-label="`Undo ${selected.label}`" @click="emit('undo', selectedOperation)" />
@@ -801,7 +831,7 @@ function statusClass(row: Row) {
             </template>
 
             <template v-if="selectedThumbnail">
-              <p v-if="thumbnailPhase" class="text-sm text-zinc-500">{{ thumbnailPhase }}</p>
+              <p v-if="thumbnailPhase && selected.status !== 'paused'" class="text-sm text-zinc-500">{{ thumbnailPhase }}</p>
               <p v-if="selectedThumbnail.error" class="webfile-text-error break-words text-sm">{{ selectedThumbnail.error }}</p>
               <div v-if="selectedThumbnail.diagnostic" class="space-y-2">
                 <h3 class="text-sm font-medium">{{ ['probing', 'generating'].includes(thumbnailFailurePhase(selectedThumbnail)) ? 'Tool output' : 'Failure details' }}</h3>
@@ -816,6 +846,9 @@ function statusClass(row: Row) {
               </template>
               <template v-if="'state' in selectedThumbnail && selected.active">
                 <p v-if="selectedThumbnail.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedThumbnail.queue_position }}</p>
+                <Button v-if="selectedThumbnail.cancellable && (selectedThumbnail.started_at || selectedThumbnail.paused || ['probing', 'generating', 'publishing'].includes(selectedThumbnail.state))"
+                  :label="selectedThumbnail.paused ? 'Resume' : 'Pause'" :icon="selectedThumbnail.paused ? 'pi pi-play' : 'pi pi-pause'"
+                  size="small" severity="secondary" outlined @click="emit('pause-thumbnail', selectedThumbnail, workerScope)" />
                 <Button v-if="selectedThumbnail.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-thumbnail', selectedThumbnail.id, workerScope)" />
               </template>
             </template>

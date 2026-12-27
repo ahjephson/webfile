@@ -26,6 +26,7 @@ export function operationLabel(operation: FileOperation) {
 }
 
 export function operationStateLabel(operation: FileOperation) {
+  if (operation.worker_suspended && isActiveOperation(operation)) return 'worker suspended'
   if (operation.paused) return operation.state === 'queued' ? 'held' : 'paused'
   if (operation.kind === 'archive' && (operation.phase === 'downloaded' || operation.phase === 'unavailable')) return operation.phase
   return operation.state.replaceAll('_', ' ')

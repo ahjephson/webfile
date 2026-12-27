@@ -26,10 +26,8 @@ func (m *Manager) loadMaintenanceSuspension() error {
 		if err := rows.Scan(&kind); err != nil {
 			return err
 		}
-		if m.maintenanceControls[kind] != nil {
-			if err := m.applyMaintenanceSuspensionLocked(kind, true); err != nil {
-				return err
-			}
+		if IsMaintenanceJob(kind) {
+			m.recordMaintenanceSuspensionLocked(kind, true)
 		}
 	}
 	return rows.Err()
@@ -44,7 +42,7 @@ func (m *Manager) MaintenanceSuspension() MaintenanceSuspension {
 func (m *Manager) SetMaintenanceSuspension(ctx context.Context, kind string, suspended bool) (MaintenanceSuspension, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.acceptsWorkLocked() || m.maintenanceControls[kind] == nil {
+	if !m.acceptsWorkLocked() || !IsMaintenanceJob(kind) {
 		return m.maintenanceSuspension, errors.New("background worker is unavailable")
 	}
 	if m.maintenanceSuspension.paused(kind) == suspended {
@@ -59,30 +57,28 @@ func (m *Manager) SetMaintenanceSuspension(ctx context.Context, kind string, sus
 			return m.maintenanceSuspension, err
 		}
 	}
-	if err := m.applyMaintenanceSuspensionLocked(kind, suspended); err != nil {
-		return m.maintenanceSuspension, err
-	}
 	for _, rec := range m.records {
 		if rec.op.Kind == kind && (rec.op.State == StateQueued || rec.op.State == StateRunning) {
-			rec.op.Paused = suspended
+			paused := suspended || rec.individuallyPaused
+			if err := rec.control.SetPaused(paused); err != nil {
+				return m.maintenanceSuspension, err
+			}
+			rec.op.WorkerPaused, rec.op.Paused = suspended, paused
 			rec.op.advanceUpdatedAt(time.Now())
 			m.broadcastLocked(rec.op)
 		}
 	}
+	m.recordMaintenanceSuspensionLocked(kind, suspended)
 	if !suspended {
 		m.scheduleLocked()
 	}
 	return m.maintenanceSuspension, nil
 }
 
-func (m *Manager) applyMaintenanceSuspensionLocked(kind string, suspended bool) error {
-	if err := m.maintenanceControls[kind].SetPaused(suspended); err != nil {
-		return err
-	}
+func (m *Manager) recordMaintenanceSuspensionLocked(kind string, suspended bool) {
 	if kind == ThumbnailScanJobKind {
 		m.maintenanceSuspension.Thumbnails = suspended
 	} else {
 		m.maintenanceSuspension.FolderSizes = suspended
 	}
-	return nil
 }
