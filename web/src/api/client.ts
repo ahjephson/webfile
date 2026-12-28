@@ -14,6 +14,7 @@ import type {
   ThumbnailFailureCursor,
   JobHistoryRef,
   MaintenanceSuspension,
+  ManagedSizeScheduledJob,
   ManagedSizeSettings,
   ManagedSizeStatus,
   SearchRequest,
@@ -588,6 +589,10 @@ export const api = {
 
   managedSizeSettings(workerScope: string, signal?: AbortSignal) {
     return request<ManagedSizeSettings>('/api/fs/jobs/managed-sizes', { headers: { 'X-WebFile-Worker-Scope': workerScope }, signal })
+  },
+
+  managedSizeSchedule(workerScope: string, signal: AbortSignal) {
+    return request<ManagedSizeScheduledJob[]>('/api/fs/jobs/managed-sizes/schedule', { headers: { 'X-WebFile-Worker-Scope': workerScope }, signal })
   },
 
   managedSizeStatus(workerScope: string, path: string, signal?: AbortSignal) {

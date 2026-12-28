@@ -18,6 +18,11 @@ export interface ManagedSizeSettings {
   roots: string[]
 }
 
+export interface ManagedSizeScheduledJob {
+  root: string
+  due_at: string
+}
+
 export interface MaintenanceSuspension {
   thumbnails: boolean
   folder_sizes: boolean

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"webfile/internal/filesystem"
 	"webfile/internal/operations"
@@ -173,6 +174,16 @@ func (s *Server) managedSizes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.files.ManagedSizeSettings())
+}
+
+func (s *Server) managedSizeSchedule(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	jobs, err := s.files.ManagedSizeSchedule(r.Context(), time.Now())
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, jobs)
 }
 
 func legacySizeWarnings(job operations.Operation) []string {

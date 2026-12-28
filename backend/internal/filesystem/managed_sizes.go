@@ -477,7 +477,7 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var selected string
+	var selected managedSizeCandidate
 	var next *managedSizeRoot
 	for p, root := range m.roots {
 		if root.work != nil || now.Before(root.due) {
@@ -499,11 +499,9 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 				continue
 			}
 		}
-		priority := len(root.changes) != 0 || root.queueUrgent
-		nextPriority := next != nil && (len(next.changes) != 0 || next.queueUrgent)
-		if next == nil || priority && !nextPriority ||
-			priority == nextPriority && (root.due.Before(next.due) || root.due.Equal(next.due) && p < selected) {
-			selected, next = p, root
+		candidate := root.candidate(p)
+		if next == nil || compareManagedSizeCandidates(candidate, selected, now) < 0 {
+			selected, next = candidate, root
 		}
 	}
 	if next == nil {
@@ -513,7 +511,7 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 	if next.resuming && next.complete && len(next.changes) != 0 {
 		full = false
 	}
-	work := &ManagedSizeWork{Path: selected, version: next.version, full: full}
+	work := &ManagedSizeWork{Path: selected.Root, version: next.version, full: full}
 	for p := range next.changes {
 		work.changes = append(work.changes, p)
 	}

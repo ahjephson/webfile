@@ -233,6 +233,7 @@ func TestJobActionsUseTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
 		{http.MethodGet, "/api/fs/jobs/suspension"},
 		{http.MethodPut, "/api/fs/jobs/suspension"},
 		{http.MethodGet, "/api/fs/jobs/managed-sizes"},
+		{http.MethodGet, "/api/fs/jobs/managed-sizes/schedule"},
 		{http.MethodPut, "/api/fs/jobs/managed-sizes"},
 		{http.MethodDelete, "/api/fs/jobs/managed-sizes?path=/Files/media"},
 		{http.MethodPost, "/api/fs/jobs/thumbnail-scan"},

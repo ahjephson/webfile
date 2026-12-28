@@ -131,6 +131,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fs/jobs/suspension", s.maintenanceSuspension)
 	s.mux.HandleFunc("PUT /api/fs/jobs/suspension", s.setMaintenanceSuspension)
 	s.mux.HandleFunc("GET /api/fs/jobs/managed-sizes", s.managedSizes)
+	s.mux.HandleFunc("GET /api/fs/jobs/managed-sizes/schedule", s.managedSizeSchedule)
 	s.mux.HandleFunc("PUT /api/fs/jobs/managed-sizes", s.setManagedSizes)
 	s.mux.HandleFunc("DELETE /api/fs/jobs/managed-sizes", s.stopManagingSize)
 	s.mux.HandleFunc("DELETE /api/fs/thumbnails/jobs/{id}", s.cancelThumbnailJob)
