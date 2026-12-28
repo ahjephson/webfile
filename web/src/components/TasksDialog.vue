@@ -12,7 +12,7 @@ import { api, ApiError } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
 import { compareThumbnailTimestamps } from '@/composables/useThumbnailJobs'
-import type { JobHistoryRef, FileOperation, MaintenanceSuspension, ManagedSizeScheduledJob, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
+import type { JobHistoryRef, FileOperation, MaintenanceSuspension, ManagedSizeScheduledCheck, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, isMaintenanceJob, operationLabel, operationStateLabel } from '@/utils/workItems'
 
 type Tab = 'history' | 'jobs' | 'sizes'
@@ -146,17 +146,17 @@ async function toggleSuspension(worker: keyof MaintenanceSuspension) {
 }
 
 const view = computed(() => activeTab.value === 'history' ? state.value.history : state.value.jobs)
-const sizeSchedule = ref<ManagedSizeScheduledJob[]>([])
+const sizeSchedule = ref<ManagedSizeScheduledCheck[]>([])
 const sizeScheduleError = ref(false)
-const activeManagedRoots = computed(() => props.operations
-  .filter(operation => operation.kind === 'refresh_folder_sizes' && isActiveOperation(operation))
-  .flatMap(operation => operation.sources ?? []))
+const activeSizeJobs = computed(() => props.operations
+  .filter(operation => operation.kind === 'refresh_folder_sizes' && isActiveOperation(operation)))
 const showSizeSchedule = computed(() => activeTab.value === 'jobs' && (view.value.filter === 'all' || view.value.filter === 'active'))
-const matchingScheduledJobs = computed(() => {
+const matchingScheduledChecks = computed(() => {
   if (!showSizeSchedule.value) return []
   const match = view.value.query.trim().toLocaleLowerCase(searchLocale)
-  return sizeSchedule.value.filter(job => !activeManagedRoots.value.includes(job.root) &&
-    `Refresh folder sizes ${job.root}`.toLocaleLowerCase(searchLocale).includes(match))
+  const current = new Set(activeSizeJobs.value.map(job => job.folder_check?.folder))
+  return sizeSchedule.value.filter(check => !current.has(check.path) &&
+    `Refresh folder sizes ${check.path}`.toLocaleLowerCase(searchLocale).includes(match))
 })
 const failures = ref<ThumbnailFailure[]>([])
 const checkedFailureVersions = ref(new Set<string>())
@@ -573,9 +573,9 @@ watch([() => props.visible, () => props.workerScope, managedSizesEnabled, showSi
     if (loading || request.signal.aborted) return
     loading = true
     try {
-      const jobs = await api.managedSizeSchedule(scope, request.signal)
+      const checks = await api.managedSizeSchedule(scope, request.signal)
       if (!request.signal.aborted) {
-        sizeSchedule.value = jobs
+        sizeSchedule.value = checks
         sizeScheduleError.value = false
       }
     } catch (error) {
@@ -587,7 +587,7 @@ watch([() => props.visible, () => props.workerScope, managedSizesEnabled, showSi
       loading = false
     }
   }
-  const stop = watch(() => activeManagedRoots.value.join('\n'), refresh, { immediate: true })
+  const stop = watch(() => activeSizeJobs.value.map(job => job.id).join('\n'), refresh, { immediate: true })
   const interval = setInterval(refresh, 5000)
   onCleanup(() => {
     stop()
@@ -788,17 +788,17 @@ function statusClass(row: Row) {
         <div :key="activeTab" ref="list" class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
           :class="{ 'hidden sm:block': selected && view.detail }" :aria-label="activeTab === 'history' ? 'Task history results' : 'Job results'"
           role="region" tabindex="-1" @scroll.passive="saveScroll">
-          <section v-if="matchingScheduledJobs.length" aria-label="Upcoming folder-size jobs" class="space-y-2 border-b border-zinc-800 px-3 py-3">
-            <h3 class="text-xs font-medium text-zinc-500">Upcoming folder-size jobs</h3>
+          <section v-if="matchingScheduledChecks.length" aria-label="Upcoming folder-size checks" class="space-y-2 border-b border-zinc-800 px-3 py-3">
+            <h3 class="text-xs font-medium text-zinc-500">Upcoming folder-size checks</h3>
             <ol class="space-y-2 text-sm">
-              <li v-for="job in matchingScheduledJobs" :key="job.root" class="flex flex-wrap items-baseline justify-between gap-x-3">
-                <span class="min-w-0 break-words">{{ job.root }}</span>
-                <time :datetime="job.due_at" class="text-xs text-zinc-500">{{ Date.parse(job.due_at) <= clock ? 'Due now' : dateTime.format(new Date(job.due_at)) }}</time>
+              <li v-for="check in matchingScheduledChecks" :key="check.path" class="flex flex-wrap items-baseline justify-between gap-x-3">
+                <span class="min-w-0 break-words">{{ check.path }}</span>
+                <time :datetime="check.due_at" class="text-xs text-zinc-500">{{ Date.parse(check.due_at) <= clock ? 'Due now' : dateTime.format(new Date(check.due_at)) }}</time>
               </li>
             </ol>
           </section>
-          <p v-if="sizeScheduleError && showSizeSchedule" class="px-3 py-3 text-sm text-zinc-500" role="status">Could not load upcoming folder-size jobs.</p>
-          <p v-if="!rows.length && !matchingScheduledJobs.length" class="p-5 text-sm text-zinc-500">
+          <p v-if="sizeScheduleError && showSizeSchedule" class="px-3 py-3 text-sm text-zinc-500" role="status">Could not load upcoming folder-size checks.</p>
+          <p v-if="!rows.length && !matchingScheduledChecks.length" class="p-5 text-sm text-zinc-500">
             {{ activeTab === 'jobs' && loadingFailures ? 'Loading jobs…' : view.query || view.filter !== 'all' ? 'No matches.' : activeTab === 'history' ? 'No file task history yet.' : 'No jobs to show.' }}
           </p>
           <button v-for="row in rows" :key="row.key" type="button"

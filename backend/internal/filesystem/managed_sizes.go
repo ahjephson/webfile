@@ -111,6 +111,7 @@ type ManagedSizeQueueStore interface {
 	NextManagedSizeFolder(context.Context, string, time.Time) (foldersizecache.CheckFolder, error)
 	NextManagedSizeFolders(context.Context, string, time.Time, int) ([]foldersizecache.CheckFolder, error)
 	NextManagedSizeDue(context.Context, string) (time.Time, error)
+	ManagedSizeFolderSchedule(context.Context, string, string, int) ([]foldersizecache.ScheduledCheck, error)
 	SaveManagedSizeBatch(context.Context, string, foldersizecache.CheckBatch) error
 	ManagedSizeDiagnosticsCheckedSince(context.Context, string, int64) (bool, error)
 	ManagedSizeMissingFolders(context.Context, string, []string) (map[string]bool, error)
@@ -500,7 +501,7 @@ func (s *Service) nextManagedSize(now time.Time) *ManagedSizeWork {
 			}
 		}
 		candidate := root.candidate(p)
-		if next == nil || compareManagedSizeCandidates(candidate, selected, now) < 0 {
+		if next == nil || compareManagedSizeCandidates(candidate, selected) < 0 {
 			selected, next = candidate, root
 		}
 	}

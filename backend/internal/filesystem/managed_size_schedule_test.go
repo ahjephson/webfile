@@ -1,50 +1,70 @@
 package filesystem
 
 import (
-	"slices"
 	"testing"
 	"time"
+
+	"webfile/internal/foldersizecache"
 )
 
-func TestManagedSizeScheduleListsTheNextFiveJobsBeforeTheyStart(t *testing.T) {
-	service, _ := testService(t)
-	now := time.Now()
-	m := &service.managedSizes
-	m.enabled.Store(true)
-	m.roots = map[string]*managedSizeRoot{
-		"/Files/active":   {due: now.Add(-time.Hour), work: &ManagedSizeWork{}},
-		"/Files/changed":  {due: now.Add(-time.Minute), changes: map[string]struct{}{"/Files/changed": {}}},
-		"/Files/periodic": {due: now.Add(-2 * time.Minute)},
-		"/Files/alpha":    {due: now.Add(time.Hour)},
-		"/Files/beta":     {due: now.Add(time.Hour)},
-		"/Files/later":    {due: now.Add(2 * time.Hour), changes: map[string]struct{}{"/Files/later": {}}},
-		"/Files/last":     {due: now.Add(3 * time.Hour)},
+func TestManagedSizeScheduleListsFiveSubfoldersUnderOneManagedRoot(t *testing.T) {
+	disk := t.TempDir()
+	for _, folder := range []string{"changed", "periodic", "albums", "films", "photos", "series", "later-change"} {
+		writeManagedQueueFile(t, disk, folder+"/sample", 1)
 	}
-	assertSchedule := func(want []string) {
+	service, manager, save := openManagedQueueTest(t, disk, t.TempDir(), true)
+	defer closeManagedQueueTest(t, service, manager)
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+
+	now := time.Now()
+	dueTimes := map[string]time.Time{
+		"changed": now.Add(-time.Minute), "periodic": now.Add(-2 * time.Minute), "albums": now.Add(time.Hour),
+		"films": now.Add(2 * time.Hour), "photos": now.Add(3 * time.Hour), "series": now.Add(4 * time.Hour), "later-change": now.Add(5 * time.Hour),
+	}
+	for name, due := range dueTimes {
+		path := queuedTestScope + "/" + name
+		if err := manager.SaveManagedSizeBatch(t.Context(), queuedTestScope, foldersizecache.CheckBatch{Folder: path, NextDue: due}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"changed", "later-change"} {
+		if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, queuedTestScope+"/"+name+"/sample", dueTimes[name]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service.managedSizes.roots[queuedTestScope].due = dueTimes["periodic"]
+
+	assertSchedule := func(want ...string) {
 		t.Helper()
-		jobs, err := service.ManagedSizeSchedule(t.Context(), now)
+		checks, err := service.ManagedSizeSchedule(t.Context(), now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var roots []string
-		for _, job := range jobs {
-			roots = append(roots, job.Root)
-			if !job.DueAt.Equal(m.roots[job.Root].due) {
-				t.Fatalf("unexpected due time for %s: %s", job.Root, job.DueAt)
+		if len(checks) != len(want) {
+			t.Fatalf("schedule = %+v, want folders %v", checks, want)
+		}
+		for i, folder := range want {
+			if check := checks[i]; check.Path != queuedTestScope+"/"+folder || !check.DueAt.Equal(dueTimes[folder]) {
+				t.Fatalf("check %d = %+v, want %s at %s", i, check, folder, dueTimes[folder])
 			}
 		}
-		if !slices.Equal(roots, want) {
-			t.Fatalf("schedule = %v, want %v", roots, want)
-		}
 	}
-	assertSchedule([]string{"/Files/changed", "/Files/periodic", "/Files/alpha", "/Files/beta", "/Files/later"})
+	assertSchedule("changed", "periodic", "albums", "films", "photos")
 	work := service.nextManagedSize(now)
-	if work == nil || work.Path != "/Files/changed" {
-		t.Fatalf("scheduler chose a different job: %+v", work)
+	if work == nil {
+		t.Fatal("refresh did not start")
 	}
-	assertSchedule([]string{"/Files/periodic", "/Files/alpha", "/Files/beta", "/Files/later", "/Files/last"})
-	m.enabled.Store(false)
-	assertSchedule(nil)
+	first, err := manager.NextManagedSizeFolder(t.Context(), work.Path, now)
+	if err != nil || first.Path != queuedTestScope+"/changed" {
+		t.Fatalf("preview disagreed with the worker: %+v, %v", first, err)
+	}
+	scan := managedSizeScan{service: service, work: work}
+	if err := scan.setCurrent(first.Path); err != nil {
+		t.Fatal(err)
+	}
+	assertSchedule("periodic", "albums", "films", "photos", "series")
+	service.managedSizes.enabled.Store(false)
+	assertSchedule()
 }
 
 func TestManagedSizeScheduleReadsPersistedDueTimesBeforeStartup(t *testing.T) {
@@ -60,14 +80,14 @@ func TestManagedSizeScheduleReadsPersistedDueTimesBeforeStartup(t *testing.T) {
 	if err := manager.EnsureManagedSizeQueue(t.Context(), overdue, "overdue", now.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := service.ManagedSizeSchedule(t.Context(), now)
+	checks, err := service.ManagedSizeSchedule(t.Context(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	gate := service.managedSizes.roots[overdue].due
-	if len(jobs) != 2 || jobs[0].Root != overdue || !jobs[0].DueAt.Equal(gate) ||
-		jobs[1].Root != queuedTestScope || !jobs[1].DueAt.Equal(future) {
-		t.Fatalf("unexpected restored schedule: %+v", jobs)
+	if len(checks) != 2 || checks[0].Path != overdue || !checks[0].DueAt.Equal(gate) ||
+		checks[1].Path != queuedTestScope || !checks[1].DueAt.Equal(future) {
+		t.Fatalf("unexpected restored schedule: %+v", checks)
 	}
 	if work := service.nextManagedSize(now); work != nil {
 		t.Fatalf("reading the schedule should not release the startup gate: %+v", work)

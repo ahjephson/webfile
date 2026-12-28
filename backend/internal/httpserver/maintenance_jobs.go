@@ -178,12 +178,12 @@ func (s *Server) managedSizes(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) managedSizeSchedule(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	jobs, err := s.files.ManagedSizeSchedule(r.Context(), time.Now())
+	checks, err := s.files.ManagedSizeSchedule(r.Context(), time.Now())
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, jobs)
+	writeJSON(w, http.StatusOK, checks)
 }
 
 func legacySizeWarnings(job operations.Operation) []string {

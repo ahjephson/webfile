@@ -10,6 +10,12 @@ type CheckFolder struct {
 	Unchecked  bool
 }
 
+type ScheduledCheck struct {
+	Path     string
+	DueAt    time.Time
+	Priority bool
+}
+
 type CheckBatch struct {
 	Generation    string
 	Folder        string

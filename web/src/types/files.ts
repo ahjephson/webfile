@@ -18,8 +18,8 @@ export interface ManagedSizeSettings {
   roots: string[]
 }
 
-export interface ManagedSizeScheduledJob {
-  root: string
+export interface ManagedSizeScheduledCheck {
+  path: string
   due_at: string
 }
 

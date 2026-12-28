@@ -135,6 +135,35 @@ FROM managed_size_queue WHERE root=? AND attached=1 AND priority=? AND due<=? OR
 	return folders, nil
 }
 
+func (m *Manager) ManagedSizeFolderSchedule(ctx context.Context, root, current string, limit int) ([]foldersizecache.ScheduledCheck, error) {
+	// Read a bounded number of rows per priority from the schedule index.
+	// Keep future checks in the result without loading scan checkpoints.
+	rows, err := m.store.db.QueryContext(ctx, `SELECT path, due, priority FROM (
+    SELECT path, due, priority FROM managed_size_queue
+    WHERE root=? AND attached=1 AND priority=1 AND path<>? ORDER BY due, path LIMIT ?
+)
+UNION ALL
+SELECT path, due, priority FROM (
+    SELECT path, due, priority FROM managed_size_queue
+    WHERE root=? AND attached=1 AND priority=0 AND path<>? ORDER BY due, path LIMIT ?
+)`, root, current, limit, root, current, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var checks []foldersizecache.ScheduledCheck
+	for rows.Next() {
+		var check foldersizecache.ScheduledCheck
+		var due int64
+		if err := rows.Scan(&check.Path, &due, &check.Priority); err != nil {
+			return nil, err
+		}
+		check.DueAt = time.Unix(0, due)
+		checks = append(checks, check)
+	}
+	return checks, rows.Err()
+}
+
 func (m *Manager) NextManagedSizeDue(ctx context.Context, root string) (time.Time, error) {
 	var earliest time.Time
 	for _, priority := range []int{1, 0} {

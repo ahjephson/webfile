@@ -2,35 +2,37 @@ import { expect, test, type WebSocketRoute } from '@playwright/test'
 import { openJobs, selectTask, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
-test('lists upcoming folder-size jobs before they start and fills the next spot', async ({ page }) => {
-  const roots = ['Media', 'Documents', 'Photos', 'Backups', 'Projects', 'Archive'].map(folder => `/Files/${folder}`)
+test('lists the next five folder-size checks from one tracked root in Jobs', async ({ page }) => {
+  const root = '/Files/Media'
+  const folders = ['Albums', 'Films', 'Music', 'Photos', 'Projects', 'Archive'].map(folder => `${root}/${folder}`)
   const now = Date.now()
-  const jobs = roots.map((root, index) => ({ root, due_at: new Date(now + (index - 1) * 60_000).toISOString() }))
-  let schedule = jobs.slice(0, 5)
+  const checks = folders.map((path, index) => ({ path, due_at: new Date(now + (index - 1) * 60_000).toISOString() }))
+  let schedule = checks.slice(0, 5)
   let socket: WebSocketRoute | undefined
   await page.setViewportSize({ width: 360, height: 720 })
   await page.routeWebSocket('**/api/fs/ws', route => { socket = route })
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
-  await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots } }))
+  await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: [root] } }))
   await page.route('**/api/fs/jobs/managed-sizes/schedule', route => route.fulfill({ json: schedule }))
   await page.goto('/')
   const dialog = await openJobs(page)
-  const upcoming = dialog.getByRole('region', { name: 'Upcoming folder-size jobs' })
+  const upcoming = dialog.getByRole('region', { name: 'Upcoming folder-size checks' })
   const paths = upcoming.getByRole('listitem').locator('span')
-  await expect(paths).toHaveText(roots.slice(0, 5))
+  await expect(paths).toHaveText(folders.slice(0, 5))
   await expect(upcoming.getByRole('listitem').first()).toContainText('Due now')
-  await expect(upcoming.locator('time').last()).toHaveAttribute('datetime', jobs[4].due_at)
+  await expect(upcoming.locator('time').last()).toHaveAttribute('datetime', checks[4].due_at)
   await expect(taskRow(dialog, 'Refresh folder sizes Media')).toHaveCount(0)
 
   await expect.poll(() => !!socket).toBe(true)
-  schedule = jobs.slice(1)
+  schedule = checks.slice(1)
   const timestamp = new Date().toISOString()
   socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
-    id: 'refresh-media', kind: 'refresh_folder_sizes', state: 'running', sources: [roots[0]],
+    id: 'refresh-media', kind: 'refresh_folder_sizes', state: 'running', sources: [root],
+    folder_check: { folder: folders[0], reason: 'periodic' },
     started_at: timestamp, updated_at: timestamp,
   } }))
   await expect(taskRow(dialog, 'Refresh folder sizes Media')).toBeVisible()
-  await expect(paths).toHaveText(roots.slice(1))
+  await expect(paths).toHaveText(folders.slice(1))
   await dialog.getByRole('button', { name: 'Task history', exact: true }).click()
   await expect(upcoming).toHaveCount(0)
 })
