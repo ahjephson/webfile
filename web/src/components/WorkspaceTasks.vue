@@ -9,6 +9,7 @@ import { api, ApiError } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useExplorerWorkspace } from '@/composables/useExplorerWorkspace'
 import { canDiscardUpload, useFileOperations } from '@/composables/useFileOperations'
+import { useTaskNotifications } from '@/composables/useTaskNotifications'
 import type { ConflictDecision, FileOperation, JobHistoryRef, VideoThumbnailJob } from '@/types/files'
 import { downloadURL } from '@/utils/download'
 import { isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
@@ -17,6 +18,7 @@ const props = defineProps<{ username: string; elevated: boolean; workerScope: st
 const emit = defineEmits<{ refreshSession: [] }>()
 const workspace = useExplorerWorkspace()
 const toast = useToast()
+const notifyTask = useTaskNotifications()
 const confirm = useAppConfirm()
 const activePane = computed(() => workspace.panes.get(workspace.activePane.value))
 const operationsVisible = workspace.operationsVisible
@@ -318,12 +320,12 @@ function showOperationTerminalToast(operation: FileOperation) {
   if (operation.state === 'completed') {
     const incompleteTransfer = ['copy', 'move', 'undo_move'].includes(operation.kind) &&
       (operation.skipped_sources?.length || operation.diagnostics?.some(item => item.warning))
-    toast.add({ severity: incompleteTransfer ? 'warn' : 'success',
+    notifyTask({ severity: incompleteTransfer ? 'warn' : 'success',
       summary: `${operationLabel(operation.kind)} ${incompleteTransfer ? 'completed with warnings' : 'complete'}`,
       detail: operation.message || undefined, life: incompleteTransfer ? 6000 : 2500 })
   } else if (operation.state === 'failed') {
     if (operation.kind === 'upload' && !workspace.claimUploadFailureNotice(operation.attempt_id, operation.error)) return
-    toast.add({ severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
+    notifyTask({ severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
   }
 }
 

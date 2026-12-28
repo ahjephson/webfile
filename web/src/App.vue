@@ -10,11 +10,13 @@ import { useToast } from 'primevue/usetoast'
 import ExplorerWorkspace from '@/components/ExplorerWorkspace.vue'
 import LoginView from '@/components/LoginView.vue'
 import ElevationDialog from '@/components/ElevationDialog.vue'
+import { provideTaskNotifications } from '@/composables/useTaskNotifications'
 import { api, ApiError, type SessionStatus } from '@/api/client'
 import { appPath } from '@/base'
 
 const session = ref<SessionStatus | null>(null)
 const toast = useToast()
+const taskNotifications = provideTaskNotifications()
 const checking = ref(true)
 const loginBusy = ref(false)
 const loginError = ref('')
@@ -175,7 +177,7 @@ function requestElevation() {
 
 <template>
   <main class="h-full bg-zinc-950 text-zinc-100">
-    <Toast position="bottom-right" :close-button-props="{ autofocus: false }" />
+    <Toast position="bottom-right" :close-button-props="{ autofocus: false }" @close="taskNotifications.onClose" />
     <ConfirmDialog />
 
     <div v-if="checking" class="grid h-full place-items-center">

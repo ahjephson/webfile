@@ -9,6 +9,39 @@ const task = (id: string, state: string, updated = 1) => ({ id, kind: 'upload', 
   progress_done: 1, progress_total: 10, progress_unit: 'bytes', cancellable: state === 'running',
   started_at: '2000-01-01T00:00:00Z', updated_at: `2000-01-01T00:00:00.00000${updated}Z` })
 
+test('bursts of task notifications update one toast and keep failure details visible', async ({ page }) => {
+  await page.clock.install()
+  const realtime = await taskFolder(page)
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
+  await page.goto('/#path=%2Fdocs')
+  await expect.poll(realtime.connected).toBe(true)
+  const report = (operation: Record<string, unknown>) => realtime.send({ type: 'operation-updated', operation })
+  const toast = page.locator('.p-toast').getByRole('alert')
+
+  report({ ...task('first-archive', 'completed'), kind: 'extract', message: 'Extracted files' })
+  await expect(toast.getByText('Extract complete', { exact: true })).toBeVisible()
+  await toast.evaluate(element => element.setAttribute('data-test-instance', 'original'))
+
+  for (let index = 0; index < 10; index++) {
+    report({ ...task(`archive-${index}`, 'completed'), kind: 'extract', message: 'Extracted files' })
+  }
+  report({ ...task('failed-copy', 'failed'), kind: 'copy', error: 'Disk full' })
+  await expect(toast).toHaveCount(1)
+  await expect(toast).toContainText('12 task notifications')
+  await expect(toast).toHaveAttribute('data-test-instance', 'original')
+  await expect(toast).toContainText('11 × Extract complete')
+  await expect(toast).toContainText('Copy failed. Disk full')
+  await page.clock.fastForward(2_600)
+  await expect(toast).toContainText('Copy failed. Disk full')
+
+  await toast.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(toast).toHaveCount(0)
+  report({ ...task('another-copy', 'completed'), kind: 'copy', message: 'Copied files' })
+  await expect(toast.getByText('Copy complete', { exact: true })).toBeVisible()
+  await page.clock.fastForward(3_000)
+  await expect(toast).toHaveCount(0)
+})
+
 test('expired partial uploads show restart guidance and can be removed from history', async ({ page }) => {
   const error = 'The partial upload expired. Select the file again to start over.'
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [
@@ -345,9 +378,9 @@ async function taskFolder(page: Page) {
   await page.route('**/api/preferences', route => route.fulfill({ json: { view_mode: 'list' } }))
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/docs', entries: [] } }))
   await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: [] } }))
-  let send = (_message: unknown) => {}
+  let send: ((message: unknown) => void) | undefined
   await page.routeWebSocket('**/api/fs/ws', socket => { send = message => socket.send(JSON.stringify(message)) })
-  return { send: (message: unknown) => send(message) }
+  return { connected: () => !!send, send: (message: unknown) => send?.(message) }
 }
 
 test('manual folder size completion updates the tracked ancestor in an open listing', async ({ page }) => {
