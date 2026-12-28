@@ -58,8 +58,11 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 		rec.op.Phase = "queued"
 		rec.op.Message = "Queued"
 		resetTransferRate(rec)
+		rec.op.advanceUpdatedAt(time.Now())
 		m.releaseSlotLocked(id, kind, early, true)
 		m.refreshQueuePositionsLocked()
+		m.persistLocked(rec, true)
+		m.broadcastLocked(rec.op)
 		m.scheduleLocked()
 		m.mu.Unlock()
 		return
@@ -297,7 +300,6 @@ func (m *Manager) interruptTasksLocked(keepTransfers bool, reason, message strin
 		if rec.op.State == StateQueued || rec.op.State == StateAwaitingInput && rec.cancel == nil {
 			m.releaseUnstartedTaskLocked(rec)
 			rec.op.interrupt(now, reason, message)
-			rec.op.QueuePosition = 0
 			m.persistLocked(rec, true)
 			m.broadcastLocked(rec.op)
 		} else if rec.cancel != nil && activeState(rec.op.State) {
@@ -362,5 +364,6 @@ func (op *Operation) interrupt(now time.Time, reason, message string) {
 	op.Phase = "interrupted"
 	op.Message = message
 	op.Cancellable = false
+	op.QueuePosition = 0
 	op.FinishedAt = timePointer(op.advanceUpdatedAt(now))
 }

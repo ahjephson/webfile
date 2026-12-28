@@ -243,6 +243,7 @@ func (m *Manager) removeFromQueueLocked(id string) {
 
 func (m *Manager) refreshQueuePositionsLocked() {
 	positions := make(map[bool]int, 2)
+	changed := false
 	for _, id := range m.queue {
 		rec := m.records[id]
 		if rec == nil || rec.op.State != StateQueued {
@@ -254,9 +255,15 @@ func (m *Manager) refreshQueuePositionsLocked() {
 		if rec.op.QueuePosition == position {
 			continue
 		}
+		// Newly queued tasks carry their position in their own state update.
+		changed = changed || rec.op.QueuePosition != 0
 		rec.op.QueuePosition = position
-		rec.op.advanceUpdatedAt(time.Now())
-		m.persistLocked(rec, false)
-		m.broadcastLocked(rec.op)
+	}
+	// Queue positions are live scheduler metadata. The queue is not resumed
+	// from history, so shifting it needs neither SQLite writes nor state events.
+	if changed {
+		for _, sub := range m.subs {
+			signalTaskUpdate(sub.queueChanged)
+		}
 	}
 }

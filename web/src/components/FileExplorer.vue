@@ -290,6 +290,7 @@ const {
   elevatedWorkInProgress,
   elevationScope,
   load: loadOperations,
+  requestReconciliation,
   update: updateOperation,
   start: startFileOperation,
   startExtractions,
@@ -312,6 +313,9 @@ const {
     }, 120)
   },
   onOperation: updateOperation,
+  onOperationsInvalidated: reason => {
+    if (reason === 'overflow' || workspace.operationsVisible.value || workspace.tasksVisible.value) requestReconciliation()
+  },
   onThumbnailJob: workspace.thumbnails.update,
   onManagedSizes: (scope, paths) => {
     if (!props.paneVisible) return

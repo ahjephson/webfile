@@ -595,6 +595,81 @@ func TestQueuedTasksCanBeReordered(t *testing.T) {
 	}
 }
 
+func TestLargeQueuePositionsDoNotCrowdOutTaskCompletions(t *testing.T) {
+	manager := New(100)
+	defer manager.Close(t.Context())
+	release := make(chan struct{})
+	first := manager.Start("extract", nil, "", func(ctx context.Context, _ Reporter) error {
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	block := func(ctx context.Context, _ Reporter) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	next := manager.Start("extract", nil, "", block)
+	var last Operation
+	for range 398 {
+		last = manager.Start("extract", nil, "", block)
+	}
+	if last.QueuePosition != 399 {
+		t.Fatalf("last archive has queue position %d, want 399", last.QueuePosition)
+	}
+	updates, queueChanged, overflow, unsubscribe := manager.SubscribeRealtime()
+	defer unsubscribe()
+
+	close(release)
+	waitForState(t, manager, next.ID, StateRunning)
+	select {
+	case completed := <-updates:
+		if completed.ID != first.ID || completed.State != StateCompleted {
+			t.Fatalf("expected the first archive's completion, got %s (%s)", completed.ID, completed.State)
+		}
+	default:
+		t.Fatal("missing completion event")
+	}
+	select {
+	case started := <-updates:
+		if started.ID != next.ID || started.State != StateRunning {
+			t.Fatalf("expected the next archive to start, got %s (%s)", started.ID, started.State)
+		}
+	default:
+		t.Fatal("missing next archive's start event")
+	}
+	if len(updates) != 0 || len(overflow) != 0 || len(queueChanged) != 1 {
+		t.Fatalf("expected a single queue invalidation, got %d task updates, %d overflow signals and %d queue signals",
+			len(updates), len(overflow), len(queueChanged))
+	}
+	if current, _ := manager.Get(last.ID); current.QueuePosition != 398 {
+		t.Fatalf("last archive's live queue position = %d, want 398", current.QueuePosition)
+	}
+}
+
+func TestTaskSubscriberSignalsOverflow(t *testing.T) {
+	manager := New(100)
+	defer manager.Close(t.Context())
+	updates, _, overflow, unsubscribe := manager.SubscribeRealtime()
+	defer unsubscribe()
+	manager.mu.Lock()
+	for index := range cap(updates) + 10 {
+		manager.broadcastLocked(Operation{ID: fmt.Sprint(index), State: StateCompleted})
+	}
+	manager.mu.Unlock()
+	select {
+	case <-overflow:
+	default:
+		t.Fatal("subscriber was not notified of dropped task updates")
+	}
+	if len(overflow) != 0 || len(updates) != cap(updates) {
+		t.Fatalf("expected bounded updates and one coalesced overflow signal, got %d updates and %d more signals",
+			len(updates), len(overflow))
+	}
+}
+
 func TestQueuedTaskCanBeCancelledWithoutRunning(t *testing.T) {
 	manager := newManager(nil, 10, 1)
 	firstStarted := make(chan struct{})

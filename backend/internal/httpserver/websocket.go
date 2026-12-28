@@ -81,7 +81,7 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	opEvents, cancelOps := s.ops.Subscribe()
+	opEvents, queueChanges, opOverflow, cancelOps := s.ops.SubscribeRealtime()
 	defer cancelOps()
 	thumbnailEvents, cancelThumbnails := s.files.SubscribeVideoThumbnails()
 	defer cancelThumbnails()
@@ -174,6 +174,24 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{Type: "operation-updated", Operation: &operation}); err != nil {
+				return
+			}
+
+		case _, ok := <-queueChanges:
+			if !ok {
+				queueChanges = nil
+				continue
+			}
+			if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{Type: "operations-invalidated", Reason: "queue"}); err != nil {
+				return
+			}
+
+		case _, ok := <-opOverflow:
+			if !ok {
+				opOverflow = nil
+				continue
+			}
+			if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{Type: "operations-invalidated", Reason: "overflow"}); err != nil {
 				return
 			}
 

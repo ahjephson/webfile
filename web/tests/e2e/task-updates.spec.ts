@@ -42,6 +42,53 @@ test('bursts of task notifications update one toast and keep failure details vis
   await expect(toast).toHaveCount(0)
 })
 
+test('a large queue recovers dropped task updates without waiting for the next poll', async ({ page }) => {
+  const realtime = await taskFolder(page)
+  const archive = (index: number, finished = false) => ({
+    ...task(`archive-${index}`, finished ? 'completed' : index === 0 ? 'running' : 'queued', finished ? 2 : 1),
+    kind: 'extract', queue_position: finished || index === 0 ? 0 : index,
+  })
+  let queue = Array.from({ length: 400 }, (_, index) => archive(index))
+  let requests = 0
+  await page.route('**/api/fs/operations', route => {
+    requests++
+    return route.fulfill({ json: { operations: queue } })
+  })
+  await page.goto('/#path=%2Fdocs')
+  await expect.poll(realtime.connected).toBe(true)
+  const badge = page.getByRole('button', { name: 'Open tasks', exact: true }).locator('.p-badge')
+  await expect(badge).toHaveText('400')
+  await page.waitForLoadState('networkidle')
+  const initialRequests = requests
+
+  queue[0] = archive(0, true)
+  realtime.send({ type: 'operation-updated', operation: queue[0] })
+  await expect(badge).toHaveText('399')
+  for (const index of [1, 2, 3]) queue[index] = archive(index, true)
+  for (let index = 0; index < 12; index++) {
+    realtime.send({ type: 'operations-invalidated', reason: 'overflow' })
+  }
+  await expect(badge).toHaveText('396', { timeout: 2_000 })
+  expect(requests).toBe(initialRequests + 1)
+})
+
+test('an open task drawer refreshes queue positions from a single invalidation', async ({ page }) => {
+  const realtime = await taskFolder(page)
+  const waiting = [1, 2].map(index => ({
+    ...task(`archive-${index}`, 'queued'), kind: 'extract', queue_position: index, cancellable: true,
+  }))
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: waiting } }))
+  await page.goto('/#path=%2Fdocs')
+  await expect.poll(realtime.connected).toBe(true)
+  await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
+  const moveFirst = page.getByRole('button', { name: 'Move Extract archive-1.txt up', exact: true })
+  await expect(moveFirst).toBeDisabled()
+  waiting[0].queue_position = 2
+  waiting[1].queue_position = 1
+  realtime.send({ type: 'operations-invalidated', reason: 'queue' })
+  await expect(moveFirst).toBeEnabled({ timeout: 2_000 })
+})
+
 test('expired partial uploads show restart guidance and can be removed from history', async ({ page }) => {
   const error = 'The partial upload expired. Select the file again to start over.'
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [

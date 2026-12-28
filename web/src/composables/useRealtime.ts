@@ -8,6 +8,7 @@ type ServerMessage =
   | { type: 'unsubscribed' }
   | { type: 'directory-invalidated'; path: string; reason?: string; at?: string }
   | { type: 'operation-updated'; operation: FileOperation }
+  | { type: 'operations-invalidated'; reason: 'queue' | 'overflow' }
   | { type: 'thumbnail-job-updated'; thumbnail_job: VideoThumbnailJob }
   | { type: 'managed-sizes-updated'; managed_sizes: { scope: string; paths?: string[] } }
   | { type: 'error'; path?: string; code?: string; message?: string }
@@ -15,6 +16,7 @@ type ServerMessage =
 export function useRealtime(options: {
   onInvalidate: (path: string) => void
   onOperation: (operation: FileOperation) => void
+  onOperationsInvalidated?: (reason: 'queue' | 'overflow') => void
   onThumbnailJob?: (job: VideoThumbnailJob) => void
   onManagedSizes?: (scope: string, paths: string[]) => void
   onConnected?: () => void
@@ -83,6 +85,8 @@ export function useRealtime(options: {
         options.onInvalidate(message.path)
       } else if (message.type === 'operation-updated') {
         options.onOperation(message.operation)
+      } else if (message.type === 'operations-invalidated') {
+        options.onOperationsInvalidated?.(message.reason)
       } else if (message.type === 'thumbnail-job-updated') {
         options.onThumbnailJob?.(message.thumbnail_job)
       } else if (message.type === 'managed-sizes-updated') {

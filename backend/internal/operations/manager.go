@@ -310,7 +310,7 @@ type Manager struct {
 	historyCleanup        func(Operation) error
 	mu                    sync.Mutex
 	records               map[string]*record
-	subs                  map[chan Operation]struct{}
+	subs                  map[chan Operation]taskSubscriber
 	queue                 []string
 	store                 *Store
 	maxKeep               int
@@ -381,7 +381,7 @@ func newManager(store *Store, maxKeep, maxConcurrent int) *Manager {
 	}
 	return &Manager{
 		records:       make(map[string]*record),
-		subs:          make(map[chan Operation]struct{}),
+		subs:          make(map[chan Operation]taskSubscriber),
 		store:         store,
 		maxKeep:       maxKeep,
 		maxConcurrent: maxConcurrent,
@@ -790,9 +790,9 @@ func (m *Manager) SubmitInput(id string, data json.RawMessage) (Operation, error
 	rec.op.Message = "Decision accepted; queued to continue"
 	rec.op.advanceUpdatedAt(time.Now())
 	m.queue = append(m.queue, id)
+	m.refreshQueuePositionsLocked()
 	m.persistLocked(rec, true)
 	m.broadcastLocked(rec.op)
-	m.refreshQueuePositionsLocked()
 	m.scheduleLocked()
 	return cloneOperation(rec.op), nil
 }
@@ -898,9 +898,26 @@ func (m *Manager) RemoveHistory(id string) (bool, error) {
 }
 
 func (m *Manager) Subscribe() (<-chan Operation, func()) {
+	return m.subscribe(taskSubscriber{})
+}
+
+type taskSubscriber struct {
+	queueChanged chan struct{}
+	overflow     chan struct{}
+}
+
+// SubscribeRealtime separates changes to queue positions from task states and
+// lets a lagging subscriber know when it needs a fresh task snapshot.
+func (m *Manager) SubscribeRealtime() (updates <-chan Operation, queueChanged, overflow <-chan struct{}, cancel func()) {
+	sub := taskSubscriber{queueChanged: make(chan struct{}, 1), overflow: make(chan struct{}, 1)}
+	updates, cancel = m.subscribe(sub)
+	return updates, sub.queueChanged, sub.overflow, cancel
+}
+
+func (m *Manager) subscribe(sub taskSubscriber) (<-chan Operation, func()) {
 	ch := make(chan Operation, 32)
 	m.mu.Lock()
-	m.subs[ch] = struct{}{}
+	m.subs[ch] = sub
 	m.mu.Unlock()
 
 	var once sync.Once
@@ -909,6 +926,10 @@ func (m *Manager) Subscribe() (<-chan Operation, func()) {
 			m.mu.Lock()
 			delete(m.subs, ch)
 			close(ch)
+			if sub.queueChanged != nil {
+				close(sub.queueChanged)
+				close(sub.overflow)
+			}
 			m.mu.Unlock()
 		})
 	}
@@ -1010,13 +1031,17 @@ func (m *Manager) persistLocked(rec *record, stateChanged bool) {
 }
 
 func (m *Manager) broadcastLocked(op Operation) {
+	if len(m.subs) == 0 {
+		return
+	}
 	snapshot := cloneOperation(op)
-	for ch := range m.subs {
+	for ch, sub := range m.subs {
 		select {
 		case ch <- snapshot:
 		default:
 			select {
 			case <-ch:
+				signalTaskUpdate(sub.overflow)
 			default:
 			}
 			select {
@@ -1024,6 +1049,13 @@ func (m *Manager) broadcastLocked(op Operation) {
 			default:
 			}
 		}
+	}
+}
+
+func signalTaskUpdate(signal chan struct{}) {
+	select {
+	case signal <- struct{}{}:
+	default:
 	}
 }
 

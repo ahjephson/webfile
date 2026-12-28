@@ -50,8 +50,13 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
   const elevationScope = ref<string>()
   const announcedTerminalStates = new Set<string>()
   let historyRevision = 0
+  let requestNumber = 0
+  let lastAppliedRequest = 0
   let reconciliationTimer: ReturnType<typeof setInterval> | undefined
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
+  let refreshPending = false
   let reconciling = false
+  let disposed = false
   const pendingFailureReports = ref(api.hasPendingUploadFailures())
 
   watch(workerScope, () => {
@@ -63,22 +68,45 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
   // dropped terminal event cannot leave any kind of task pending indefinitely.
   watch(() => !!workerScope() || elevatedWorkInProgress.value || activeOperations.value.length > 0 || operations.value.some(operation => operation.client_failure || operation.undo_available || (operation.elevated && !operation.elevation_ended)) || pendingFailureReports.value, active => {
     if (reconciliationTimer !== undefined) clearInterval(reconciliationTimer)
-    reconciliationTimer = active ? setInterval(async () => {
-      if (reconciling) return
-      reconciling = true
-      try { await load() } finally { reconciling = false }
-    }, 5000) : undefined
+    reconciliationTimer = active ? setInterval(reconcile, 5000) : undefined
   }, { immediate: true })
   onBeforeUnmount(() => {
+    disposed = true
     if (reconciliationTimer !== undefined) clearInterval(reconciliationTimer)
+    if (refreshTimer !== undefined) clearTimeout(refreshTimer)
   })
+
+  function requestReconciliation() {
+    refreshPending = true
+    scheduleRefresh()
+  }
+
+  function scheduleRefresh() {
+    if (!disposed && refreshPending && !reconciling && refreshTimer === undefined) {
+      refreshTimer = setTimeout(reconcile, 250)
+    }
+  }
+
+  async function reconcile() {
+    if (disposed || reconciling) return
+    if (refreshTimer !== undefined) clearTimeout(refreshTimer)
+    refreshTimer = undefined
+    refreshPending = false
+    reconciling = true
+    try { await load() } finally {
+      reconciling = false
+      scheduleRefresh()
+    }
+  }
 
   async function load() {
     const revision = historyRevision
+    const request = ++requestNumber
     const idsBeforeLoad = new Set(operations.value.map(operation => operation.id))
     try {
       const { operations: loaded, elevatedWorkInProgress: inProgress, elevationScope: scope } = await api.operations()
-      if (revision !== historyRevision) return
+      if (disposed || revision !== historyRevision || request < lastAppliedRequest) return
+      lastAppliedRequest = request
       elevatedWorkInProgress.value = inProgress ?? false
       elevationScope.value = scope
       const current = new Map(operations.value.map(operation => [operation.id, operation]))
@@ -189,5 +217,5 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
     )
   }
 
-  return { operations, activeOperations, activeFileTasks, elevatedWorkInProgress, elevationScope, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
+  return { operations, activeOperations, activeFileTasks, elevatedWorkInProgress, elevationScope, load, requestReconciliation, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
 }
