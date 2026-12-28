@@ -109,6 +109,7 @@ type ManagedSizeQueueStore interface {
 	EnsureManagedSizeQueue(context.Context, string, string, time.Time) error
 	MarkManagedSizeChange(context.Context, string, string, time.Time) error
 	NextManagedSizeFolder(context.Context, string, time.Time) (foldersizecache.CheckFolder, error)
+	NextManagedSizeFolders(context.Context, string, time.Time, int) ([]foldersizecache.CheckFolder, error)
 	NextManagedSizeDue(context.Context, string) (time.Time, error)
 	SaveManagedSizeBatch(context.Context, string, foldersizecache.CheckBatch) error
 	ManagedSizeDiagnosticsCheckedSince(context.Context, string, int64) (bool, error)

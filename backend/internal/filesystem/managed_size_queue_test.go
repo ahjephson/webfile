@@ -107,6 +107,52 @@ func requireManagedQueueSize(t testing.TB, service *Service, folder string, size
 	}
 }
 
+func TestManagedQueuePreviewsTheNextFiveDueFolders(t *testing.T) {
+	disk, state := t.TempDir(), t.TempDir()
+	for _, name := range []string{"one", "two", "three", "four", "five", "six", "changed", "future"} {
+		writeManagedQueueFile(t, disk, name+"/video", 1)
+	}
+	service, manager, save := openManagedQueueTest(t, disk, state, true)
+	defer closeManagedQueueTest(t, service, manager)
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+
+	now := time.Now()
+	expected := []string{queuedTestScope + "/changed"}
+	for i, name := range []string{"one", "two", "three", "four", "five", "six"} {
+		folder := queuedTestScope + "/" + name
+		if err := manager.SaveManagedSizeBatch(t.Context(), queuedTestScope, foldersizecache.CheckBatch{
+			Folder: folder, NextDue: now.Add(-time.Minute + time.Duration(i)*time.Second),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		expected = append(expected, folder)
+	}
+	if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, queuedTestScope+"/changed/video", now.Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, queuedTestScope+"/future/video", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	var checked []string
+	runManagedQueueTest(t, service, save, func(progress ManagedSizeProgress) {
+		i := len(checked)
+		if i > 0 && progress.Folder == checked[i-1] {
+			return
+		}
+		if i >= len(expected) || progress.Folder != expected[i] {
+			t.Fatalf("unexpected folder after %v: %q", checked, progress.Folder)
+		}
+		if want := expected[i+1 : min(i+6, len(expected))]; !slices.Equal(progress.Upcoming, want) {
+			t.Fatalf("upcoming after %s = %v, want %v", progress.Folder, progress.Upcoming, want)
+		}
+		checked = append(checked, progress.Folder)
+	})
+	if !slices.Equal(checked, expected) {
+		t.Fatalf("checked %v, want %v", checked, expected)
+	}
+}
+
 func TestManagedQueuePrioritizesChangesAndRollsUpWithoutWalkingSiblings(t *testing.T) {
 	disk, state := t.TempDir(), t.TempDir()
 	writeManagedQueueFile(t, disk, "left/child/video", 6)

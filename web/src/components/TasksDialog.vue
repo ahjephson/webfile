@@ -791,6 +791,13 @@ function statusClass(row: Row) {
                   </div>
                 </template>
               </dl>
+              <section v-if="selected.active && selectedOperation.kind === 'refresh_folder_sizes' && selectedOperation.upcoming_folder_checks?.length"
+                aria-label="Up next" class="space-y-1 text-sm">
+                <h3 class="text-xs text-zinc-500">Up next</h3>
+                <ol class="list-decimal space-y-1 pl-5">
+                  <li v-for="folder in selectedOperation.upcoming_folder_checks" :key="folder" class="break-words">{{ folder }}</li>
+                </ol>
+              </section>
               <p v-if="selected.active && selectedOperation.state !== 'queued'" role="status" class="text-sm">
                 <i v-if="!selectedOperation.paused" class="pi pi-spinner mr-1 motion-safe:animate-spin" aria-hidden="true" />{{ selectedOperation.message || selectedOperation.phase || 'Calculating folder size…' }}
               </p>

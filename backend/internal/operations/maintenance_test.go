@@ -56,11 +56,32 @@ func TestFolderCheckDetailsSurviveJobHistoryReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	check := FolderCheck{Folder: "/Files/media/TV", Reason: "change", Changed: "/Files/media/TV/episode"}
-	job := manager.Start(ManagedSizeJobKind, []string{"/Files/media"}, "", func(_ context.Context, reporter Reporter) error {
-		reporter.Report(ProgressUpdate{Phase: "refreshing", FolderCheck: &check})
-		return nil
+	upcoming := []string{"/Files/media/Films"}
+	reported, finish := make(chan struct{}), make(chan struct{})
+	job := manager.Start(ManagedSizeJobKind, []string{"/Files/media"}, "", func(ctx context.Context, reporter Reporter) error {
+		reporter.Report(ProgressUpdate{Phase: "refreshing", FolderCheck: &check, UpcomingFolderChecks: upcoming})
+		close(reported)
+		select {
+		case <-finish:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	})
+	select {
+	case <-reported:
+	case <-time.After(2 * time.Second):
+		t.Fatal("folder check did not report progress")
+	}
+	live, _ := manager.Get(job.ID)
+	close(finish)
+	if !slices.Equal(live.UpcomingFolderChecks, upcoming) {
+		t.Errorf("upcoming folder checks missing from live job: %+v", live)
+	}
 	waitForState(t, manager, job.ID, StateCompleted)
+	if finished, _ := manager.Get(job.ID); len(finished.UpcomingFolderChecks) != 0 {
+		t.Errorf("completed job still shows upcoming folder checks: %+v", finished)
+	}
 	if err := manager.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +93,9 @@ func TestFolderCheckDetailsSurviveJobHistoryReload(t *testing.T) {
 	stored, ok := reopened.Get(job.ID)
 	if !ok || stored.FolderCheck == nil || *stored.FolderCheck != check {
 		t.Fatalf("folder check details did not survive history reload: %+v", stored)
+	}
+	if len(stored.UpcomingFolderChecks) != 0 {
+		t.Fatalf("upcoming folder checks survived history reload: %+v", stored)
 	}
 }
 

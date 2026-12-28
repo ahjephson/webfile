@@ -214,6 +214,7 @@ export interface FileOperation {
     reason: 'change' | 'discovery' | 'periodic' | 'restart'
     changed?: string
   }
+  upcoming_folder_checks?: string[]
   size_rollup_root?: string
   attempt_id?: string
   client_failure?: boolean

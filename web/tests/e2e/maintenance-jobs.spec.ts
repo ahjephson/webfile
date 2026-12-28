@@ -2,12 +2,13 @@ import { expect, test, type WebSocketRoute } from '@playwright/test'
 import { openJobs, selectTask, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
-test('shows which managed folder is being checked and updates the reason live', async ({ page }) => {
+test('shows the current managed folder and the next five checks in order', async ({ page }) => {
   let socket: WebSocketRoute | undefined
   const job = {
     id: 'folder-refresh', kind: 'refresh_folder_sizes', state: 'running', cancellable: true,
     sources: ['/Files/media'], started_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:01Z',
     folder_check: { folder: '/Files/media/Films', reason: 'restart' },
+    upcoming_folder_checks: ['/Files/media/TV', '/Files/media/Music', '/Files/media/Photos', '/Files/media/Archive', '/Files/media/Podcasts'],
   }
   await page.setViewportSize({ width: 360, height: 720 })
   await page.routeWebSocket('**/api/fs/ws', route => { socket = route })
@@ -20,15 +21,27 @@ test('shows which managed folder is being checked and updates the reason live', 
   await expect(details.getByText('Current folder', { exact: true })).toBeVisible()
   await expect(details.getByText('/Files/media/Films', { exact: true })).toBeVisible()
   await expect(details.getByText('Resuming after restart', { exact: true })).toBeVisible()
+  const upcoming = details.getByRole('region', { name: 'Up next' })
+  await expect(upcoming.getByRole('listitem')).toHaveText(job.upcoming_folder_checks)
   await expect.poll(() => !!socket).toBe(true)
   socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
     ...job, updated_at: '2026-12-20T00:00:02Z',
     folder_check: { folder: '/Files/media/TV', reason: 'change', changed: '/Files/media/TV/episode.mkv' },
+    upcoming_folder_checks: [...job.upcoming_folder_checks.slice(1), '/Files/media/Audiobooks'],
   } }))
   await expect(details.getByText('/Files/media/Films', { exact: true })).toHaveCount(0)
   await expect(details.getByText('/Files/media/TV', { exact: true })).toBeVisible()
   await expect(details.getByText('Change detected', { exact: true })).toBeVisible()
   await expect(details.getByText('/Files/media/TV/episode.mkv', { exact: true })).toBeVisible()
+  await expect(upcoming.getByRole('listitem')).toHaveText([
+    '/Files/media/Music', '/Files/media/Photos', '/Files/media/Archive', '/Files/media/Podcasts', '/Files/media/Audiobooks',
+  ])
+  socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
+    ...job, state: 'completed', updated_at: '2026-12-20T00:00:03Z', finished_at: '2026-12-20T00:00:03Z',
+    folder_check: { folder: '/Files/media/Audiobooks', reason: 'periodic' }, upcoming_folder_checks: undefined,
+  } }))
+  await expect(details.getByText('Last folder', { exact: true })).toBeVisible()
+  await expect(upcoming).toHaveCount(0)
 })
 
 test('aligns Actions on Jobs and Task history and hides it on Folder sizes', async ({ page }) => {

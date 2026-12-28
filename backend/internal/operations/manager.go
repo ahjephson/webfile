@@ -81,6 +81,9 @@ type Operation struct {
 	StartedAt      time.Time       `json:"started_at"`
 	UpdatedAt      time.Time       `json:"updated_at"`
 	FinishedAt     *time.Time      `json:"finished_at,omitempty"`
+
+	// UpcomingFolderChecks is live scheduler state and isn't stored in history.
+	UpcomingFolderChecks []string `json:"upcoming_folder_checks,omitempty"`
 }
 
 type ProgressUpdate struct {
@@ -95,6 +98,8 @@ type ProgressUpdate struct {
 	ItemsTotal    int64
 	FolderCheck   *FolderCheck
 	RollupRoot    string
+
+	UpcomingFolderChecks []string
 }
 
 type FolderCheck struct {
@@ -962,6 +967,7 @@ func (m *Manager) updateProgress(id string, p ProgressUpdate) {
 	if p.FolderCheck != nil {
 		check := *p.FolderCheck
 		rec.op.FolderCheck = &check
+		rec.op.UpcomingFolderChecks = slices.Clone(p.UpcomingFolderChecks)
 	}
 	if p.RollupRoot != "" {
 		rec.op.SizeRollupRoot = p.RollupRoot
@@ -1171,6 +1177,7 @@ func cloneOperation(op Operation) Operation {
 		check := *op.FolderCheck
 		out.FolderCheck = &check
 	}
+	out.UpcomingFolderChecks = slices.Clone(op.UpcomingFolderChecks)
 	out.UndoData = append(json.RawMessage(nil), op.UndoData...)
 	out.Input = append(json.RawMessage(nil), op.Input...)
 	out.Sources = append([]string(nil), op.Sources...)

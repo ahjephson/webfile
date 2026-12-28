@@ -114,6 +114,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 	if rec != nil {
 		rec.op.Paused = false
 		rec.op.Input = nil
+		rec.op.UpcomingFolderChecks = nil
 		now := time.Now().UTC()
 		rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(now))
 		rec.op.Cancellable = false
@@ -183,6 +184,7 @@ func (m *Manager) Cancel(id string) bool {
 	if !rec.external && (rec.op.State == StateQueued || rec.op.State == StateAwaitingInput && rec.cancel == nil) {
 		m.releaseUnstartedTaskLocked(rec)
 		rec.op.Input = nil
+		rec.op.UpcomingFolderChecks = nil
 		rec.op.State = StateCancelled
 		rec.op.Phase = "cancelled"
 		rec.op.Message = "Cancelled before starting"
@@ -359,6 +361,7 @@ func (m *Manager) restoreTaskHistory() error {
 func (op *Operation) interrupt(now time.Time, reason, message string) {
 	op.Paused = false
 	op.Input = nil
+	op.UpcomingFolderChecks = nil
 	op.State = StateInterrupted
 	op.Diagnostics = append(op.Diagnostics, Diagnostic{Phase: op.Phase, Detail: reason})
 	op.Phase = "interrupted"

@@ -105,7 +105,7 @@ func (s *Server) startManagedSize(work *filesystem.ManagedSizeWork) {
 				}
 			}
 			reporter.Report(operations.ProgressUpdate{Phase: "refreshing", ItemsDone: progress.Updated,
-				Message: message, FolderCheck: check})
+				Message: message, FolderCheck: check, UpcomingFolderChecks: progress.Upcoming})
 			if progress.Diagnostic != "" && progress.Failed <= 5 {
 				reporter.Warn("refreshing", fmt.Sprintf("%q: %s", progress.Path, progress.Diagnostic))
 			}

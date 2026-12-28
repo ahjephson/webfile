@@ -29,6 +29,7 @@ type ManagedSizeProgress struct {
 	Path, Diagnostic string
 	Folder, Reason   string
 	Changed          string
+	Upcoming         []string
 }
 
 type managedSizeScan struct {

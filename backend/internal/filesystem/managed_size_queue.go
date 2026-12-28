@@ -20,6 +20,7 @@ import (
 
 // Bound each history item without losing any of the queued checks.
 const managedFoldersPerJob = 64
+const managedSizePreviewLimit = 5
 
 type folderCheckCheckpoint struct {
 	Generation string
@@ -41,11 +42,11 @@ func (scan *managedSizeScan) checkQueuedFolder(ctx context.Context, base string,
 		}
 		work.queueReady = true
 	}
-	folder, err := m.queue.NextManagedSizeFolder(ctx, work.Path, now)
+	folders, err := m.queue.NextManagedSizeFolders(ctx, work.Path, now, 1+managedSizePreviewLimit)
 	if err != nil {
 		return false, verificationStoreError("Could not select the next folder.", err)
 	}
-	if folder.Path == "" || work.checked >= managedFoldersPerJob {
+	if len(folders) == 0 || work.checked >= managedFoldersPerJob {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		root := m.roots[work.Path]
@@ -81,6 +82,7 @@ func (scan *managedSizeScan) checkQueuedFolder(ctx context.Context, base string,
 		}
 		return false, nil
 	}
+	folder := folders[0]
 	var checkpoint folderCheckCheckpoint
 	if len(folder.Checkpoint) != 0 {
 		if err := json.Unmarshal(folder.Checkpoint, &checkpoint); err != nil {
@@ -106,6 +108,9 @@ func (scan *managedSizeScan) checkQueuedFolder(ctx context.Context, base string,
 	}
 	scan.progress = ManagedSizeProgress{Updated: work.checked - work.unreadable, Failed: work.failed + checkpoint.Failed,
 		Folder: folder.Path, Reason: reason, Changed: folder.Changed}
+	for _, upcoming := range folders[1:] {
+		scan.progress.Upcoming = append(scan.progress.Upcoming, upcoming.Path)
+	}
 	scan.started, scan.issues = checkpoint.Started, checkpoint.Issues
 	if err := scan.setCurrent(folder.Path); err != nil {
 		return false, err

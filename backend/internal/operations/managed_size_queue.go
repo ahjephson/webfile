@@ -92,19 +92,47 @@ WHERE root=? AND path=? AND attached=1`, changed, due.UnixNano(), due.UnixNano()
 }
 
 func (m *Manager) NextManagedSizeFolder(ctx context.Context, root string, now time.Time) (foldersizecache.CheckFolder, error) {
-	var folder foldersizecache.CheckFolder
+	folders, err := m.NextManagedSizeFolders(ctx, root, now, 1)
+	if err != nil || len(folders) == 0 {
+		return foldersizecache.CheckFolder{}, err
+	}
+	return folders[0], nil
+}
+
+func (m *Manager) NextManagedSizeFolders(ctx context.Context, root string, now time.Time, limit int) ([]foldersizecache.CheckFolder, error) {
+	tx, err := m.store.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var folders []foldersizecache.CheckFolder
 	// Query each priority separately so a future change cannot obstruct an
 	// already due periodic check, and both probes use the schedule index.
 	for _, priority := range []int{1, 0} {
-		err := m.store.db.QueryRowContext(ctx, `SELECT path, changed, checkpoint, direct_bytes IS NULL
-FROM managed_size_queue WHERE root=? AND attached=1 AND priority=? AND due<=? ORDER BY due, path LIMIT 1`,
-			root, priority, now.UnixNano()).Scan(&folder.Path, &folder.Changed, &folder.Checkpoint, &folder.Unchecked)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+		if len(folders) >= limit {
+			break
 		}
-		return folder, err
+		rows, err := tx.QueryContext(ctx, `SELECT path, changed, checkpoint, direct_bytes IS NULL
+FROM managed_size_queue WHERE root=? AND attached=1 AND priority=? AND due<=? ORDER BY due, path LIMIT ?`,
+			root, priority, now.UnixNano(), limit-len(folders))
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var folder foldersizecache.CheckFolder
+			if err := rows.Scan(&folder.Path, &folder.Changed, &folder.Checkpoint, &folder.Unchecked); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			folders = append(folders, folder)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	return folder, nil
+	return folders, nil
 }
 
 func (m *Manager) NextManagedSizeDue(ctx context.Context, root string) (time.Time, error) {
