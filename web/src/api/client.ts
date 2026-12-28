@@ -494,14 +494,14 @@ export const api = {
     })
   },
 
-  startExtractions(sources: string[], destination: string, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean) {
+  startExtractions(sources: string[], destination: string | null, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean) {
     return request<{ operations: FileOperation[] }>('/api/fs/operations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kind: 'extract',
         sources,
-        destination,
+        ...(destination === null ? { extract_beside_source: true } : { destination }),
         extract_layout: layout,
         existing_files: existingFiles,
         delete_archive: deleteArchive,

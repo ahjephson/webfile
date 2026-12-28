@@ -149,7 +149,7 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
     return operation
   }
 
-  async function startExtractions(sources: string[], destination: string, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean) {
+  async function startExtractions(sources: string[], destination: string | null, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean) {
     const result = await api.startExtractions(sources, destination, layout, existingFiles, deleteArchive)
     for (const operation of result.operations) update(operation)
     return result.operations

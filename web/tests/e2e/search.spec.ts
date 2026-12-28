@@ -130,6 +130,71 @@ test('renaming a nested search result preserves its folder and refreshes results
   expect(await fixture.exists(`${fixture.path}/report-renamed.txt`)).toBe(false)
 })
 
+test('extracting all archives from search uses each archive’s folder and supports a shared destination', async ({ page }) => {
+  const fixture = await featureFixture(page, 'search-extraction')
+  const source = `${fixture.path}/source`
+  const parents = [`${fixture.path}/first`, `${fixture.path}/second`]
+  await fixture.mkdir(source)
+  const { csrf_token } = await (await page.request.get('/api/session')).json()
+  const headers = { 'X-WebFile-CSRF': csrf_token }
+  for (const [index, folder] of parents.entries()) {
+    await fixture.mkdir(folder)
+    const file = `content-${index}.txt`
+    const input = `${source}/${file}`
+    const destination = `${folder}/report.zip`
+    await fixture.write(input, file)
+    const response = await page.request.post('/api/fs/operations', {
+      headers, data: { kind: 'compress', sources: [input], destination, compression: { format: 'zip' } },
+    })
+    expect(response.status()).toBe(202)
+    const { id } = await response.json()
+    await expect.poll(async () => {
+      const { operations } = await (await page.request.get(`/api/fs/operations?id=${id}`)).json()
+      return operations[0]?.state
+    }).toBe('completed')
+  }
+  await page.route('**/api/preferences', route => route.fulfill({ json: { view_mode: 'list', extract_delete_archive: false } }))
+  await page.setViewportSize({ width: 1180, height: 800 })
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await page.getByRole('button', { name: 'Search beneath this folder', exact: true }).click()
+  await enterSearchQuery(page, '.zip')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(page.getByRole('status')).toContainText('Search complete')
+  const rows = page.locator('[data-file-entry]')
+  await expect(rows).toHaveCount(2)
+  const selectAll = async () => {
+    await rows.first().click()
+    await page.getByRole('button', { name: 'Select all', exact: true }).click()
+    await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  }
+  await selectAll()
+  await page.getByRole('menuitem', { name: 'Extract 2 archives…', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Extract 2 archives', exact: true })
+  const folders = dialog.getByRole('region', { name: 'Extraction folders' }).getByRole('listitem')
+  await expect(dialog.getByRole('radio', { name: 'Beside each archive' })).toBeChecked()
+  await expect(folders).toHaveCount(parents.length)
+  for (const folder of parents) {
+    await expect(folders.filter({ hasText: `${folder}/report` })).toBeVisible()
+  }
+
+  await dialog.getByRole('radio', { name: 'One destination folder' }).check()
+  await dialog.getByRole('textbox', { name: 'Destination folder', exact: true }).fill(source)
+  await expect(folders).toHaveText([`${source}/report`, `${source}/report`])
+  await dialog.getByRole('radio', { name: 'Beside each archive' }).check()
+  await dialog.getByRole('button', { name: 'Extract', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  for (const [index, folder] of parents.entries()) {
+    await expect.poll(() => fixture.exists(`${folder}/report/content-${index}.txt`)).toBe(true)
+  }
+  expect(await fixture.exists(`${fixture.path}/report/content-0.txt`)).toBe(false)
+
+  await selectAll()
+  await page.getByRole('menuitem', { name: 'Extract beside each archive', exact: true }).click()
+  for (const [index, folder] of parents.entries()) {
+    await expect.poll(() => fixture.exists(`${folder}/content-${index}.txt`)).toBe(true)
+  }
+})
+
 test('search results distinguish duplicate names and retain normal sorting and selection', async ({ page }) => {
   await page.route('**/api/preferences', route => route.fulfill({ json: { view_mode: 'list' } }))
   const entries = ['a', 'b'].map((folder, index) => ({ name: 'report.txt', path: `/Files/${folder}/report.txt`, is_dir: false, size: index + 1, modified: '2000-01-01T00:00:00Z', mode: '-rw-r--r--' }))

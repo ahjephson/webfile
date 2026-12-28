@@ -219,7 +219,6 @@ const {
   hide: hidePreview,
 } = useFilePreview()
 const extractVisible = ref(false)
-const extractDestination = ref('')
 const extractBusy = ref(false)
 const destinationVisible = ref(false)
 const transferMode = ref<TransferMode>('copy')
@@ -475,7 +474,9 @@ const contextItems = computed(() => {
     const archiveCount = uniqueArchives(items).length
     const unreadable = items.some(item => item.can_read === false)
     result.push({ label: archiveCount > 1 ? `Extract ${archiveCount} archives…` : 'Extract…', icon: 'pi pi-box', disabled: unreadable, command: () => openExtract(items) })
-    result.push({ label: archiveCount > 1 ? `Extract ${archiveCount} archives here` : 'Extract here', icon: 'pi pi-folder-open', disabled: unreadable, command: () => extractHere(items) })
+    const hereLabel = archiveCount > 1 ? `Extract ${archiveCount} archives here` : 'Extract here'
+    const besideLabel = archiveCount > 1 ? 'Extract beside each archive' : 'Extract beside archive'
+    result.push({ label: viewingSearch.value ? besideLabel : hereLabel, icon: 'pi pi-folder-open', disabled: unreadable, command: () => extractHere(items) })
   }
 
   if (!containsConfiguredRoot) {
@@ -1558,14 +1559,13 @@ async function compressSelection(filename: string, options: CompressionOptions) 
   }
 }
 
-async function prepareExtraction(destination: string) {
+async function prepareExtraction(destination: string | null) {
   if (extractBusy.value || extractTargets.value.length === 0) return
-  extractDestination.value = destination
   extractBusy.value = true
   try {
     await startExtractions(
       extractTargets.value.map(entry => entry.path),
-      extractDestination.value,
+      destination,
       'separate_directories',
       userPreferences.value.extract_existing_files,
       userPreferences.value.extract_delete_archive,
@@ -1582,13 +1582,12 @@ async function prepareExtraction(destination: string) {
 
 function openExtract(entries: FileEntry[]) {
   extractTargets.value = uniqueArchives(entries)
-  extractDestination.value = currentPath.value
   extractVisible.value = true
 }
 
 async function extractHere(entries: FileEntry[]) {
   try {
-    await startExtractions(uniqueArchives(entries).map(entry => entry.path), currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
+    await startExtractions(uniqueArchives(entries).map(entry => entry.path), viewingSearch.value ? null : currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
     workspace.signalTaskAdded()
     clearSelection()
   } catch (err) {
@@ -2249,7 +2248,7 @@ function showError(err: unknown, summary = 'Operation failed') {
     <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" :worker-scope="taskWorkerScope" @save="saveSettings" />
     <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible && !sessionExpired" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
     <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
-    <ExtractDialog v-model:visible="extractVisible" :archive-name="extractTargets.length === 1 ? extractTargets[0].name : `${extractTargets.length} archives`" :archive-names="extractTargets.map(entry => entry.name)" :destination="extractDestination" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />
+    <ExtractDialog v-model:visible="extractVisible" :archives="extractTargets" :current-folder="currentPath" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />
     <DestinationDialog
       v-model:visible="destinationVisible"
       :busy="transferBusy"

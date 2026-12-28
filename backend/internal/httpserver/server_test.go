@@ -498,6 +498,44 @@ sleep 30
 	}
 }
 
+func TestBatchExtractionBesideEachArchive(t *testing.T) {
+	for _, layout := range []string{"separate_directories", "here"} {
+		t.Run(layout, func(t *testing.T) {
+			target, _ := testDownloadServer(t)
+			target.ops = operations.New(10)
+			target.extractor = archive.New(archive.Config{}, target.files.Resolver())
+			t.Cleanup(func() { _ = target.ops.Close(context.Background()) })
+
+			body := `{"kind":"extract","sources":["/Files/first/report.zip","/Files/second/report.zip"],"extract_beside_source":true,"extract_layout":"` + layout + `"}`
+			request := httptest.NewRequest(http.MethodPost, "/api/fs/operations", strings.NewReader(body))
+			response := httptest.NewRecorder()
+			target.startOperation(response, request)
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("got status %d: %s", response.Code, response.Body.String())
+			}
+			var started struct {
+				Operations []operations.Operation `json:"operations"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&started); err != nil {
+				t.Fatal(err)
+			}
+			parents := []string{"/Files/first", "/Files/second"}
+			if len(started.Operations) != len(parents) {
+				t.Fatalf("got %d tasks, want %d", len(started.Operations), len(parents))
+			}
+			for index, parent := range parents {
+				want := parent
+				if layout == "separate_directories" {
+					want += "/report"
+				}
+				if got := started.Operations[index].Destination; got != want {
+					t.Errorf("archive in %s queued for %q, want %q", parent, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestBatchExtractionCreatesIndependentTasksAndReusesPassword(t *testing.T) {
 	target, root := testDownloadServer(t)
 	target.ops = operations.New(10)

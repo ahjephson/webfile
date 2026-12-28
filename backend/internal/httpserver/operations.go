@@ -22,15 +22,16 @@ import (
 )
 
 type operationRequest struct {
-	Kind          string                     `json:"kind"`
-	Sources       []string                   `json:"sources"`
-	Destination   string                     `json:"destination,omitempty"`
-	CopyChunkMiB  int                        `json:"copy_chunk_mib,omitempty"`
-	SkipMissing   bool                       `json:"skip_missing_sources,omitempty"`
-	ExtractLayout string                     `json:"extract_layout,omitempty"`
-	ExistingFiles string                     `json:"existing_files,omitempty"`
-	DeleteArchive bool                       `json:"delete_archive,omitempty"`
-	Compression   archive.CompressionOptions `json:"compression,omitempty"`
+	Kind                string                     `json:"kind"`
+	Sources             []string                   `json:"sources"`
+	Destination         string                     `json:"destination,omitempty"`
+	CopyChunkMiB        int                        `json:"copy_chunk_mib,omitempty"`
+	SkipMissing         bool                       `json:"skip_missing_sources,omitempty"`
+	ExtractLayout       string                     `json:"extract_layout,omitempty"`
+	ExtractBesideSource bool                       `json:"extract_beside_source,omitempty"`
+	ExistingFiles       string                     `json:"existing_files,omitempty"`
+	DeleteArchive       bool                       `json:"delete_archive,omitempty"`
+	Compression         archive.CompressionOptions `json:"compression,omitempty"`
 }
 
 func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
@@ -246,8 +247,12 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, op)
 
 	case "extract":
-		if len(req.Sources) == 0 || strings.TrimSpace(req.Destination) == "" {
+		if len(req.Sources) == 0 || !req.ExtractBesideSource && strings.TrimSpace(req.Destination) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "archive sources and destination are required"})
+			return
+		}
+		if req.ExtractBesideSource && strings.TrimSpace(req.Destination) != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "choose either a destination folder or extraction beside each archive"})
 			return
 		}
 		layout := strings.TrimSpace(req.ExtractLayout)
@@ -284,8 +289,11 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			destinations[index] = req.Destination
+			if req.ExtractBesideSource {
+				destinations[index] = path.Dir(source)
+			}
 			if layout == "separate_directories" {
-				destinations[index] = path.Join(req.Destination, archiveNameWithoutExtension(path.Base(filesystem.CleanVirtual(source))))
+				destinations[index] = path.Join(destinations[index], archiveNameWithoutExtension(path.Base(source)))
 			}
 		}
 		started := make([]operations.Operation, 0, len(req.Sources))
