@@ -129,16 +129,19 @@ test('destination folders are virtualised and distant folders remain selectable'
 })
 
 test('folder size refreshes stale results without displaying scan metadata', async ({ page }) => {
-  await page.clock.install()
+  const startedAt = Date.UTC(2026, 0, 1)
+  const freshnessWindow = 5 * 60_000
+  await page.clock.install({ time: new Date(startedAt) })
   await setup(page, [{ ...entry('folder'), is_dir: true }])
   let scans = 0, cancelled = 0
   await page.route('**/api/fs/details**', route => {
     if (route.request().method() === 'DELETE') { cancelled++; return route.fulfill({ status: 204 }) }
     expect(new URL(route.request().url()).searchParams.get('refresh')).toBe('false')
     scans++
-    const staleAt = new Date(Date.now() + 5 * 60_000).toISOString()
+    const calculatedAt = startedAt + (scans - 1) * freshnessWindow
     return route.fulfill({ json: { ...entry('folder'), is_dir: true, is_symlink: false, size: scans * 10,
-      size_status: 'ready', size_calculated_at: new Date(Date.now()).toISOString(), size_stale_at: staleAt, mode_octal: '0755', uid: 1, gid: 1, owner: 'test', group: 'test' } })
+      size_status: 'ready', size_calculated_at: new Date(calculatedAt).toISOString(),
+      size_stale_at: new Date(calculatedAt + freshnessWindow).toISOString(), mode_octal: '0755', uid: 1, gid: 1, owner: 'test', group: 'test' } })
   })
   await page.goto('/#path=%2FFiles')
   await page.locator('[data-file-entry]').first().click({ button: 'right' })
@@ -146,7 +149,7 @@ test('folder size refreshes stale results without displaying scan metadata', asy
   const panel = page.locator('aside').filter({ has: page.getByRole('heading', { name: 'Details', exact: true }) })
   await expect(panel.getByText('10 B', { exact: true })).toBeVisible()
   await expect(panel.getByText('Size calculated', { exact: true })).toHaveCount(0)
-  await page.clock.fastForward(5 * 60_000 + 1000)
+  await page.clock.fastForward(freshnessWindow + 1000)
   await expect.poll(() => scans).toBe(2)
   await expect(panel.getByText('20 B', { exact: true })).toBeVisible()
   await panel.getByRole('button', { name: 'Close details', exact: true }).click()

@@ -11,35 +11,32 @@ import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useToast } from 'primevue/usetoast'
 import { api, ApiError, type PreparedUpload } from '@/api/client'
 import { appPath } from '@/base'
-import type { CompressionOptions, ConflictDecision, JobHistoryRef, FileDetails, FileEntry, FileOperation, SearchRequest, VideoThumbnailJob } from '@/types/files'
+import type { CompressionOptions, FileDetails, FileEntry, FileOperation, SearchRequest } from '@/types/files'
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
 import { defaultPreferences, normalizePreferences, type UserPreferences } from '@/preferences'
 import { isEntryVisible } from '@/utils/entryVisibility'
 import { hasOpenModal } from '@/utils/modalFocus'
 import { fileVisualForPath } from '@/utils/fileVisual'
+import { downloadURL } from '@/utils/download'
 import { sortEntries, type SortField, type SortDirection } from '@/utils/sorting'
 import { isArchiveName, firstArchiveVolume } from '@/utils/archives'
 import type { ListingScrollPosition } from '@/utils/listingScroll'
 import SettingsDialog from '@/components/SettingsDialog.vue'
 import Dialog from '@/components/AppDialog.vue'
 import SearchDialog from '@/components/SearchDialog.vue'
-import ConflictDialog from '@/components/ConflictDialog.vue'
 import CompressionDialog from '@/components/CompressionDialog.vue'
 import { useRealtime } from '@/composables/useRealtime'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useExplorerSelection } from '@/composables/useExplorerSelection'
 import { useMarqueeSelection } from '@/composables/useMarqueeSelection'
 import { useExplorerNavigation } from '@/composables/useExplorerNavigation'
-import { canDiscardUpload, useFileOperations } from '@/composables/useFileOperations'
+import { useFileOperations } from '@/composables/useFileOperations'
 import { useFilenameSearch } from '@/composables/useFilenameSearch'
 import NewDocumentDialog from '@/components/NewDocumentDialog.vue'
 import NameDialog from '@/components/NameDialog.vue'
 import ExtractDialog from '@/components/ExtractDialog.vue'
-import ArchivePasswordDialog from '@/components/ArchivePasswordDialog.vue'
 import DestinationDialog from '@/components/DestinationDialog.vue'
-import OperationsPanel from '@/components/OperationsPanel.vue'
-import TasksDialog from '@/components/TasksDialog.vue'
-import { isActiveOperation, isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
+import { isActiveOperation } from '@/utils/workItems'
 import DetailsDialog from '@/components/DetailsDialog.vue'
 import FilePreview from '@/components/FilePreview.vue'
 import VirtualFileList from '@/components/VirtualFileList.vue'
@@ -222,14 +219,7 @@ const {
   hide: hidePreview,
 } = useFilePreview()
 const extractVisible = ref(false)
-const extractPasswordVisible = ref(false)
-const extractPasswordOperationId = ref('')
-const extractPasswordError = ref('')
-const passwordBusy = ref(false)
-const shownPasswordRequests = new Set<string>()
 const extractDestination = ref('')
-const extractPasswordDialogClosed = ref(true)
-const pendingPasswordTerminal = ref<FileOperation | null>(null)
 const extractBusy = ref(false)
 const destinationVisible = ref(false)
 const transferMode = ref<TransferMode>('copy')
@@ -237,11 +227,8 @@ const operationsVisible = workspace.operationsVisible
 const taskAttention = workspace.taskAttention
 const settingsVisible = workspace.settingsVisible
 const settingsSaving = ref(false)
-const conflictVisible = ref(false), conflictBusy = ref(false), conflictError = ref(''), conflictOperationId = ref('')
-const shownConflicts = new Set<string>()
 const userPreferences = ref<UserPreferences>({ ...defaultPreferences })
 provide(thumbnailSettingsKey, computed(() => userPreferences.value.thumbnails))
-const thumbnailJobs = workspace.thumbnailJobs
 const pendingVideoThumbnailPaths = ref<Set<string>>(new Set())
 const detailsVisible = ref(restoredExplorerState.detailsVisible)
 const detailsPath = ref(restoredStateMatchesPath ? restoredExplorerState.detailsPath : currentPath.value)
@@ -254,7 +241,6 @@ const startingFolderSizes = ref(new Set<string>())
 const transferEntries = ref<FileEntry[]>([])
 const fileClipboard = workspace.clipboard
 const renameTarget = ref<FileEntry | null>(null)
-const extractTarget = ref<FileEntry | null>(null)
 const extractTargets = ref<FileEntry[]>([])
 const uploadInput = ref<HTMLInputElement | null>(null)
 const draggingOver = ref(false)
@@ -302,51 +288,14 @@ let ignoreTouchNavigationUntil = 0
 const {
   operations,
   activeOperations,
+  activeFileTasks,
   elevatedWorkInProgress,
   elevationScope,
   load: loadOperations,
   update: updateOperation,
   start: startFileOperation,
   startExtractions,
-  reorder: reorderFileOperation,
-  undo: undoFileOperation,
-  clearHistory: clearFinishedOperations,
-  removeHistory: removeFinishedOperation,
-  forgetRemovedJobHistory,
 } = useFileOperations(onOperationTerminal)
-
-const conflictOperation = computed(() => operations.value.find(operation => operation.id === conflictOperationId.value && operation.state === 'awaiting_input' && operation.input)
-  ?? operations.value.find(operation => operation.state === 'awaiting_input' && operation.input) ?? null)
-watch(conflictOperation, operation => {
-  if (!isPrimary) return
-  if (!operation?.input) { conflictVisible.value = false; return }
-  if (!shownConflicts.has(`${operation.id}:${operation.input.revision}`)) openConflict(operation)
-})
-function openConflict(operation: FileOperation) {
-  if (!operation.input) return
-  shownConflicts.add(`${operation.id}:${operation.input.revision}`)
-  conflictOperationId.value = operation.id; conflictError.value = ''; conflictVisible.value = true
-}
-async function resolveConflict(decision: ConflictDecision) {
-  const operation = conflictOperation.value
-  if (!operation || conflictBusy.value) return
-  conflictBusy.value = true; conflictError.value = ''
-  try {
-    await api.resolveConflict(operation.id, decision)
-    await loadOperations()
-  } catch (err) {
-    conflictError.value = err instanceof Error ? err.message : String(err)
-    await loadOperations()
-  } finally { conflictBusy.value = false }
-}
-async function cancelConflictTask() {
-  const operation = conflictOperation.value
-  if (!operation || conflictBusy.value) return
-  conflictBusy.value = true; conflictError.value = ''
-  try { await api.cancelOperation(operation.id); await loadOperations() }
-  catch (err) { conflictError.value = err instanceof Error ? err.message : String(err) }
-  finally { conflictBusy.value = false }
-}
 
 const {
   start: startRealtime,
@@ -365,7 +314,7 @@ const {
     }, 120)
   },
   onOperation: handleOperationUpdate,
-  onThumbnailJob: updateThumbnailJob,
+  onThumbnailJob: workspace.thumbnails.update,
   onManagedSizes: (scope, paths) => {
     if (!props.paneVisible) return
     const within = (path: string) => path === scope || path.startsWith(`${scope}/`)
@@ -382,71 +331,13 @@ const {
   },
   onDisconnected: () => emit('connectionLost'),
   onConnected: () => {
-    void Promise.all([loadOperations(), loadThumbnailJobs()]).then(() => restorePasswordPrompt())
+    void loadOperations()
+    void workspace.loadThumbnailJobs()
   },
 })
 
-const activeFileTasks = computed(() => activeOperations.value.filter(operation => !isBackgroundOperation(operation)))
 const taskBadgeCount = computed(() => activeFileTasks.value.length)
-const taskViewStorageKey = computed(() => `webfile-tasks-v1:normal:${props.username}`)
 const taskWorkerScope = computed(() => props.elevated ? props.elevationExpiresAt ?? 'elevated' : 'normal')
-
-watch(operationsVisible, visible => {
-  if (!visible) return
-  clearTaskAttention()
-  void loadOperations()
-})
-
-watch(workspace.tasksVisible, visible => {
-  if (!isPrimary || !visible) return
-  void loadOperations()
-  void loadThumbnailJobs()
-})
-
-function openTaskHistory(event: MouseEvent) {
-  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
-  workspace.tasksRequestedTab.value = null
-  workspace.tasksVisible.value = true
-}
-
-function clearTaskAttention() {
-  taskAttention.value = false
-}
-
-function signalTaskAdded() {
-  if (operationsVisible.value) return
-  clearTaskAttention()
-  void nextTick(() => {
-    if (operationsVisible.value) return
-    taskAttention.value = true
-  })
-}
-
-async function loadThumbnailJobs() {
-  try {
-    await workspace.thumbnails.load()
-  } catch {
-    // Realtime updates or the next modal open will retry.
-  }
-}
-
-function updateThumbnailJob(job: VideoThumbnailJob) {
-  workspace.thumbnails.update(job)
-}
-
-function forgetRemovedJobs(removed: JobHistoryRef[]) {
-  forgetRemovedJobHistory(removed)
-  workspace.thumbnails.forgetRemovedJobHistory(removed)
-}
-
-async function cancelThumbnailJob(id: string, scope: string) {
-  try {
-    await workspace.thumbnails.cancel(scope, id)
-  } catch (err) {
-    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
-    showError(err, 'Could not cancel thumbnail')
-  }
-}
 
 const filteredEntries = computed(() => {
   const q = search.value.trim().toLocaleLowerCase()
@@ -659,8 +550,11 @@ onMounted(async () => {
     fileViewResizeObserver = new ResizeObserver(([entry]) => updateDetailsLayout(entry?.contentRect.width ?? 0))
     fileViewResizeObserver.observe(layout)
   }
-  workspace.panes.set(props.paneId, { path: currentPath, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
-    markFolderSizesChanged, snapshot: directorySnapshot })
+  workspace.panes.set(props.paneId, {
+    path: currentPath, showHidden, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
+    markFolderSizesChanged, snapshot: directorySnapshot, cancelRealtimeOperation,
+    refreshListing: () => { if (props.paneVisible) void refreshInvalidatedDirectory() },
+  })
   sizeFreshnessTimer = window.setInterval(updateFolderSizeAge, 15_000)
   const shared = otherPane.value?.snapshot()
   if (shared) singleRootPath.value = shared.singleRootPath
@@ -683,7 +577,6 @@ onMounted(async () => {
   window.addEventListener('hashchange', applyHashPath)
   const initialFolderLoad = refresh(true, true)
   await Promise.all([loadPreferences(), loadOperations()])
-  restorePasswordPrompt()
   const fallbackPath = singleRootPath.value || '/'
   if (!await initialFolderLoad && currentPath.value !== fallbackPath) {
     clearSessionPath()
@@ -747,7 +640,6 @@ watch(taskWorkerScope, () => {
   if (props.paneVisible && !props.sessionExpired) startRealtime(currentPath.value)
   queuedVideoThumbnailVersions.clear()
   void refresh(true)
-  if (isPrimary) void loadOperations()
 })
 
 watch([viewMode, gridSize], () => {
@@ -1133,25 +1025,7 @@ function navigateBreadcrumb(path: string) {
   navigateHistoryAware(path)
 }
 
-function showOperationTerminalToast(operation: FileOperation) {
-  if (!isPrimary || isMaintenanceJob(operation)) return
-  if (operation.state === 'completed') {
-    const incompleteTransfer = ['copy', 'move', 'undo_move'].includes(operation.kind) &&
-      (operation.skipped_sources?.length || operation.diagnostics?.some(item => item.warning))
-    toast.add({ severity: incompleteTransfer ? 'warn' : 'success',
-      summary: `${operationLabel(operation.kind)} ${incompleteTransfer ? 'completed with warnings' : 'complete'}`,
-      detail: operation.message || undefined, life: incompleteTransfer ? 6000 : 2500 })
-  } else if (operation.state === 'failed') {
-    toast.add({ severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
-  }
-}
-
 function onOperationTerminal(operation: FileOperation) {
-  if (operation.id === extractPasswordOperationId.value && !extractPasswordDialogClosed.value) {
-    pendingPasswordTerminal.value = operation
-  } else {
-    showOperationTerminalToast(operation)
-  }
   if (!props.paneVisible) return
   const folder = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
   const paths = [...(operation.sources ?? []), operation.destination].filter((path): path is string => Boolean(path))
@@ -1186,14 +1060,6 @@ function scheduleTerminalRefresh() {
     terminalRefreshTimer = null
     if (!explorerDisposed) void refreshInvalidatedDirectory()
   }, 120)
-}
-
-async function onArchivePasswordAfterHide() {
-  await nextTick()
-  extractPasswordDialogClosed.value = true
-  if (!pendingPasswordTerminal.value) return
-  showOperationTerminalToast(pendingPasswordTerminal.value)
-  pendingPasswordTerminal.value = null
 }
 
 function canOpenEntry(entry: FileEntry) {
@@ -1644,106 +1510,13 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
     const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
       : options ? { compression: options } : undefined
     await startFileOperation(kind, sources, destination, operationOptions)
-    if (kind !== 'calculate_size') signalTaskAdded()
+    if (kind !== 'calculate_size') workspace.signalTaskAdded()
     return true
   } catch (err) {
     if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
     showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`)
     return false
   }
-}
-
-async function cancelOperation(id: string) {
-  try {
-    const task = operations.value.find(operation => operation.id === id)
-    // The directory socket only controls its own worker's tasks.
-    if (props.elevated || task?.elevated || !cancelRealtimeOperation(id)) {
-      await api.cancelOperation(id)
-      await loadOperations()
-    }
-    return true
-  } catch (err) {
-    showError(err, 'Could not cancel operation')
-    return false
-  }
-}
-
-function requestOperationCancellation(operation: FileOperation) {
-  const source = operation.sources?.length === 1
-    ? operation.sources[0].split('/').pop()
-    : `${operation.sources?.length ?? 0} items`
-  const task = `${operationLabel(operation.kind)} ${source ?? ''}`.trim()
-  const cleanupPolicy = operation.cleanup_policy?.trim()
-  confirm.require({
-    header: `Cancel ${task}?`,
-    message: cleanupPolicy || 'The task will stop as soon as possible.',
-    icon: 'pi pi-exclamation-triangle',
-    rejectLabel: 'Continue running',
-    acceptLabel: 'Cancel task',
-    acceptProps: { severity: 'danger' },
-    accept: () => cancelOperation(operation.id),
-  })
-}
-
-function requestOperationUndo(operation: FileOperation) {
-  confirm.require({
-    header: `Undo ${operation.kind}?`,
-    message: operation.kind === 'copy'
-      ? 'Remove the copied items? Undo checks for later changes and keeps the originals. This action can only be attempted once.'
-      : 'Move the transferred items back to their original locations, including changes made inside moved folders? Existing files will be kept. This action can only be attempted once.',
-    icon: 'pi pi-undo',
-    rejectLabel: 'Cancel',
-    acceptLabel: 'Undo',
-    accept: async () => {
-      try {
-        await undoFileOperation(operation.id)
-        signalTaskAdded()
-      } catch (err) {
-        showError(err, 'Could not start undo')
-        return false
-      }
-    },
-  })
-}
-
-function clearOperationHistory() {
-  confirm.require({
-    header: 'Clear task history',
-    message: 'Clear all finished file tasks and their Undo actions? Active tasks and job history will be kept.',
-    icon: 'pi pi-exclamation-triangle',
-    rejectLabel: 'Cancel',
-    acceptLabel: 'Clear history',
-    acceptProps: { severity: 'danger' },
-    accept: async () => {
-      try {
-        const removed = await clearFinishedOperations()
-        toast.add({ severity: 'success', summary: removed === 1 ? '1 task removed' : `${removed} tasks removed`, life: 2500 })
-      } catch (err) {
-        showError(err, 'Could not clear task history')
-        return false
-      }
-    },
-  })
-}
-
-function removeOperationHistory(operation: FileOperation) {
-  const discardUpload = canDiscardUpload(operation)
-  confirm.require({
-    header: discardUpload ? 'Discard partial upload' : 'Remove task from history',
-    message: discardUpload ? 'Discard the uploaded part and remove the task from history? You can then upload the file from the beginning.' : 'Remove this task from history? This also removes its Undo action. Your files stay in place.',
-    icon: 'pi pi-exclamation-triangle',
-    rejectLabel: 'Cancel',
-    acceptLabel: discardUpload ? 'Discard partial upload' : 'Remove',
-    acceptProps: { severity: 'danger' },
-    accept: async () => {
-      try {
-        await removeFinishedOperation(operation.id)
-      } catch (err) {
-        showError(err, discardUpload ? 'Could not discard partial upload' : 'Could not remove task from history')
-        return false
-      }
-    },
-  })
 }
 
 async function download(item: FileEntry) {
@@ -1775,20 +1548,6 @@ async function compressSelection(filename: string, options: CompressionOptions) 
   }
 }
 
-function downloadOperation(operation: FileOperation) {
-  const sourceName = operation.sources?.[0]?.split('/').pop() || 'folder'
-  downloadURL(api.operationDownloadUrl(operation.id), `${sourceName}.zip`)
-}
-
-function downloadURL(url: string, name: string) {
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = name
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-}
-
 async function prepareExtraction(destination: string) {
   if (extractBusy.value || extractTargets.value.length === 0) return
   extractDestination.value = destination
@@ -1802,33 +1561,13 @@ async function prepareExtraction(destination: string) {
       userPreferences.value.extract_delete_archive,
     )
     for (const operation of started) handleOperationUpdate(operation)
-    signalTaskAdded()
+    workspace.signalTaskAdded()
     clearSelection()
     extractVisible.value = false
   } catch (err) {
     showError(err, 'Could not start extraction')
   } finally {
     extractBusy.value = false
-  }
-}
-
-async function submitExtractionPassword(password: string) {
-  const operationId = extractPasswordOperationId.value
-  if (!operationId || passwordBusy.value) return
-  extractPasswordError.value = ''
-  passwordBusy.value = true
-  try {
-    await api.submitOperationPassword(operationId, password)
-    extractPasswordVisible.value = false
-    await loadOperations()
-  } catch (err) {
-    if (extractPasswordOperationId.value === operationId) {
-      extractPasswordVisible.value = true
-    }
-    showError(err, 'Could not submit archive password')
-  } finally {
-    passwordBusy.value = false
-    restorePasswordPrompt()
   }
 }
 
@@ -1850,62 +1589,6 @@ function handleOperationUpdate(operation: FileOperation) {
   }, entries.value.length >= largeDirectoryThreshold ? 10_000 : 3000)
 }
 
-function awaitingPassword(operation: FileOperation) {
-  return operation.kind === 'extract' && operation.state === 'awaiting_input' && operation.phase === 'awaiting_password'
-}
-
-function passwordRequestKey(operation: FileOperation) {
-  return `${operation.id}:${operation.updated_at}:${operation.message}`
-}
-
-function restorePasswordPrompt() {
-  if (!isPrimary || passwordBusy.value) return
-  const waitingOperations = operations.value.filter(awaitingPassword)
-  const current = waitingOperations.find(operation => operation.id === extractPasswordOperationId.value)
-  // Keep the current archive in focus when another task requests a password.
-  if (extractPasswordVisible.value && current) {
-    showPasswordPrompt(current)
-    return
-  }
-  const waiting = waitingOperations.find(operation => !shownPasswordRequests.has(passwordRequestKey(operation)))
-  if (waiting) showPasswordPrompt(waiting)
-  else if (extractPasswordOperationId.value) extractPasswordVisible.value = false
-}
-
-// Only accepted store updates may control the dialog. HTTP responses can arrive
-// after newer WebSocket events, and updateOperation rejects those stale states.
-watch(operations, restorePasswordPrompt)
-
-function showPasswordPrompt(operation: FileOperation) {
-  if (!isPrimary) return
-  shownPasswordRequests.add(passwordRequestKey(operation))
-  extractPasswordDialogClosed.value = false
-  pendingPasswordTerminal.value = null
-  extractPasswordOperationId.value = operation.id
-  extractPasswordError.value = operation.message?.startsWith('Incorrect') ? operation.message : ''
-  extractTarget.value = {
-    name: operation.sources?.[0]?.split('/').pop() ?? 'archive',
-    path: operation.sources?.[0] ?? '',
-    is_dir: false,
-    size: 0,
-    modified: '',
-    mode: '',
-  }
-  extractPasswordVisible.value = true
-}
-
-function reopenPasswordPrompt(operation: FileOperation) {
-  const current = operations.value.find(item => item.id === operation.id)
-  if (current && awaitingPassword(current) && !passwordBusy.value) showPasswordPrompt(current)
-}
-
-async function cancelPasswordPrompt() {
-  const id = extractPasswordOperationId.value
-  extractPasswordVisible.value = false
-  extractPasswordError.value = ''
-  if (id) await cancelOperation(id)
-}
-
 function openExtract(entries: FileEntry[]) {
   extractTargets.value = uniqueArchives(entries)
   extractDestination.value = currentPath.value
@@ -1916,7 +1599,7 @@ async function extractHere(entries: FileEntry[]) {
   try {
     const started = await startExtractions(uniqueArchives(entries).map(entry => entry.path), currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
     for (const operation of started) handleOperationUpdate(operation)
-    signalTaskAdded()
+    workspace.signalTaskAdded()
     clearSelection()
   } catch (err) {
     showError(err, 'Could not start extraction')
@@ -1931,41 +1614,6 @@ function uniqueArchives(entries: FileEntry[]): FileEntry[] {
     seen.add(path)
     return [{ ...entry, path, name: path.split('/').pop() ?? entry.name }]
   })
-}
-
-function reorderOperation(id: string, direction: 'up' | 'down') {
-	void reorderFileOperation(id, direction).catch(err => showError(err, 'Could not reorder operation'))
-}
-
-async function toggleOperationPause(operation: FileOperation, scope?: string) {
-  try {
-    const updated = await api.setOperationPaused(operation.id, !operation.paused, scope)
-    if (!scope || scope === taskWorkerScope.value) updateOperation(updated)
-  }
-  catch (err) {
-    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
-    if (operation.state === 'queued') showError(err, operation.paused ? 'Could not release hold' : 'Could not hold task')
-    else showError(err, operation.paused ? 'Could not resume task' : 'Could not pause task')
-  }
-}
-
-async function toggleThumbnailPause(job: VideoThumbnailJob, scope: string) {
-  try {
-    const updated = await api.setThumbnailJobPaused(scope, job.id, !job.paused)
-    if (scope === taskWorkerScope.value) workspace.thumbnails.update(updated)
-  } catch (err) {
-    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
-    showError(err, job.paused ? 'Could not resume thumbnail' : 'Could not pause thumbnail')
-  }
-}
-
-async function startQueuedTask(operation: FileOperation) {
-  const scope = taskWorkerScope.value
-  try {
-    const started = await api.startQueuedTask(operation.id)
-    if (!isBackgroundOperation(started) || scope === taskWorkerScope.value) updateOperation(started)
-  }
-  catch (err) { showError(err, 'Could not start task') }
 }
 
 function chooseUpload() {
@@ -1988,7 +1636,7 @@ async function uploadFileList(files: File[], destination: string) {
         const prepared = await api.queueUpload(destination, file)
         queued.push({ file, prepared })
         updateOperation(prepared.operation)
-        signalTaskAdded()
+        workspace.signalTaskAdded()
       } catch (err) {
         await loadOperations()
         showError(err, `Could not upload ${file.name}`)
@@ -2005,7 +1653,10 @@ async function uploadFileList(files: File[], destination: string) {
       } catch (err) {
         await loadOperations()
         const latest = operations.value.find(operation => operation.id === prepared.operation.id)
-        if (!latest || !['cancelled', 'cancelling'].includes(latest.state)) showError(err, `Could not upload ${file.name}`)
+        if (latest && ['cancelled', 'cancelling'].includes(latest.state)) return
+        // The task update and the upload response can report the same failure in either order.
+        const attempt = prepared.operation.attempt_id ?? prepared.attempt
+        if (workspace.claimUploadFailureNotice(attempt, messageOf(err))) showError(err, `Could not upload ${file.name}`)
       }
     })))
   } finally {
@@ -2170,7 +1821,7 @@ function handleDetailsShortcut(event: KeyboardEvent): boolean {
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.key !== 'Enter') return false
   const target = event.target
   if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target instanceof HTMLElement && target.isContentEditable) return false
-  if (editorVisible.value || previewVisible.value || newDocumentVisible.value || nameDialogVisible.value || compression.value || extractVisible.value || extractPasswordVisible.value || destinationVisible.value) return false
+  if (editorVisible.value || previewVisible.value || newDocumentVisible.value || nameDialogVisible.value || compression.value || extractVisible.value || destinationVisible.value) return false
   event.preventDefault()
   toggleDetailsPanel()
   return true
@@ -2322,13 +1973,6 @@ function showError(err: unknown, summary = 'Operation failed') {
   toast.add({ severity: 'error', summary, detail: messageOf(err), life: 5000 })
 }
 
-function capitalize(value: string) {
-  return value ? value[0].toUpperCase() + value.slice(1) : value
-}
-
-function operationLabel(value: string) {
-  return capitalize(value.replaceAll('_', ' '))
-}
 </script>
 
 <template>
@@ -2612,12 +2256,10 @@ function operationLabel(value: string) {
       :submit-label="nameDialogMode === 'folder' ? 'Create' : 'Rename'"
       @submit="onNameDialogSubmit"
     />
-    <ConflictDialog v-if="isPrimary" v-model:visible="conflictVisible" :operation="conflictOperation" :busy="conflictBusy" :error="conflictError" @submit="resolveConflict" @cancel="cancelConflictTask" />
     <SettingsDialog v-if="isPrimary" v-model:visible="settingsVisible" :preferences="currentPreferences()" :saving="settingsSaving" :worker-scope="taskWorkerScope" @save="saveSettings" />
     <EditorDialog v-if="editorVisible && paneVisible" ref="editorDialog" :visible="editorVisible" :active="isActive && paneVisible && !sessionExpired" :path="editorPath" :is-new="editorIsNew" :theme="resolvedTheme" :preferences="userPreferences" @update:visible="setEditorVisible" @saved="onEditorSaved" />
     <FilePreview :visible="previewVisible && paneVisible" :active="isActive" :path="previewPath" :kind="previewKind" :content-type="previewContentType" :folder-path="currentPath" :entries="filteredEntries" @return-to-folder="returnPreviewToFolder" @navigate="navigatePreview" @edit-text="showTextEditor" />
     <ExtractDialog v-model:visible="extractVisible" :archive-name="extractTargets.length === 1 ? extractTargets[0].name : `${extractTargets.length} archives`" :archive-names="extractTargets.map(entry => entry.name)" :destination="extractDestination" :busy="extractBusy" :existing-files="userPreferences.extract_existing_files" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible" :delete-archive="userPreferences.extract_delete_archive" @extract="prepareExtraction" />
-    <ArchivePasswordDialog v-if="isPrimary" v-model:visible="extractPasswordVisible" :archive-name="extractTarget?.name ?? ''" :busy="passwordBusy" :error="extractPasswordError" @submit="submitExtractionPassword" @dismiss="extractPasswordVisible = false" @cancel="cancelPasswordPrompt" @after-hide="onArchivePasswordAfterHide" />
     <DestinationDialog
       v-model:visible="destinationVisible"
       :busy="transferBusy"
@@ -2628,15 +2270,5 @@ function operationLabel(value: string) {
       :hide-inaccessible="userPreferences.hide_inaccessible"
       @submit="submitTransfer"
     />
-    <OperationsPanel v-if="isPrimary" v-model:visible="operationsVisible" :operations="activeFileTasks" @pause="toggleOperationPause" @start-task="startQueuedTask" @cancel="requestOperationCancellation" @password="reopenPasswordPrompt" @resolve="openConflict" @reorder="reorderOperation" @open-history="openTaskHistory" />
-    <TasksDialog v-if="isPrimary" :key="taskViewStorageKey" v-model:visible="workspace.tasksVisible.value"
-      :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
-      :worker-scope="taskWorkerScope"
-      :current-path="currentPath" :show-hidden="showHidden" :hide-inaccessible="userPreferences.hide_inaccessible"
-      @job-started="handleOperationUpdate" @management-changed="refreshInvalidatedDirectory" @refresh-session="emit('refreshSession')"
-      @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
-      @pause-job="toggleOperationPause" @pause-thumbnail="toggleThumbnailPause"
-      @refresh-thumbnails="loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"
-      @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
   </section>
 </template>

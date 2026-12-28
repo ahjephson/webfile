@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Locator } from '@playwright/test'
 import { featureFixture } from './feature-fixture'
+import { openJobs } from './task-views'
 
 test('resizing Details preserves focus and leaves Settings above the workspace', async ({ page }) => {
   await page.setViewportSize({ width: 1180, height: 800 })
@@ -109,6 +110,19 @@ async function transferToOtherPane(page: Page, pane: Locator, mode: 'Copy' | 'Mo
   await page.getByRole('button', { name: 'Actions', exact: true }).click()
   await page.getByRole('menuitem', { name: `${mode} to other pane`, exact: true }).click()
 }
+
+test('the Jobs folder picker starts in the visible right pane after closing split view', async ({ page }) => {
+  const { left, right } = await workspace(page)
+  await right.getByText('first.txt', { exact: true }).click()
+  await page.getByRole('button', { name: 'Close split view' }).click()
+  await expect(left).toBeHidden()
+
+  const jobs = await openJobs(page)
+  await jobs.getByRole('button', { name: 'Actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Generate video thumbnails…', exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Generate video thumbnails', exact: true })
+  await expect(picker.getByText('/Files/b', { exact: true })).toBeVisible()
+})
 
 test('opening split view shares an already loaded folder without refetching it', async ({ page }) => {
   const { left, right, reads } = await workspace(page, 'root')

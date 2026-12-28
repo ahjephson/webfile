@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import AboutDialog from '@/components/AboutDialog.vue'
 import FileExplorer from '@/components/FileExplorer.vue'
+import WorkspaceTasks from '@/components/WorkspaceTasks.vue'
 import { api, type HealthStatus } from '@/api/client'
 import { createExplorerWorkspace, explorerWorkspaceKey, type PaneId } from '@/composables/useExplorerWorkspace'
 import { provideFileOperations } from '@/composables/useFileOperations'
@@ -140,6 +141,8 @@ onBeforeUnmount(() => { workspace.drag.value = null })
         <Button label="About" icon="pi pi-id-card" size="small" severity="secondary" text aria-haspopup="dialog" @click="aboutVisible = true" />
       </div>
     </footer>
+    <WorkspaceTasks :username="username" :elevated="elevated" :worker-scope="workerScope || 'normal'"
+      @refresh-session="emit('refreshSession')" />
     <AboutDialog v-model:visible="aboutVisible" :build="build" :elevated="elevated" />
   </section>
 </template>

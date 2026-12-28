@@ -44,6 +44,7 @@ export function useFileOperations(onTerminal: TerminalHandler) {
 function createFileOperations(onTerminal: TerminalHandler, workerScope: () => string = () => '') {
   const operations = ref<FileOperation[]>([])
   const activeOperations = computed(() => operations.value.filter(isActiveOperation))
+  const activeFileTasks = computed(() => activeOperations.value.filter(operation => !isBackgroundOperation(operation)))
   const elevatedWorkInProgress = ref(false)
   const elevationScope = ref<string>()
   const announcedTerminalStates = new Set<string>()
@@ -187,5 +188,5 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
     )
   }
 
-  return { operations, activeOperations, elevatedWorkInProgress, elevationScope, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
+  return { operations, activeOperations, activeFileTasks, elevatedWorkInProgress, elevationScope, load, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
 }
