@@ -554,13 +554,28 @@ func TestQueuedTasksCanBeReordered(t *testing.T) {
 		close(secondStarted)
 		return nil
 	})
+	job := manager.Start(FolderSizeJobKind, []string{"/size"}, "", func(context.Context, Reporter) error {
+		return nil
+	})
 	third := manager.Start("extract", []string{"/third"}, "", func(context.Context, Reporter) error {
 		close(thirdStarted)
 		return nil
 	})
 
+	if third.QueuePosition != 2 || job.QueuePosition != 1 {
+		t.Fatalf("file tasks and jobs must have their own queue positions: task=%d job=%d", third.QueuePosition, job.QueuePosition)
+	}
+	if _, moved := manager.MoveQueued(second.ID, -1); moved {
+		t.Fatal("first file task moved ahead of its queue")
+	}
 	if _, moved := manager.MoveQueued(third.ID, -1); !moved {
 		t.Fatal("third task was not moved up")
+	}
+	if _, moved := manager.MoveQueued(second.ID, 1); moved {
+		t.Fatal("last file task moved past its queue")
+	}
+	if op, _ := manager.Get(job.ID); op.QueuePosition != 1 {
+		t.Fatalf("moving a file task changed the job's queue position: %d", op.QueuePosition)
 	}
 	for _, operation := range manager.List() {
 		if operation.ID == third.ID && operation.QueuePosition != 1 {

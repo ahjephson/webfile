@@ -39,6 +39,7 @@ type WorkspaceStart = 'root' | 'navigate' | { view: 'list' | 'grid' }
 async function workspace(page: Page, start: WorkspaceStart = { view: 'list' }, beforeListing?: (path: string) => Promise<void>) {
   const started: StartedOperation[] = []
   const reads = new Map<string, number>()
+  const folderSizes = new Map<string, number>()
   const savedSplit = typeof start === 'object' ? start : undefined
   if (savedSplit) {
     const session = await page.request.get('/api/session')
@@ -77,7 +78,9 @@ async function workspace(page: Page, start: WorkspaceStart = { view: 'list' }, b
     const entries = path === '/' ? [entry('/Files', true)]
       : path === '/Files' ? [entry('/Files/a', true), entry('/Files/b', true)]
       : [entry(`${path}/child`, true), entry(`${path}/first.txt`), entry(`${path}/second.txt`)]
-    return route.fulfill({ json: { path, entries, single_root_path: '/Files' } })
+    return route.fulfill({ json: { path, entries: entries.map(item => folderSizes.has(item.path)
+      ? { ...item, size: folderSizes.get(item.path), size_status: 'ready', size_managed: true }
+      : item), single_root_path: '/Files' } })
   })
   await page.route('**/api/fs/operations', route => {
     if (route.request().method() !== 'POST') return route.fulfill({ json: { operations: [] } })
@@ -92,7 +95,7 @@ async function workspace(page: Page, start: WorkspaceStart = { view: 'list' }, b
   if (!savedSplit) {
     await expect(left.getByRole('navigation', { name: 'Breadcrumb' })).toHaveAttribute('data-single-root', 'true')
     await expect(left.getByText('a', { exact: true })).toBeVisible()
-    if (start === 'root') return { left, right, started, reads }
+    if (start === 'root') return { left, right, started, reads, folderSizes }
     await page.getByRole('button', { name: 'Split view', exact: true }).click()
     await left.getByText('a', { exact: true }).dblclick()
     await expect(left.getByRole('button', { name: 'a', exact: true })).toBeVisible()
@@ -102,8 +105,62 @@ async function workspace(page: Page, start: WorkspaceStart = { view: 'list' }, b
   // not a matching name left over from the listing shared when splitting.
   await expect(left.locator('[data-drop-directory="/Files/a/child"]')).toBeVisible()
   await expect(right.locator('[data-drop-directory="/Files/b/child"]')).toBeVisible()
-  return { left, right, started, reads }
+  return { left, right, started, reads, folderSizes }
 }
+
+test('published managed totals refresh both visible split panes', async ({ page }) => {
+  const { left, right, folderSizes } = await workspace(page)
+  const leftChild = left.locator('[data-drop-directory="/Files/a/child"]')
+  const rightChild = right.locator('[data-drop-directory="/Files/b/child"]')
+  folderSizes.set('/Files/a/child', 24)
+  folderSizes.set('/Files/b/child', 48)
+  const subscriptions = () => page.evaluate(() => {
+    const sockets = (window as unknown as { __splitSockets: Array<{ readyState: number; path: string }> }).__splitSockets
+    return sockets.filter(socket => socket.readyState === 1 && socket.path).map(socket => socket.path).sort()
+  })
+  await expect.poll(subscriptions).toEqual(['/Files/a', '/Files/b'])
+  await page.evaluate(() => {
+    const sockets = (window as unknown as { __splitSockets: Array<{ readyState: number; path: string; onmessage: (event: { data: string }) => void }> }).__splitSockets
+    const progress = { type: 'operation-updated', operation: {
+      id: 'managed-sizes', kind: 'refresh_folder_sizes', state: 'running', sources: ['/Files'], items_done: 2,
+      updated_at: new Date().toISOString(),
+    } }
+    const publish = { type: 'managed-sizes-updated', managed_sizes: {
+      scope: '/Files', paths: ['/Files/a/child', '/Files/b/child'],
+    } }
+    for (const socket of sockets.filter(item => item.readyState === 1 && item.path)) {
+      socket.onmessage({ data: JSON.stringify(progress) })
+      socket.onmessage({ data: JSON.stringify(publish) })
+    }
+  })
+  await expect(leftChild.getByText('24 B', { exact: true })).toBeVisible()
+  await expect(rightChild.getByText('48 B', { exact: true })).toBeVisible()
+})
+
+test('saving automatic folder sizing refreshes the right pane after closing split view', async ({ page }) => {
+  const { left, right, folderSizes } = await workspace(page)
+  let enabled = false
+  await page.route('**/api/fs/jobs/managed-sizes', route => {
+    if (route.request().method() === 'PUT') {
+      enabled = route.request().postDataJSON().enabled
+      folderSizes.set('/Files/b/child', 32)
+    }
+    return route.fulfill({ json: { enabled, roots: ['/Files/b'] } })
+  })
+  await right.getByText('first.txt', { exact: true }).click()
+  await page.getByRole('button', { name: 'Close split view' }).click()
+  await expect(left).toBeHidden()
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  const automatic = settings.getByRole('switch', { name: 'Automatically refresh folder sizes' })
+  await expect(automatic).toBeEnabled()
+  await automatic.check()
+  await settings.getByRole('button', { name: 'Save settings', exact: true }).click()
+  await expect(settings).toBeHidden()
+  expect(enabled).toBe(true)
+  await expect(right.locator('[data-drop-directory="/Files/b/child"]').getByText('32 B', { exact: true })).toBeVisible()
+})
 
 async function transferToOtherPane(page: Page, pane: Locator, mode: 'Copy' | 'Move') {
   await pane.locator('[tabindex="0"]').last().focus()

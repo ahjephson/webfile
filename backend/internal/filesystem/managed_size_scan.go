@@ -48,7 +48,7 @@ type managedSizeScan struct {
 	previousDirectIssues map[string]struct{}
 	previousTruncated    bool
 	issues               foldersizecache.ScanIssues
-	onQueuedPublication  func(string)
+	base                 string
 }
 
 func (s *Service) RefreshManagedSize(ctx context.Context, work *ManagedSizeWork, id string, report func(ManagedSizeProgress), save func(ManagedSizeSettings) error) error {
@@ -79,7 +79,7 @@ func (s *Service) RefreshManagedSizeBatch(ctx context.Context, work *ManagedSize
 	if err != nil {
 		return false, err
 	}
-	scan.root, scan.excluded = root, makeNameSet(root.ExcludedNames)
+	scan.root, scan.base, scan.excluded = root, absolute, makeNameSet(root.ExcludedNames)
 	m.mu.Lock()
 	if tracked := m.roots[work.Path]; tracked != nil && tracked.work == work {
 		tracked.jobID = id
@@ -429,10 +429,10 @@ func (scan *managedSizeScan) issue(p string, err error) {
 	if reason == "" {
 		reason = "The filesystem entry could not be read."
 	}
-	issue := foldersizecache.ScanIssue{Path: p, Reason: reason}
+	issue := foldersizecache.ScanIssue{Path: p, Reason: reason, Folder: scan.progress.Folder}
 	count, more := len(scan.issues.Entries), scan.issues.More
 	scan.issues.Add(issue)
-	if len(scan.issues.Entries) != count || scan.issues.More != more {
+	if scan.service.managedSizes.queue == nil && (len(scan.issues.Entries) != count || scan.issues.More != more) {
 		scan.publishIssue(issue)
 	}
 	scan.progress.Failed++
@@ -483,9 +483,11 @@ func (scan *managedSizeScan) flush(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := s.persistManagedSizeUpdates(ctx, scan.updates, false); err != nil {
+	publication, err := s.persistManagedSizeUpdatesWithDeferred(ctx, scan.updates, false)
+	if err != nil {
 		return err
 	}
+	s.publishManagedSizePaths(scan.work.Path, scan.base, publication.published)
 	scan.updates, scan.flushed = scan.updates[:0], time.Now()
 	return nil
 }
@@ -493,14 +495,9 @@ func (scan *managedSizeScan) flush(ctx context.Context) error {
 // The managed-state lock serializes updates with invalidation of this
 // verification. Manual scans can still publish while SQLite is writing, so
 // recheck in-memory entries before applying the completed transaction.
-func (s *Service) persistManagedSizeUpdates(ctx context.Context, updates []foldersizecache.Update, restoring bool) error {
-	_, err := s.persistManagedSizeUpdatesWithDeferred(ctx, updates, restoring)
-	return err
-}
-
 type managedSizePublication struct {
 	waiting   map[string]bool
-	published bool
+	published map[string]bool
 }
 
 func (s *Service) persistManagedSizeUpdatesWithDeferred(ctx context.Context, updates []foldersizecache.Update, restoring bool) (managedSizePublication, error) {
@@ -528,15 +525,18 @@ func (s *Service) persistManagedSizeUpdatesWithDeferred(ctx context.Context, upd
 	if err := cache.Persist(ctx, ready); err != nil {
 		return result, err
 	}
+	result.published = make(map[string]bool, len(ready))
 	if cache.Direct() {
-		result.published = len(ready) != 0
+		for _, update := range ready {
+			result.published[update.Path] = true
+		}
 	} else {
 		s.folderSizeMu.Lock()
 		defer s.folderSizeMu.Unlock()
 		for _, update := range ready {
 			if !deferPending(update.Path) && s.canPublishManagedSizeLocked(update, now, restoring) {
 				cache.Set(update.Path, update.Entry)
-				result.published = true
+				result.published[update.Path] = true
 			}
 		}
 	}

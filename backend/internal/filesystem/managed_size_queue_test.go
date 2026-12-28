@@ -118,6 +118,10 @@ func TestManagedQueuePrioritizesChangesAndRollsUpWithoutWalkingSiblings(t *testi
 
 	service, manager, save = openManagedQueueTest(t, disk, state, true)
 	defer closeManagedQueueTest(t, service, manager)
+	firstSubscriber, stopFirst := service.SubscribeManagedSizeUpdates()
+	defer stopFirst()
+	secondSubscriber, stopSecond := service.SubscribeManagedSizeUpdates()
+	defer stopSecond()
 	writeManagedQueueFile(t, disk, "left/child/video", 12)
 	target := queuedTestScope + "/left/child/video"
 	service.InvalidateFolderSizes(target)
@@ -138,6 +142,24 @@ func TestManagedQueuePrioritizesChangesAndRollsUpWithoutWalkingSiblings(t *testi
 	}
 	requireManagedQueueSize(t, service, queuedTestScope, 21)
 	requireManagedQueueSize(t, service, queuedTestScope+"/left", 12)
+	for _, subscriber := range []<-chan ManagedSizeUpdate{firstSubscriber, secondSubscriber} {
+		var published []string
+	collect:
+		for {
+			select {
+			case update := <-subscriber:
+				if update.Scope != queuedTestScope {
+					t.Fatalf("unexpected publication scope: %+v", update)
+				}
+				published = append(published, update.Paths...)
+			default:
+				break collect
+			}
+		}
+		if want := []string{queuedTestScope, queuedTestScope + "/left", queuedTestScope + "/left/child"}; !slices.Equal(published, want) {
+			t.Fatalf("received published totals %v, want %v", published, want)
+		}
+	}
 
 	if err := os.Remove(filepath.Join(disk, "media/left/child/video")); err != nil {
 		t.Fatal(err)
@@ -176,6 +198,93 @@ func TestManagedQueuePrioritizesChangesAndRollsUpWithoutWalkingSiblings(t *testi
 		t.Fatalf("known change should run before earlier overdue folder: %v", checked)
 	}
 	requireManagedQueueSize(t, service, queuedTestScope, 11)
+}
+
+func TestManagedQueueClearsTruncatedWarningsForRecheckedFolders(t *testing.T) {
+	disk, state := t.TempDir(), t.TempDir()
+	writeManagedQueueFile(t, disk, "left/video", 1)
+	writeManagedQueueFile(t, disk, "right/video", 2)
+	writeManagedQueueFile(t, disk, "removed/video", 3)
+	left, right := queuedTestScope+"/left", queuedTestScope+"/right"
+	service, manager, save := openManagedQueueTest(t, disk, state, true)
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+
+	var issues foldersizecache.ScanIssues
+	for _, folder := range []string{left, right, queuedTestScope + "/removed"} {
+		for index := range 65 {
+			issues.Add(foldersizecache.ScanIssue{Path: fmt.Sprintf("%s/skipped-%d", folder, index), Folder: folder, Reason: "permission denied"})
+		}
+	}
+	if err := service.EnrollManagedSize(queuedTestScope, true, issues, save); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, left, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+	closeManagedQueueTest(t, service, manager)
+
+	service, manager, save = openManagedQueueTest(t, disk, state, true)
+	defer closeManagedQueueTest(t, service, manager)
+	for _, folder := range []string{queuedTestScope, right} {
+		status, err := service.ManagedSizeStatus(t.Context(), folder)
+		if err != nil || !status.MoreIssues || status.Status != "attention" {
+			t.Fatalf("warning for unchecked folder %q was lost: %+v, %v", folder, status, err)
+		}
+	}
+	status, err := service.ManagedSizeStatus(t.Context(), left)
+	if err != nil || status.MoreIssues || len(status.Issues) != 0 || status.Status == "attention" {
+		t.Fatalf("rechecked folder retained warnings: %+v, %v", status, err)
+	}
+	if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, right, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+	if err := os.RemoveAll(filepath.Join(disk, "media", "removed")); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, queuedTestScope, time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+	status, err = service.ManagedSizeStatus(t.Context(), queuedTestScope)
+	if err != nil || status.MoreIssues || len(status.Issues) != 0 || status.Status == "attention" {
+		t.Fatalf("fully rechecked root retained warnings: %+v, %v", status, err)
+	}
+	stored, err := manager.LoadFolderSizeManagement(t.Context())
+	if err != nil || stored.Issues[queuedTestScope].More {
+		t.Fatalf("old truncation warning was saved: %+v, %v", stored.Issues[queuedTestScope], err)
+	}
+}
+
+func TestManagedQueueClearsLegacyTruncationAfterAllDirectoriesAreChecked(t *testing.T) {
+	disk, state := t.TempDir(), t.TempDir()
+	writeManagedQueueFile(t, disk, "left/video", 1)
+	writeManagedQueueFile(t, disk, "right/video", 2)
+	service, manager, save := openManagedQueueTest(t, disk, state, true)
+	defer closeManagedQueueTest(t, service, manager)
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+	if err := service.EnrollManagedSize(queuedTestScope, true, foldersizecache.ScanIssues{More: true}, save); err != nil {
+		t.Fatal(err)
+	}
+	recheck := func(folder string) {
+		t.Helper()
+		if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, folder, time.Now().Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+	}
+	recheck(queuedTestScope)
+	status, err := service.ManagedSizeStatus(t.Context(), queuedTestScope)
+	if err != nil || !status.MoreIssues {
+		t.Fatalf("root checks alone must preserve unlocated warnings: %+v, %v", status, err)
+	}
+	recheck(queuedTestScope + "/left")
+	recheck(queuedTestScope + "/right")
+	status, err = service.ManagedSizeStatus(t.Context(), queuedTestScope)
+	if err != nil || status.MoreIssues || status.Status == "attention" {
+		t.Fatalf("legacy truncation remained after checking every folder: %+v, %v", status, err)
+	}
 }
 
 func TestManagedQueueRestoresAnUnfinishedFolderWithoutReopeningCompletedFolders(t *testing.T) {

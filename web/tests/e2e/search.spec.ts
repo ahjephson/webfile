@@ -189,6 +189,53 @@ test('publishing a deferred rollup refreshes only the changed search results', a
   expect(checked).toEqual(['/Files/Media'])
 })
 
+test('automatic size publication updates a descendant in an open search', async ({ page }) => {
+  test.setTimeout(60_000)
+  const fixture = await featureFixture(page, 'managed-size-search')
+  const branch = `${fixture.path}/branch`
+  const media = `${branch}/Media`
+  const backup = `${fixture.path}/Media backup`
+  await fixture.mkdir(branch)
+  await fixture.mkdir(media)
+  await fixture.mkdir(backup)
+  await fixture.write(`${media}/video.txt`, '0123456789')
+  await fixture.write(`${backup}/video.txt`, 'backup')
+  const settings = '/api/fs/jobs/managed-sizes'
+  const { enabled } = await (await page.request.get(settings)).json()
+  const { csrf_token } = await (await page.request.get('/api/session')).json()
+  const headers = { 'X-WebFile-CSRF': csrf_token }
+  if (!enabled) expect((await page.request.put(settings, { headers, data: { enabled: true } })).ok()).toBe(true)
+  try {
+    const calculation = await fixture.start('calculate_size', [fixture.path], '')
+    await expect.poll(async () => {
+      const { operations } = await (await page.request.get('/api/fs/operations')).json()
+      return operations.find((operation: { id: string }) => operation.id === calculation.id)?.state
+    }, { timeout: 15_000 }).toBe('completed')
+    const management = await (await page.request.get(settings)).json()
+    expect(management.roots).toContain(fixture.path)
+    const baseline = await (await page.request.get(`${settings}?path=${encodeURIComponent(media)}`)).json()
+    expect(baseline.size).toBe(10)
+
+    await page.route('**/api/preferences', route => route.fulfill({ json: { view_mode: 'list' } }))
+    await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+    await page.getByRole('button', { name: 'Search beneath this folder', exact: true }).click()
+    await enterSearchQuery(page, 'Media')
+    await page.getByRole('button', { name: 'Search', exact: true }).click()
+    await expect(page.getByRole('status')).toContainText('Search complete')
+    const changed = page.locator('[data-file-entry]').filter({ has: page.getByText('Media', { exact: true }) })
+    const other = page.locator('[data-file-entry]').filter({ has: page.getByText('Media backup', { exact: true }) })
+    await expect(changed).toBeVisible()
+    await expect(other).toBeVisible()
+
+    await fixture.write(`${media}/next.txt`, 'next')
+    await expect(changed.getByText('14 B', { exact: true })).toBeVisible({ timeout: 30_000 })
+    await expect(other).toBeVisible()
+  } finally {
+    await page.request.delete(`${settings}?path=${encodeURIComponent(fixture.path)}`, { headers })
+    if (!enabled) await page.request.put(settings, { headers, data: { enabled: false } })
+  }
+})
+
 test('search can be cancelled in the main view and late responses cannot restore a closed search', async ({ page }) => {
   let release: () => void = () => {}
   const held = new Promise<void>(resolve => { release = resolve })

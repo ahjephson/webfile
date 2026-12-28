@@ -36,20 +36,32 @@ func (s *Service) replayManagedSizeCache(ctx context.Context, now time.Time) {
 	if next == nil {
 		return
 	}
-	update, err := s.replayManagedRoot(ctx, scope, next)
-	if err != nil && ctx.Err() == nil {
+	if err := s.replayManagedRoot(ctx, scope, next); err != nil && ctx.Err() == nil {
 		next.replayAt = now.Add(time.Minute)
 		slog.Warn("replay managed folder sizes", "path", scope, "err", err)
 	}
-	if update.Scope != "" {
-		m.updatesMu.Lock()
-		for subscriber := range m.subscribers {
-			select {
-			case subscriber <- update:
-			default:
-			}
+}
+
+func (m *managedFolderSizes) publishSizeUpdate(update ManagedSizeUpdate) {
+	m.updatesMu.Lock()
+	defer m.updatesMu.Unlock()
+	for subscriber := range m.subscribers {
+		select {
+		case subscriber <- update:
+		default:
 		}
-		m.updatesMu.Unlock()
+	}
+}
+
+func (s *Service) publishManagedSizePaths(scope, base string, published map[string]bool) {
+	paths := make([]string, 0, len(published))
+	for absolute := range published {
+		if relative, err := filepath.Rel(base, absolute); err == nil && isSameOrDescendant(base, absolute) {
+			paths = append(paths, VirtualJoin(scope, filepath.ToSlash(relative)))
+		}
+	}
+	if len(paths) != 0 {
+		s.managedSizes.publishSizeUpdate(ManagedSizeUpdate{Scope: scope, Paths: paths})
 	}
 }
 
@@ -72,24 +84,19 @@ func (s *Service) SubscribeManagedSizeUpdates() (<-chan ManagedSizeUpdate, func(
 	}
 }
 
-func (s *Service) replayManagedRoot(ctx context.Context, scope string, root *managedSizeRoot) (ManagedSizeUpdate, error) {
-	var update ManagedSizeUpdate
-	notify := func(path string) {
-		update.Scope = scope
-		update.Paths = append(update.Paths, path)
-	}
+func (s *Service) replayManagedRoot(ctx context.Context, scope string, root *managedSizeRoot) error {
 	configured, base, err := s.BackgroundFolder(scope)
 	if err != nil {
-		return update, err
+		return err
 	}
 	m := &s.managedSizes
 	if err := m.queue.EnsureManagedSizeQueue(ctx, scope, configured.cacheID, time.Unix(0, 0)); err != nil {
-		return update, err
+		return err
 	}
 	if root.restoreMemory {
 		totals, err := m.queue.ManagedSizeTotalsToRestore(ctx, scope, s.folderSizeCache.Policy.MaxEntries)
 		if err != nil {
-			return update, err
+			return err
 		}
 		updates := make([]foldersizecache.Update, 0, len(totals))
 		for _, total := range totals {
@@ -99,32 +106,23 @@ func (s *Service) replayManagedRoot(ctx context.Context, scope string, root *man
 		}
 		publication, err := s.persistManagedSizeUpdatesWithDeferred(ctx, updates, true)
 		if err != nil {
-			return update, err
+			return err
 		}
 		root.restoreMemory = len(publication.waiting) != 0
-		if publication.published {
-			update.Scope = scope
+		if len(publication.published) != 0 {
+			m.publishSizeUpdate(ManagedSizeUpdate{Scope: scope})
 		}
 	}
-	publisher := managedSizeScan{service: s, work: &ManagedSizeWork{Path: scope}, onQueuedPublication: notify}
+	publisher := managedSizeScan{service: s, work: &ManagedSizeWork{Path: scope}}
 	if err := publisher.publishQueuedSizes(ctx, base); err != nil {
-		return update, err
+		return err
 	}
-	err = s.replayCachedSizeRollups(ctx, root, func(absolute string) {
-		if relative, err := filepath.Rel(base, absolute); err == nil {
-			if relative == "." {
-				notify(scope)
-			} else {
-				notify(VirtualJoin(scope, filepath.ToSlash(relative)))
-			}
-		}
-	})
-	return update, err
+	return s.replayCachedSizeRollups(ctx, scope, base, root)
 }
 
 // A cached-only ancestor can also have a pending foreground calculation.
 // Replay its proven adjustment unless another calculation replaced its base.
-func (s *Service) replayCachedSizeRollups(ctx context.Context, root *managedSizeRoot, notify func(string)) error {
+func (s *Service) replayCachedSizeRollups(ctx context.Context, scope, base string, root *managedSizeRoot) error {
 	updates := make([]foldersizecache.Update, 0, len(root.pendingRollups))
 	for absolute, update := range root.pendingRollups {
 		current, found, err := s.managedSizeEntry(ctx, absolute, time.Now())
@@ -145,10 +143,8 @@ func (s *Service) replayCachedSizeRollups(ctx context.Context, root *managedSize
 	for absolute := range root.pendingRollups {
 		if !publication.waiting[absolute] {
 			delete(root.pendingRollups, absolute)
-			if publication.published {
-				notify(absolute)
-			}
 		}
 	}
+	s.publishManagedSizePaths(scope, base, publication.published)
 	return nil
 }

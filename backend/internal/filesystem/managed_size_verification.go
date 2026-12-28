@@ -210,9 +210,11 @@ func (scan *managedSizeScan) commitVerification(ctx context.Context, state *mana
 		}
 		updates = append(updates, foldersizecache.Update{Path: absolute, Entry: total.Entry, NotAfter: state.Started, ReplaceAt: total.Previous})
 	}
-	if err := s.persistManagedSizeUpdates(ctx, updates, state.restoring); err != nil {
+	publication, err := s.persistManagedSizeUpdatesWithDeferred(ctx, updates, state.restoring)
+	if err != nil {
 		return verificationStoreError("Could not save verified totals.", err)
 	}
+	s.publishManagedSizePaths(scan.work.Path, state.Base, publication.published)
 	return nil
 }
 

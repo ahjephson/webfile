@@ -23,6 +23,7 @@ export function createExplorerWorkspace(workerScope: () => string) {
   const thumbnails = createThumbnailJobs(workerScope)
   const operationsVisible = ref(false)
   const taskAttention = ref(false)
+  const panes = shallowReactive(new Map<PaneId, PaneController>())
   const uploadFailureNotices = new Set<string>()
   let preferenceWrites: Promise<unknown> = Promise.resolve()
   let uploadTail: Promise<void> = Promise.resolve()
@@ -31,7 +32,7 @@ export function createExplorerWorkspace(workerScope: () => string) {
   return {
     split: ref(false),
     activePane: ref<PaneId>('left'),
-    panes: shallowReactive(new Map<PaneId, PaneController>()),
+    panes,
     clipboard: ref<{ mode: TransferMode; paths: string[] } | null>(null),
     drag: shallowRef<{ token: string; entries: FileEntry[] } | null>(null),
     operationsVisible,
@@ -42,6 +43,9 @@ export function createExplorerWorkspace(workerScope: () => string) {
     thumbnailJobs: thumbnails.jobs,
     thumbnails,
     preferences,
+    refreshPaneListings() {
+      for (const pane of panes.values()) pane.refreshListing()
+    },
     claimUploadFailureNotice(attempt: string | undefined, message: string | undefined) {
       if (!attempt || !message) return true
       const notice = `${attempt}:${message}`

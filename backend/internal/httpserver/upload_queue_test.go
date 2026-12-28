@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"webfile/internal/clienterror"
 	"webfile/internal/filesystem"
 	"webfile/internal/operations"
 )
@@ -43,13 +44,79 @@ func TestAbandonedUploadExpiresInHistoryAndCanBeRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed, found := manager.Get(first.ID)
-	if !found || failed.State != operations.StateFailed || len(failed.Diagnostics) == 0 ||
+	if !found || failed.State != operations.StateFailed || failed.Phase != "expired" || len(failed.Diagnostics) == 0 ||
 		!strings.Contains(failed.Diagnostics[0].Detail, "seven days") {
 		t.Fatalf("expired upload did not explain why it stopped: %+v", failed)
 	}
 	retry := init(strings.Repeat("b", 32))
 	if retry.State != operations.StateQueued || retry.AttemptID == first.AttemptID {
 		t.Fatalf("expired upload blocked a new attempt: %+v", retry)
+	}
+}
+
+func TestPartialUploadExpiryUpdatesFailedAndInterruptedHistory(t *testing.T) {
+	for _, state := range []operations.State{operations.StateFailed, operations.StateInterrupted} {
+		t.Run(string(state), func(t *testing.T) {
+			target, _ := testDownloadServer(t)
+			database := filepath.Join(t.TempDir(), "tasks.db")
+			open := func() *operations.Manager {
+				manager, err := operations.Open(database, 50, 2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = manager.Close(t.Context()) })
+				return manager
+			}
+			manager := open()
+			uploads := filesystem.NewUploadManager(target.files.Resolver(), t.TempDir())
+			server := NewWorker(target.files, uploads, nil, nil, manager, "")
+			initial := initializeReportedUpload(t, server)
+			response := httptest.NewRecorder()
+			server.uploadChunk(response, httptest.NewRequest(http.MethodPut,
+				"/api/fs/uploads/chunk?id="+initial.Upload.ID+"&offset=0&attempt_id="+initial.Operation.AttemptID, strings.NewReader("ab")))
+			if response.Code != http.StatusOK {
+				t.Fatalf("stage partial upload: %d %s", response.Code, response.Body.String())
+			}
+			if state == operations.StateFailed {
+				reportFailedUpload(t, server, initial.Operation)
+			} else {
+				// Reopen running history as a worker would after a restart,
+				// retaining the checkpoint from the previous process.
+				manager.SetExternalCancel(initial.Operation.ID, func() {})
+				if err := manager.Close(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				manager = open()
+				uploads.SetExpiryHandler(manager.ExpireUpload)
+			}
+			before, _ := manager.Get(initial.Operation.ID)
+			if before.State != state || before.BytesDone != 2 || before.FinishedAt == nil {
+				t.Fatalf("expected a stopped partial upload: %+v", before)
+			}
+			if err := uploads.Prune(time.Now().Add(8 * 24 * time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			expired, _ := manager.Get(initial.Operation.ID)
+			if expired.State != state || expired.Phase != "expired" || expired.Error != string(clienterror.UploadExpired) ||
+				expired.BytesDone != 2 || expired.FinishedAt == nil || !expired.FinishedAt.Equal(*before.FinishedAt) {
+				t.Fatalf("expiry did not update stopped history: %+v", expired)
+			}
+			if _, advanced := manager.AdvanceExternal(operations.Operation{ID: expired.ID, State: operations.StateCompleted}, expired.AttemptID); advanced {
+				t.Fatal("a late result revived an expired upload")
+			}
+			if err := manager.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			manager = open()
+			stored, _ := manager.Get(initial.Operation.ID)
+			if stored.Phase != "expired" || stored.Error != expired.Error {
+				t.Fatalf("expiry lost after restart: %+v", stored)
+			}
+			retry := initializeReportedUpload(t, NewWorker(target.files, uploads, nil, nil, manager, ""))
+			if retry.Upload.Offset != 0 || retry.Operation.AttemptID == initial.Operation.AttemptID || retry.Operation.Phase == "expired" {
+				t.Fatalf("retry did not start from zero: %+v", retry)
+			}
+		})
 	}
 }
 

@@ -203,16 +203,22 @@ func (m *Manager) MoveQueued(id string, direction int) (Operation, bool) {
 		}
 	}
 	target := index + direction
-	if target >= 0 && target < len(m.queue) && m.queue[target] == m.earlyID {
-		target += direction
-	}
-	if index < 0 || target < 0 || target >= len(m.queue) {
+	if index < 0 || id == m.earlyID {
 		return cloneOperation(rec.op), false
 	}
-	m.queue[index], m.queue[target] = m.queue[target], m.queue[index]
-	m.refreshQueuePositionsLocked()
-	m.scheduleLocked()
-	return cloneOperation(rec.op), true
+	isJob := IsOperationJob(rec.op.Kind)
+	for ; target >= 0 && target < len(m.queue); target += direction {
+		targetID := m.queue[target]
+		other := m.records[targetID]
+		if targetID == m.earlyID || other == nil || other.op.State != StateQueued || IsOperationJob(other.op.Kind) != isJob {
+			continue
+		}
+		m.queue[index], m.queue[target] = m.queue[target], m.queue[index]
+		m.refreshQueuePositionsLocked()
+		m.scheduleLocked()
+		return cloneOperation(rec.op), true
+	}
+	return cloneOperation(rec.op), false
 }
 
 func (m *Manager) HasQueuedKind(kind string) bool {
@@ -236,13 +242,15 @@ func (m *Manager) removeFromQueueLocked(id string) {
 }
 
 func (m *Manager) refreshQueuePositionsLocked() {
-	position := 0
+	positions := make(map[bool]int, 2)
 	for _, id := range m.queue {
 		rec := m.records[id]
 		if rec == nil || rec.op.State != StateQueued {
 			continue
 		}
-		position++
+		isJob := IsOperationJob(rec.op.Kind)
+		positions[isJob]++
+		position := positions[isJob]
 		if rec.op.QueuePosition == position {
 			continue
 		}

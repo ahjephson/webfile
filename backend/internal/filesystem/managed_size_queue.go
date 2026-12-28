@@ -52,6 +52,20 @@ func (scan *managedSizeScan) checkQueuedFolder(ctx context.Context, base string,
 		if !m.enabled.Load() || root == nil || root.work != work || root.version != work.version {
 			return false, errManagedSizeChanged
 		}
+		if since := root.issues.LegacyOverflowSince; since > 0 {
+			checked, err := m.queue.ManagedSizeDiagnosticsCheckedSince(ctx, work.Path, since)
+			if err != nil {
+				return false, verificationStoreError("Could not check diagnostic coverage.", err)
+			}
+			if checked {
+				report := root.issues
+				report.LegacyOverflowSince = 0
+				report.More = len(report.OverflowFolders) != 0
+				if _, err := m.saveIssuesLocked(work.Path, root, report, save); err != nil {
+					return false, verificationStoreError("Could not save the folder check diagnostics.", err)
+				}
+			}
+		}
 		if work.publishCount > 0 {
 			if err := scan.publishQueuedSizes(ctx, base); err != nil {
 				return false, err
@@ -221,24 +235,44 @@ func (scan *managedSizeScan) commitQueuedFolder(ctx context.Context, base string
 		}
 		return nil
 	}
-	report := foldersizecache.ScanIssues{More: root.issues.More || scan.issues.More, Entries: slices.Clone(root.issues.Entries)}
+	report := root.issues.Clone()
 	if update.Entry != nil {
 		report.Entries = slices.DeleteFunc(report.Entries, func(issue foldersizecache.ScanIssue) bool {
+			if issue.Folder != "" {
+				return issue.Folder == update.Folder
+			}
 			return issue.Path == update.Folder || path.Dir(issue.Path) == update.Folder
 		})
+		delete(report.OverflowFolders, update.Folder)
+		if err := pruneRemovedSizeDiagnostics(ctx, m.queue, rootPath, update.Folder, &report); err != nil {
+			return verificationStoreError("Could not check folders with saved diagnostics.", err)
+		}
 	}
 	for _, issue := range scan.issues.Entries {
+		issue.Folder = update.Folder
 		if index := slices.IndexFunc(report.Entries, func(saved foldersizecache.ScanIssue) bool { return saved.Path == issue.Path }); index >= 0 {
 			report.Entries[index] = issue
 		} else {
 			report.Add(issue)
 		}
 	}
+	if scan.issues.More {
+		report.AddOverflow(update.Folder)
+	}
 	if update.RecheckParent {
 		report.Entries = slices.DeleteFunc(report.Entries, func(issue foldersizecache.ScanIssue) bool {
 			return virtualWithin(update.Folder, issue.Path)
 		})
+		for folder := range report.OverflowFolders {
+			if virtualWithin(update.Folder, folder) {
+				delete(report.OverflowFolders, folder)
+			}
+		}
 	}
+	if report.LegacyOverflowSince < 0 {
+		report.LegacyOverflowSince = update.Discovered.UnixNano()
+	}
+	report.More = report.LegacyOverflowSince != 0 || len(report.OverflowFolders) != 0
 	if _, err := m.saveIssuesLocked(rootPath, root, report, save); err != nil {
 		return verificationStoreError("Could not save the folder check diagnostics.", err)
 	}
@@ -248,6 +282,56 @@ func (scan *managedSizeScan) commitQueuedFolder(ctx context.Context, base string
 	if scan.work.publishCount > 0 && (update.Changed != "" || scan.work.publishCount >= managedSizeWriteBatch ||
 		time.Since(scan.work.lastPublish) >= scan.service.folderSizeCache.Policy.RefreshBatchDuration) {
 		return scan.publishQueuedSizes(ctx, base)
+	}
+	return nil
+}
+
+// A successful parent check can remove a queued subtree before that subtree
+// gets another turn. Use the committed child list to remove its warnings too.
+func pruneRemovedSizeDiagnostics(ctx context.Context, queue ManagedSizeQueueStore, scope, folder string, report *foldersizecache.ScanIssues) error {
+	child := func(owner string) string {
+		relative, under := strings.CutPrefix(owner, folder+"/")
+		if under {
+			name, _, _ := strings.Cut(relative, "/")
+			return VirtualJoin(folder, name)
+		}
+		return ""
+	}
+	issueChild := func(issue foldersizecache.ScanIssue) string {
+		if issue.Folder != "" {
+			return child(issue.Folder)
+		}
+		return child(path.Dir(issue.Path))
+	}
+	candidates := make(map[string]bool)
+	for _, issue := range report.Entries {
+		if name := issueChild(issue); name != "" {
+			candidates[name] = true
+		}
+	}
+	for owner := range report.OverflowFolders {
+		if name := child(owner); name != "" {
+			candidates[name] = true
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	children := make([]string, 0, len(candidates))
+	for name := range candidates {
+		children = append(children, name)
+	}
+	missing, err := queue.ManagedSizeMissingFolders(ctx, scope, children)
+	if err != nil || len(missing) == 0 {
+		return err
+	}
+	report.Entries = slices.DeleteFunc(report.Entries, func(issue foldersizecache.ScanIssue) bool {
+		return missing[issueChild(issue)]
+	})
+	for owner := range report.OverflowFolders {
+		if missing[child(owner)] {
+			delete(report.OverflowFolders, owner)
+		}
 	}
 	return nil
 }
@@ -293,19 +377,23 @@ func (scan *managedSizeScan) publishQueuedSizes(ctx context.Context, base string
 			return verificationStoreError("Could not publish completed folder totals.", err)
 		}
 		paths := make([]string, 0, len(totals)-len(publication.waiting))
+		published := make([]string, 0, len(publication.published))
 		for index, total := range totals {
 			if publication.waiting[absolute[index]] {
 				deferred = true
 				continue
 			}
 			paths = append(paths, total.Path)
-			if scan.onQueuedPublication != nil && publication.published && absolute[index] != "" {
-				scan.onQueuedPublication(total.Path)
+			if publication.published[absolute[index]] {
+				published = append(published, total.Path)
 			}
 			if root != nil {
 				delete(root.cachedRollups, absolute[index])
 				delete(root.pendingRollups, absolute[index])
 			}
+		}
+		if len(published) != 0 {
+			m.publishSizeUpdate(ManagedSizeUpdate{Scope: scope, Paths: published})
 		}
 		if len(paths) == 0 {
 			continue

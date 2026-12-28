@@ -651,7 +651,7 @@ func (m *Manager) ReportExternalFailure(id, attempt string, stop func(string)) (
 		if stop != nil {
 			stop(rec.op.ID)
 		}
-		m.failExternalLocked(rec, clienterror.New("upload request failed outside the worker", clienterror.Incomplete))
+		m.failExternalLocked(rec, "failed", clienterror.New("upload request failed outside the worker", clienterror.Incomplete))
 		rec.clientFailure = true
 	}
 	return cloneOperation(rec.op), true
@@ -686,7 +686,7 @@ func (m *Manager) FailExternal(id string, observed time.Time, err error) {
 	if rec == nil || !rec.external || rec.op.State != StateRunning || rec.externalProgressAt.After(observed) {
 		return
 	}
-	m.failExternalLocked(rec, err)
+	m.failExternalLocked(rec, "failed", err)
 }
 
 // ExpireUpload holds the task lock until the upload manager has rechecked and
@@ -699,20 +699,32 @@ func (m *Manager) ExpireUpload(id string, discard func() (bool, error)) error {
 		return err
 	}
 	rec := m.records[id]
-	if rec != nil && rec.op.Kind == "upload" && (rec.op.State == StateQueued || rec.op.State == StateRunning) {
-		m.failExternalLocked(rec, clienterror.WithDiagnostic(clienterror.New("upload checkpoint expired", clienterror.Incomplete),
-			"The upload expired after seven days without activity. Select the file again to restart it."))
+	if rec != nil && rec.op.Kind == "upload" {
+		switch rec.op.State {
+		case StateQueued, StateRunning, StateFailed, StateInterrupted:
+			rec.clientFailure = false
+			m.failExternalLocked(rec, "expired", clienterror.WithDiagnostic(clienterror.New("upload checkpoint expired", clienterror.UploadExpired),
+				"The upload expired after seven days without activity. Select the file again to restart it."))
+		}
 	}
 	return nil
 }
 
-func (m *Manager) failExternalLocked(rec *record, err error) {
+func (m *Manager) failExternalLocked(rec *record, phase string, err error) {
 	rec.op.Paused = false
-	rec.op.Diagnostics = []Diagnostic{{Phase: rec.op.Phase, Detail: clienterror.Diagnostic(err)}}
-	rec.op.State, rec.op.Phase = StateFailed, "failed"
+	diagnostic := Diagnostic{Phase: rec.op.Phase, Detail: clienterror.Diagnostic(err)}
+	updatedAt := rec.op.advanceUpdatedAt(time.Now())
+	if !terminalState(rec.op.State) {
+		rec.op.State = StateFailed
+		rec.op.FinishedAt = timePointer(updatedAt)
+		rec.op.Diagnostics = []Diagnostic{diagnostic}
+	} else {
+		diagnostic.Phase = phase
+		rec.op.Diagnostics = append(rec.op.Diagnostics, diagnostic)
+	}
+	rec.op.Phase = phase
 	slog.Error("external task failed", "id", rec.op.ID, "kind", rec.op.Kind, "err", err)
 	rec.op.Error, rec.op.Message = clienterror.Text(err), "Upload stopped"
-	rec.op.FinishedAt = timePointer(rec.op.advanceUpdatedAt(time.Now()))
 	rec.op.Cancellable, rec.cancel = false, nil
 	resetTransferRate(rec)
 	m.persistLocked(rec, true)

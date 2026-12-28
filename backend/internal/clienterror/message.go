@@ -25,6 +25,7 @@ const (
 	Cancelled                 Message = "The operation was cancelled."
 	Timeout                   Message = "The operation timed out. Please try again."
 	Incomplete                Message = "The transfer was interrupted. Please try again to resume it."
+	UploadExpired             Message = "The partial upload expired. Select the file again to start over."
 	Recovery                  Message = "Some files have been retained for recovery. Contact your administrator before retrying."
 	Cleanup                   Message = "Cleanup could not be completed. Some files may remain; contact your administrator."
 	Unavailable               Message = "Tasks are currently unavailable. Please try again."
@@ -106,7 +107,7 @@ func Text(err error) string {
 func Stored(text string) string {
 	switch Message(text) {
 	case "", Unknown, NotFound, Permission, Exists, NoSpace, Quota, ReadOnly,
-		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete,
+		InvalidPath, NotDirectory, TooLarge, Cancelled, Timeout, Incomplete, UploadExpired,
 		Recovery, Cleanup, Unavailable, UndoChanged, UploadPrefixMismatch, EditorExchangeUnavailable, ArchiveWithinSource, ArchiveDuplicateNames,
 		ArchiveInvalidName, ArchiveUnsupportedSource, ArchiveSourceChanged, ArchiveToolUnavailable, ArchiveToolFailed,
 		ThumbnailToolUnavailable, ThumbnailProbe, ThumbnailGenerate, ThumbnailPublish, ThumbnailDiscovery, ThumbnailScanFailed, ThumbnailUnsupported, FolderSizeFailed:

@@ -293,6 +293,14 @@ func (s *Service) CalculateFolderSizes(ctx context.Context, virtualPath string, 
 				details.ScanReport.Issues.Entries = slices.Clone(details.ScanReport.Issues.Entries)
 				for index, issue := range details.ScanReport.Issues.Entries {
 					details.ScanReport.Issues.Entries[index].Path = VirtualJoin(details.Path, issue.Path)
+					details.ScanReport.Issues.Entries[index].Folder = VirtualJoin(details.Path, issue.Folder)
+				}
+				if relative := details.ScanReport.Issues.OverflowFolders; len(relative) != 0 {
+					folders := make(map[string]bool, len(relative))
+					for folder := range relative {
+						folders[VirtualJoin(details.Path, folder)] = true
+					}
+					details.ScanReport.Issues.OverflowFolders = folders
 				}
 			default:
 			}
@@ -433,16 +441,17 @@ func (s *Service) calculateAndCacheFolderSize(abs string, job *folderSizeJob) {
 	var err error
 	var started time.Time
 	var report FolderScanReport
-	var skipped func(string, error)
+	var skipped func(string, string, error)
 	if job.cacheDescendants {
-		skipped = func(path string, err error) {
+		skipped = func(path, folder string, err error) {
 			report.Skipped++
 			relative, _ := filepath.Rel(abs, path)
+			checked, _ := filepath.Rel(abs, folder)
 			reason := clienterror.Diagnostic(err)
 			if reason == "" {
 				reason = "Could not read the item."
 			}
-			report.Issues.Add(foldersizecache.ScanIssue{Path: filepath.ToSlash(relative), Reason: reason})
+			report.Issues.Add(foldersizecache.ScanIssue{Path: filepath.ToSlash(relative), Reason: reason, Folder: filepath.ToSlash(checked)})
 			if len(report.Examples) < 5 {
 				report.Examples = append(report.Examples, fmt.Sprintf("%q: %s", filepath.ToSlash(relative), reason))
 			}
@@ -670,7 +679,7 @@ func (s *Service) finishDirectFolderSize(abs string, job *folderSizeJob, sizes m
 	return persistErr
 }
 
-func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool, checkpoint func(string, foldersizecache.Entry), skipped func(string, error), waitForScan func() error, observe func(string, foldersizecache.Entry)) (map[string]foldersizecache.Entry, error) {
+func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescendants bool, checkpoint func(string, foldersizecache.Entry), skipped func(string, string, error), waitForScan func() error, observe func(string, foldersizecache.Entry)) (map[string]foldersizecache.Entry, error) {
 	if waitForScan == nil {
 		waitForScan = ctx.Err
 	}
@@ -757,7 +766,7 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 			current.size.Incomplete = true
 			current.cacheable = false
 			if skipped != nil {
-				skipped(path, err)
+				skipped(path, current.path, err)
 			}
 			return nil
 		}
@@ -773,7 +782,7 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 					opened.cacheable = true
 				} else if skipped != nil {
 					opened.size.Incomplete, opened.size.DirectBytesKnown = true, false
-					skipped(path, err)
+					skipped(path, path, err)
 				}
 			}
 			stack = append(stack, opened)
@@ -791,7 +800,7 @@ func (s *Service) scanFolderSizes(ctx context.Context, abs string, cacheDescenda
 			total.Incomplete = true
 			total.DirectBytesKnown = false
 			if skipped != nil {
-				skipped(path, err)
+				skipped(path, parent, err)
 			}
 			return nil
 		}

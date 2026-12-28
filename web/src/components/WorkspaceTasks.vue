@@ -343,10 +343,6 @@ async function onArchivePasswordAfterHide() {
   pendingPasswordTerminal.value = null
 }
 
-function refreshPaneListings() {
-  for (const pane of workspace.panes.values()) pane.refreshListing()
-}
-
 function showError(err: unknown, summary = 'Operation failed') {
   toast.add({ severity: 'error', summary, detail: err instanceof Error ? err.message : String(err), life: 5000 })
 }
@@ -372,7 +368,7 @@ function operationLabel(value: string) {
     :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
     :worker-scope="workerScope" :current-path="activePane?.path.value ?? '/'" :show-hidden="activePane?.showHidden.value ?? false"
     :hide-inaccessible="workspace.preferences.value?.hide_inaccessible ?? false"
-    @job-started="updateOperation" @management-changed="refreshPaneListings" @refresh-session="emit('refreshSession')"
+    @job-started="updateOperation" @management-changed="workspace.refreshPaneListings" @refresh-session="emit('refreshSession')"
     @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
     @pause-job="toggleOperationPause" @pause-thumbnail="toggleThumbnailPause"
     @refresh-thumbnails="workspace.loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"

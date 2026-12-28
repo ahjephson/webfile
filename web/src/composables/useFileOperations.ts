@@ -6,7 +6,8 @@ import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
 
 export function canDiscardUpload(operation: FileOperation): boolean {
-  return !operation.elevation_ended && operation.kind === 'upload' && operation.bytes_done > 0 && ['failed', 'interrupted'].includes(operation.state)
+  return !operation.elevation_ended && operation.kind === 'upload' && operation.phase !== 'expired' &&
+    operation.bytes_done > 0 && ['failed', 'interrupted'].includes(operation.state)
 }
 
 function retainOperations(operations: FileOperation[]): FileOperation[] {

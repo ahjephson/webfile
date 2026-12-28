@@ -265,7 +265,6 @@ const largeDirectoryThreshold = 10_000
 const largeDirectoryRefreshInterval = 5000
 let explorerDisposed = false
 let terminalRefreshTimer: number | null = null
-let managedRefreshTimer: number | null = null
 const uploadBatchFolders = new Map<string, number>()
 let acceptedHashLocation: {
   url: string
@@ -313,19 +312,22 @@ const {
       if (path === currentPath.value) void refreshInvalidatedDirectory()
     }, 120)
   },
-  onOperation: handleOperationUpdate,
+  onOperation: updateOperation,
   onThumbnailJob: workspace.thumbnails.update,
   onManagedSizes: (scope, paths) => {
     if (!props.paneVisible) return
+    const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
     const within = (path: string) => path === scope || path.startsWith(`${scope}/`)
-    if (detailsVisible.value && within(detailsPath.value)) detailsSizeRevision.value++
-    const parent = scope.slice(0, scope.lastIndexOf('/')) || '/'
+    const changed = new Set(paths)
+    const affects = (path: string) => paths.length === 0 ? within(path) : changed.has(path)
+    if (detailsVisible.value && affects(detailsPath.value)) detailsSizeRevision.value++
     if (viewingSearch.value) {
-      const changed = new Set(paths)
       for (const entry of searchResults.value) {
-        if (entry.is_dir && changed.has(entry.path)) void updateSearchFolderSize(entry.path)
+        if (entry.is_dir && affects(entry.path)) void updateSearchFolderSize(entry.path)
       }
-    } else if (within(currentPath.value) || parent === currentPath.value) {
+    } else if (affects(currentPath.value) || (paths.length === 0
+      ? parent(scope) === currentPath.value
+      : paths.some(path => parent(path) === currentPath.value))) {
       scheduleTerminalRefresh()
     }
   },
@@ -553,7 +555,17 @@ onMounted(async () => {
   workspace.panes.set(props.paneId, {
     path: currentPath, showHidden, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
     markFolderSizesChanged, snapshot: directorySnapshot, cancelRealtimeOperation,
-    refreshListing: () => { if (props.paneVisible) void refreshInvalidatedDirectory() },
+    refreshListing: () => {
+      if (!props.paneVisible) return
+      if (detailsVisible.value) detailsSizeRevision.value++
+      if (viewingSearch.value) {
+        for (const entry of searchResults.value) {
+          if (entry.is_dir) void updateSearchFolderSize(entry.path)
+        }
+      } else {
+        void refreshInvalidatedDirectory()
+      }
+    },
   })
   sizeFreshnessTimer = window.setInterval(updateFolderSizeAge, 15_000)
   const shared = otherPane.value?.snapshot()
@@ -663,7 +675,6 @@ onBeforeUnmount(() => {
   if (sizeFreshnessTimer !== null) window.clearInterval(sizeFreshnessTimer)
   if (sizeRefreshPoll !== null) window.clearTimeout(sizeRefreshPoll)
   if (terminalRefreshTimer !== null) window.clearTimeout(terminalRefreshTimer)
-  if (managedRefreshTimer !== null) window.clearTimeout(managedRefreshTimer)
   if (largeDirectoryRefreshTimer !== null) window.clearTimeout(largeDirectoryRefreshTimer)
   window.removeEventListener('keydown', onGlobalKeyDown)
   window.removeEventListener('popstate', applyHashPath)
@@ -781,8 +792,7 @@ async function saveSettings(preferences: UserPreferences, managedSizes?: { scope
   try {
     if (managedSizes) {
       await api.setManagedSizes(managedSizes.scope, managedSizes.enabled)
-      if (detailsVisible.value) detailsSizeRevision.value++
-      void refreshInvalidatedDirectory()
+      workspace.refreshPaneListings()
     }
     const saved = normalizePreferences(await persistPreferences(preferences))
     applyPreferences(saved)
@@ -1553,14 +1563,13 @@ async function prepareExtraction(destination: string) {
   extractDestination.value = destination
   extractBusy.value = true
   try {
-    const started = await startExtractions(
+    await startExtractions(
       extractTargets.value.map(entry => entry.path),
       extractDestination.value,
       'separate_directories',
       userPreferences.value.extract_existing_files,
       userPreferences.value.extract_delete_archive,
     )
-    for (const operation of started) handleOperationUpdate(operation)
     workspace.signalTaskAdded()
     clearSelection()
     extractVisible.value = false
@@ -1571,24 +1580,6 @@ async function prepareExtraction(destination: string) {
   }
 }
 
-function handleOperationUpdate(operation: FileOperation) {
-  const previous = operations.value.find(item => item.id === operation.id)
-  updateOperation(operation)
-  if (operation.kind !== 'refresh_folder_sizes' || operation.state !== 'running' || !props.paneVisible ||
-    operation.items_done <= (previous?.items_done ?? 0) || managedRefreshTimer !== null) return
-  const scope = operation.sources?.[0]
-  if (!scope) return
-  const affects = (path: string) => path === scope || path.startsWith(`${scope}/`)
-  const directory = currentPath.value
-  const parent = scope.slice(0, scope.lastIndexOf('/')) || '/'
-  if (!affects(directory) && directory !== parent && !(detailsVisible.value && affects(detailsPath.value))) return
-  managedRefreshTimer = window.setTimeout(() => {
-    managedRefreshTimer = null
-    if (detailsVisible.value && affects(detailsPath.value)) detailsSizeRevision.value++
-    if (!viewingSearch.value && currentPath.value === directory) void refreshInvalidatedDirectory()
-  }, entries.value.length >= largeDirectoryThreshold ? 10_000 : 3000)
-}
-
 function openExtract(entries: FileEntry[]) {
   extractTargets.value = uniqueArchives(entries)
   extractDestination.value = currentPath.value
@@ -1597,8 +1588,7 @@ function openExtract(entries: FileEntry[]) {
 
 async function extractHere(entries: FileEntry[]) {
   try {
-    const started = await startExtractions(uniqueArchives(entries).map(entry => entry.path), currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
-    for (const operation of started) handleOperationUpdate(operation)
+    await startExtractions(uniqueArchives(entries).map(entry => entry.path), currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
     workspace.signalTaskAdded()
     clearSelection()
   } catch (err) {

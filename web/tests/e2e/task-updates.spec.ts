@@ -9,6 +9,22 @@ const task = (id: string, state: string, updated = 1) => ({ id, kind: 'upload', 
   progress_done: 1, progress_total: 10, progress_unit: 'bytes', cancellable: state === 'running',
   started_at: '2000-01-01T00:00:00Z', updated_at: `2000-01-01T00:00:00.00000${updated}Z` })
 
+test('expired partial uploads show restart guidance and can be removed from history', async ({ page }) => {
+  const error = 'The partial upload expired. Select the file again to start over.'
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [
+    { ...task('expired', 'failed'), phase: 'expired', error },
+    task('resumable', 'failed'),
+  ] } }))
+  await page.goto('/')
+  const history = await openTaskHistory(page)
+  const expired = await selectTask(history, 'expired.txt')
+  await expect(expired.getByText(error, { exact: true })).toBeVisible()
+  await expect(expired.getByRole('button', { name: /Remove .* from history/ })).toBeVisible()
+  await expect(expired.getByRole('button', { name: 'Discard partial upload' })).toHaveCount(0)
+  const resumable = await selectTask(history, 'resumable.txt')
+  await expect(resumable.getByRole('button', { name: 'Discard partial upload' })).toBeVisible()
+})
+
 for (const rejectedRequest of ['init-response', 'chunk']) {
   for (const blockedReport of [false, true]) {
     test(`proxy 500 on ${rejectedRequest} fails the task${blockedReport ? ' even while failure reports are blocked and after reload' : ''}`, async ({ page }) => {

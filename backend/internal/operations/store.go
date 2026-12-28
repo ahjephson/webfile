@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS managed_size_queue (
     pending INTEGER NOT NULL DEFAULT 1,
     direct_bytes INTEGER,
     directory_modified INTEGER NOT NULL DEFAULT 0,
+    diagnostic_checked_at INTEGER NOT NULL DEFAULT 0,
     revision INTEGER NOT NULL DEFAULT 0,
     publication_generation TEXT NOT NULL DEFAULT '',
     publish INTEGER NOT NULL DEFAULT 0,
@@ -208,13 +209,19 @@ func OpenStore(path string) (*Store, error) {
 			return nil, fmt.Errorf("migrate thumbnail failures: %w", err)
 		}
 	}
-	var publicationGeneration bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('managed_size_queue') WHERE name = 'publication_generation')`).Scan(&publicationGeneration); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("inspect managed size queue schema: %w", err)
-	}
-	if !publicationGeneration {
-		if _, err := db.Exec(`ALTER TABLE managed_size_queue ADD COLUMN publication_generation TEXT NOT NULL DEFAULT ''`); err != nil {
+	for name, definition := range map[string]string{
+		"publication_generation": "TEXT NOT NULL DEFAULT ''",
+		"diagnostic_checked_at":  "INTEGER NOT NULL DEFAULT 0",
+	} {
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('managed_size_queue') WHERE name = ?)`, name).Scan(&exists); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("inspect managed size queue schema: %w", err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE managed_size_queue ADD COLUMN " + name + " " + definition); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate managed size queue: %w", err)
 		}

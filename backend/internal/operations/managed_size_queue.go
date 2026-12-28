@@ -3,6 +3,7 @@ package operations
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path"
 	"slices"
@@ -125,6 +126,38 @@ WHERE root=? AND attached=1 AND priority=? ORDER BY due, path LIMIT 1`, root, pr
 	return earliest, nil
 }
 
+// Imported warnings without an owning folder need a successful check of
+// every attached directory before their truncated flag can be cleared.
+func (m *Manager) ManagedSizeDiagnosticsCheckedSince(ctx context.Context, root string, since int64) (bool, error) {
+	var complete bool
+	err := m.store.db.QueryRowContext(ctx, `SELECT NOT EXISTS (
+    SELECT 1 FROM managed_size_queue WHERE root=? AND attached=1 AND diagnostic_checked_at<?
+)`, root, since).Scan(&complete)
+	return complete, err
+}
+
+func (m *Manager) ManagedSizeMissingFolders(ctx context.Context, root string, folders []string) (map[string]bool, error) {
+	paths, err := json.Marshal(folders)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := m.store.db.QueryContext(ctx, `SELECT folder.value FROM json_each(?) folder
+WHERE NOT EXISTS (SELECT 1 FROM managed_size_queue WHERE root=? AND path=folder.value AND attached=1)`, string(paths), root)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	missing := make(map[string]bool)
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		missing[path] = true
+	}
+	return missing, rows.Err()
+}
+
 func (m *Manager) SaveManagedSizeBatch(ctx context.Context, root string, batch foldersizecache.CheckBatch) error {
 	tx, err := m.store.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -190,9 +223,9 @@ DELETE FROM managed_size_queue WHERE root=? AND path IN (SELECT path FROM gone)`
 	size += batch.Entry.DirectBytes
 	if _, err := tx.ExecContext(ctx, `UPDATE managed_size_queue
 SET size=?, pending=?, direct_bytes=?, directory_modified=?, revision=MAX(revision+1,?), publication_generation=?,
-    due=?, priority=0, changed='', checkpoint=NULL, publish=(?=0)
+    due=?, priority=0, changed='', checkpoint=NULL, publish=(?=0), diagnostic_checked_at=?
 WHERE root=? AND path=?`, size, pending, batch.Entry.DirectBytes, batch.Entry.DirectoryModified.UnixNano(),
-		batch.Entry.CalculatedAt.UnixNano(), batch.Generation, batch.NextDue.UnixNano(), pending, root, batch.Folder); err != nil {
+		batch.Entry.CalculatedAt.UnixNano(), batch.Generation, batch.NextDue.UnixNano(), pending, batch.Discovered.UnixNano(), root, batch.Folder); err != nil {
 		return err
 	}
 	return rollUpManagedSize(ctx, tx, root, batch.Folder, size-oldSize, pending-oldPending, batch.Entry.CalculatedAt, batch.Generation)

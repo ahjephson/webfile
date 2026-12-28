@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -110,6 +111,8 @@ type ManagedSizeQueueStore interface {
 	NextManagedSizeFolder(context.Context, string, time.Time) (foldersizecache.CheckFolder, error)
 	NextManagedSizeDue(context.Context, string) (time.Time, error)
 	SaveManagedSizeBatch(context.Context, string, foldersizecache.CheckBatch) error
+	ManagedSizeDiagnosticsCheckedSince(context.Context, string, int64) (bool, error)
+	ManagedSizeMissingFolders(context.Context, string, []string) (map[string]bool, error)
 	ManagedSizeTotalsToPublish(context.Context, string, string, int) ([]foldersizecache.CheckedTotal, error)
 	ManagedSizeTotalsToRestore(context.Context, string, int) ([]foldersizecache.CheckedTotal, error)
 	AckManagedSizeTotals(context.Context, string, []string) error
@@ -184,15 +187,24 @@ func (s *Service) SetManagedSizeSuspended(suspended bool) {
 }
 
 func (root *managedSizeRoot) setIssues(scope string, report foldersizecache.ScanIssues) {
+	if report.More && len(report.OverflowFolders) == 0 && report.LegacyOverflowSince == 0 {
+		report.LegacyOverflowSince = -1
+	}
 	root.issues = report
 	root.issueDirs = make(map[string]struct{})
-	for _, issue := range report.Entries {
-		for p := issue.Path; virtualWithin(scope, p); p = path.Dir(p) {
+	addIssuePath := func(issuePath string) {
+		for p := issuePath; virtualWithin(scope, p); p = path.Dir(p) {
 			root.issueDirs[p] = struct{}{}
 			if p == scope {
 				break
 			}
 		}
+	}
+	for _, issue := range report.Entries {
+		addIssuePath(issue.Path)
+	}
+	for folder := range report.OverflowFolders {
+		addIssuePath(folder)
 	}
 	if report.More {
 		root.issueDirs[scope] = struct{}{}
@@ -215,7 +227,8 @@ func (m *managedFolderSizes) saveIssuesLocked(scope string, root *managedSizeRoo
 }
 
 func (root *managedSizeRoot) updateIssues(scope string, report foldersizecache.ScanIssues) bool {
-	if slices.Equal(root.issues.Entries, report.Entries) && root.issues.More == report.More {
+	if slices.Equal(root.issues.Entries, report.Entries) && root.issues.More == report.More &&
+		root.issues.LegacyOverflowSince == report.LegacyOverflowSince && maps.Equal(root.issues.OverflowFolders, report.OverflowFolders) {
 		return false
 	}
 	root.setIssues(scope, report)
@@ -303,13 +316,21 @@ func (s *Service) enrollManagedSize(p string, incomplete bool, report foldersize
 	}
 	if scope, root := m.scopeLocked(p); root != nil {
 		if p != scope {
-			report.Entries = slices.Clone(report.Entries)
+			report = report.Clone()
+			if report.LegacyOverflowSince == 0 {
+				report.LegacyOverflowSince = root.issues.LegacyOverflowSince
+			}
+			for folder := range root.issues.OverflowFolders {
+				if !virtualWithin(p, folder) {
+					report.AddOverflow(folder)
+				}
+			}
 			for _, issue := range root.issues.Entries {
 				if !virtualWithin(p, issue.Path) {
 					report.Add(issue)
 				}
 			}
-			report.More = report.More || root.issues.More
+			report.More = report.More || report.LegacyOverflowSince != 0
 		}
 		changed, err := m.saveIssuesLocked(scope, root, report, save)
 		if p == scope && !incomplete {
@@ -595,6 +616,12 @@ func (s *Service) ManagedSizeStatus(ctx context.Context, p string) (ManagedSizeS
 		}
 	}
 	view.MoreIssues = view.MoreIssues || root.issues.More && p == scope
+	for folder := range root.issues.OverflowFolders {
+		if virtualWithin(p, folder) {
+			view.MoreIssues = true
+			break
+		}
+	}
 	active, current, due, dirty := root.work != nil, root.current, root.due, managedPathDirty(root, p)
 	full := m.queue == nil && root.work != nil && root.work.full
 	started := root.started
