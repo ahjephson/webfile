@@ -237,6 +237,7 @@ func TestJobActionsUseTheWorkerScopeOfTheDisplayedJobs(t *testing.T) {
 		{http.MethodPut, "/api/fs/jobs/managed-sizes"},
 		{http.MethodDelete, "/api/fs/jobs/managed-sizes?path=/Files/media"},
 		{http.MethodPost, "/api/fs/jobs/thumbnail-scan"},
+		{http.MethodPost, "/api/fs/jobs/retry-thumbnail"},
 		{http.MethodPost, "/api/fs/jobs/remove-history"},
 		{http.MethodGet, "/api/fs/thumbnails/failures"},
 		{http.MethodDelete, "/api/fs/thumbnails/failures/failure"},

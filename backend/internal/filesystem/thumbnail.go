@@ -192,6 +192,28 @@ func (s *Service) QueueVideoThumbnails(ctx context.Context, virtualPaths []strin
 	return s.videoQueue.scheduleBatch(sources), nil
 }
 
+func (s *Service) RetryVideoThumbnail(ctx context.Context, path string) (*VideoThumbnailJob, error) {
+	if !s.ThumbnailSettings().VideosEnabled {
+		return nil, ErrThumbnailsDisabled
+	}
+	source, file, err := s.inspectThumbnailSource(ctx, CleanVirtual(path), gridThumbnailSize, gridThumbnailSize)
+	if err != nil {
+		return nil, err
+	}
+	_ = file.Close()
+	if !strings.HasPrefix(source.mediaType, "video/") {
+		return nil, errUnsupportedThumbnail
+	}
+	if _, cached, err := s.cachedThumbnail(ctx, source); cached || err != nil {
+		return nil, err
+	}
+	jobs := s.videoQueue.scheduleBatchWithRetry([]thumbnailSource{source}, true)
+	if len(jobs) == 0 {
+		return nil, ErrThumbnailQueueFull
+	}
+	return &jobs[0], nil
+}
+
 func (s *Service) generateImageDeduplicated(ctx context.Context, file *os.File, source thumbnailSource) (Thumbnail, error) {
 	s.thumbnailFlightMu.Lock()
 	if existing := s.thumbnailFlights[source.key]; existing != nil {

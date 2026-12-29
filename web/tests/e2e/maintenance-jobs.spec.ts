@@ -9,7 +9,7 @@ test('lists the next five folder-size checks from one tracked root in Jobs', asy
   const checks = folders.map((path, index) => ({ path, due_at: new Date(now + (index - 1) * 60_000).toISOString() }))
   let schedule = checks.slice(0, 5)
   let socket: WebSocketRoute | undefined
-  await page.setViewportSize({ width: 360, height: 720 })
+  await page.setViewportSize({ width: 360, height: 640 })
   await page.routeWebSocket('**/api/fs/ws', route => { socket = route })
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
   await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: [root] } }))
@@ -17,7 +17,7 @@ test('lists the next five folder-size checks from one tracked root in Jobs', asy
   await page.goto('/')
   const dialog = await openJobs(page)
   const upcoming = dialog.getByRole('region', { name: 'Upcoming folder-size checks' })
-  const paths = upcoming.getByRole('listitem').locator('span')
+  const paths = upcoming.getByRole('listitem').locator(':scope > span:first-child')
   await expect(paths).toHaveText(folders.slice(0, 5))
   await expect(upcoming.getByRole('listitem').first()).toContainText('Due now')
   await expect(upcoming.locator('time').last()).toHaveAttribute('datetime', checks[4].due_at)
@@ -27,17 +27,25 @@ test('lists the next five folder-size checks from one tracked root in Jobs', asy
   schedule = checks.slice(1)
   const timestamp = new Date().toISOString()
   socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
-    id: 'refresh-media', kind: 'refresh_folder_sizes', state: 'running', sources: [root],
+    id: 'refresh-media', kind: 'refresh_folder_sizes', state: 'running', sources: [root], paused: true, cancellable: true,
     folder_check: { folder: folders[0], reason: 'periodic' },
     started_at: timestamp, updated_at: timestamp,
   } }))
   await expect(taskRow(dialog, 'Refresh folder sizes Media')).toBeVisible()
   await expect(paths).toHaveText(folders.slice(1))
+  await expect(upcoming.getByText('Job paused', { exact: true })).toHaveCount(5)
+  const results = dialog.getByRole('region', { name: 'Job results' })
+  await expect(results.getByRole('heading')).toHaveText(['Active jobs 1', 'Upcoming folder-size checks'])
+  const details = await selectTask(dialog, 'Refresh folder sizes Media')
+  await expect(details.getByRole('button', { name: 'Resume', exact: true })).toBeInViewport({ ratio: 1 })
+  await expect(details.getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 })
+  await details.getByRole('button', { name: 'Back to results' }).click()
+  await expect(upcoming).toBeVisible()
   await dialog.getByRole('button', { name: 'Task history', exact: true }).click()
   await expect(upcoming).toHaveCount(0)
 })
 
-test('shows the current managed folder and the next five checks in order', async ({ page }) => {
+test('shows the current managed folder without duplicating the schedule', async ({ page }) => {
   let socket: WebSocketRoute | undefined
   const job = {
     id: 'folder-refresh', kind: 'refresh_folder_sizes', state: 'running', cancellable: true,
@@ -57,7 +65,7 @@ test('shows the current managed folder and the next five checks in order', async
   await expect(details.getByText('/Files/media/Films', { exact: true })).toBeVisible()
   await expect(details.getByText('Resuming after restart', { exact: true })).toBeVisible()
   const upcoming = details.getByRole('region', { name: 'Up next' })
-  await expect(upcoming.getByRole('listitem')).toHaveText(job.upcoming_folder_checks)
+  await expect(upcoming).toHaveCount(0)
   await expect.poll(() => !!socket).toBe(true)
   socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
     ...job, updated_at: '2026-12-20T00:00:02Z',
@@ -68,9 +76,7 @@ test('shows the current managed folder and the next five checks in order', async
   await expect(details.getByText('/Files/media/TV', { exact: true })).toBeVisible()
   await expect(details.getByText('Change detected', { exact: true })).toBeVisible()
   await expect(details.getByText('/Files/media/TV/episode.mkv', { exact: true })).toBeVisible()
-  await expect(upcoming.getByRole('listitem')).toHaveText([
-    '/Files/media/Music', '/Files/media/Photos', '/Files/media/Archive', '/Files/media/Podcasts', '/Files/media/Audiobooks',
-  ])
+  await expect(upcoming).toHaveCount(0)
   socket!.send(JSON.stringify({ type: 'operation-updated', operation: {
     ...job, state: 'completed', updated_at: '2026-12-20T00:00:03Z', finished_at: '2026-12-20T00:00:03Z',
     folder_check: { folder: '/Files/media/Audiobooks', reason: 'periodic' }, upcoming_folder_checks: undefined,

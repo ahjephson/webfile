@@ -125,6 +125,7 @@ CREATE INDEX IF NOT EXISTS tasks_state_idx ON tasks(state);
 CREATE TABLE IF NOT EXISTS thumbnail_failures (
     path TEXT PRIMARY KEY,
     id TEXT NOT NULL,
+    scan_parent TEXT NOT NULL DEFAULT '',
     phase TEXT NOT NULL,
     error TEXT NOT NULL,
     diagnostic TEXT NOT NULL DEFAULT '',
@@ -198,13 +199,16 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate task progress: %w", err)
 	}
-	var diagnosticColumn bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('thumbnail_failures') WHERE name = 'diagnostic')`).Scan(&diagnosticColumn); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("inspect thumbnail failure schema: %w", err)
-	}
-	if !diagnosticColumn {
-		if _, err := db.Exec(`ALTER TABLE thumbnail_failures ADD COLUMN diagnostic TEXT NOT NULL DEFAULT ''`); err != nil {
+	for _, name := range []string{"diagnostic", "scan_parent"} {
+		var exists bool
+		if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('thumbnail_failures') WHERE name = ?)`, name).Scan(&exists); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("inspect thumbnail failure schema: %w", err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE thumbnail_failures ADD COLUMN " + name + " TEXT NOT NULL DEFAULT ''"); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("migrate thumbnail failures: %w", err)
 		}

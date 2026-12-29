@@ -290,6 +290,7 @@ export interface VideoThumbnailJob {
 export interface ThumbnailFailure {
   id: string
   path: string
+  scan_parent?: string
   phase: string
   error: string
   diagnostic?: string

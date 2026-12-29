@@ -100,6 +100,12 @@ function openTaskHistory(event: MouseEvent) {
   workspace.tasksVisible.value = true
 }
 
+function revealJobItem(path: string) {
+  if (!activePane.value) return
+  workspace.tasksVisible.value = false
+  void activePane.value.revealItem(path)
+}
+
 function forgetRemovedJobs(removed: JobHistoryRef[]) {
   forgetRemovedJobHistory(removed)
   workspace.thumbnails.forgetRemovedJobHistory(removed)
@@ -373,6 +379,7 @@ function operationLabel(value: string) {
     @job-started="updateOperation" @management-changed="workspace.refreshPaneListings" @refresh-session="emit('refreshSession')"
     @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
     @pause-job="toggleOperationPause" @pause-thumbnail="toggleThumbnailPause"
+    @thumbnail-retried="workspace.thumbnails.update" @show-job-item="revealJobItem"
     @refresh-thumbnails="workspace.loadThumbnailJobs" @removed-job-history="forgetRemovedJobs"
     @clear-history="clearOperationHistory" @remove-history="removeOperationHistory" @download="downloadOperation" />
 </template>
