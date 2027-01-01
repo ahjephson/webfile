@@ -196,7 +196,7 @@ test('opening split view shares an already loaded folder without refetching it',
   }
 })
 
-test('reopening split view keeps the current view on the left without reloading or remounting it', async ({ page }) => {
+test('reopening split view shares the current folder without reloading or remounting the active pane', async ({ page }) => {
   const { left, right, reads } = await workspace(page, 'navigate')
   await right.getByText('first.txt', { exact: true }).click()
   const viewport = await right.locator('[data-file-viewport]').elementHandle()
@@ -207,11 +207,12 @@ test('reopening split view keeps the current view on the left without reloading 
   await expect(right).toHaveAttribute('data-pane-position', 'left')
   await expect(left).toHaveAttribute('data-pane-position', 'right')
   await expect(left.getByText('first.txt', { exact: true })).toBeVisible()
+  await expect(left.locator('[data-drop-directory="/Files/b/child"]')).toBeVisible()
   expect((await right.boundingBox())!.x).toBeLessThan((await left.boundingBox())!.x)
   await expect(right.getByText('1 selected', { exact: true })).toBeVisible()
   expect(await viewport!.evaluate(el => el.isConnected)).toBe(true)
   expect(reads.get('/Files/b')).toBe(beforeB)
-  await expect.poll(() => reads.get('/Files/a')).toBeGreaterThan(beforeA)
+  expect(reads.get('/Files/a')).toBe(beforeA)
   await page.reload()
   await expect(right.getByText('first.txt', { exact: true })).toBeVisible()
   await expect(right).toHaveAttribute('data-pane-position', 'left')
@@ -626,18 +627,19 @@ test('invalid directory drops and forged external payloads do not start operatio
   expect(started).toHaveLength(0)
 })
 
-test('closing split view keeps the active location and repeated toggles retain pane state', async ({ page }) => {
+test('a new split session starts in the current folder after browsing with one pane', async ({ page }) => {
   const { left, right } = await workspace(page)
-  await right.locator('nav [aria-current="page"]').click()
-  for (let index = 0; index < 3; index++) {
-    await page.getByRole('button', { name: 'Close split view' }).click()
-    await expect(left).toBeHidden()
-    await expect(right.getByRole('button', { name: 'b', exact: true })).toBeVisible()
-    await expect(page).toHaveURL(/#path=%2Fb$/)
-    await page.getByRole('button', { name: 'Split view', exact: true }).click()
-    await expect(page).toHaveURL(/#path=%2Fa&rightPath=%2Fb$/)
-    await expect(left.getByRole('button', { name: 'a', exact: true })).toBeVisible()
-  }
+  await left.locator('nav [aria-current="page"]').click()
+  await page.getByRole('button', { name: 'Close split view' }).click()
+  await expect(right).toBeHidden()
+  await expect(page).toHaveURL(/#path=%2Fa$/)
+  await left.locator('[data-drop-directory="/Files/a/child"]').dblclick()
+  await expect(left.locator('[data-drop-directory="/Files/a/child/child"]')).toBeVisible()
+  await page.reload()
+  await expect(left.locator('[data-drop-directory="/Files/a/child/child"]')).toBeVisible()
+  await page.getByRole('button', { name: 'Split view', exact: true }).click()
+  await expect(right.locator('[data-drop-directory="/Files/a/child/child"]')).toBeVisible()
+  await expect(page).toHaveURL(/#path=%2Fa%2Fchild&rightPath=%2Fa%2Fchild$/)
   const divider = page.getByRole('separator', { name: 'Resize panes' })
   await divider.press('ArrowRight')
   await expect(divider).toHaveAttribute('aria-valuenow', '55')
@@ -645,6 +647,35 @@ test('closing split view keeps the active location and repeated toggles retain p
   await expect(divider).toHaveAttribute('aria-valuenow', '20')
   await divider.press('End')
   await expect(divider).toHaveAttribute('aria-valuenow', '80')
+})
+
+test('closing split view keeps the active search and a new pane starts with its folder', async ({ page }) => {
+  const { left, right } = await workspace(page)
+  await page.route('**/api/fs/search', route => route.fulfill({
+    contentType: 'application/x-ndjson', body: JSON.stringify({ done: true, scanned: 1, skipped: 0 }) + '\n',
+  }))
+  await right.getByRole('button', { name: 'More folder actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Search beneath this folder', exact: true }).click()
+  const query = page.getByRole('textbox', { name: 'Search filenames' })
+  await query.click()
+  await query.fill('second')
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const results = right.getByRole('heading', { name: 'Search results for “second”' })
+  await expect(results).toBeVisible()
+  await expect(page).toHaveURL(/rightSearch=/)
+  await page.getByRole('button', { name: 'Close split view' }).click()
+  await expect(left).toBeHidden()
+  await expect(page).toHaveURL(/#path=%2Fb&search=/)
+  await expect(results).toBeVisible()
+  await page.goBack()
+  await expect(right.locator('[data-drop-directory="/Files/b/child"]')).toBeVisible()
+  await expect(page).toHaveURL(/#path=%2Fb$/)
+  await page.goForward()
+  await expect(results).toBeVisible()
+  await page.getByRole('button', { name: 'Split view', exact: true }).click()
+  await expect(left.locator('[data-drop-directory="/Files/b/child"]')).toBeVisible()
+  await expect(results).toBeVisible()
+  await expect(page).toHaveURL(/rightSearch=/)
 })
 
 for (const side of ['left', 'right'] as const) {

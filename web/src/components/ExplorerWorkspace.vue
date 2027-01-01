@@ -72,19 +72,22 @@ watch([workspace.split, workspace.activePane, ratio, leadingPane], () => {
 
 workspace.toggleSplit = () => {
   const active = workspace.activePane.value
+  const other: PaneId = active === 'left' ? 'right' : 'left'
+  const current = workspace.panes.get(active)
+  const sibling = workspace.panes.get(other)
+  if (!current) return
+  const file = current.locationFile()
   if (workspace.split.value) {
-    const hidden: PaneId = active === 'left' ? 'right' : 'left'
-    if (workspace.panes.get(hidden)?.canHide() === false) return
-    const remaining = workspace.panes.get(active)
-    const file = remaining?.locationFile() ?? null
+    if (sibling?.canHide() === false) return
     workspace.split.value = false
-    remaining?.replaceLocation(file)
+    current.replaceLocation(file)
   } else {
-    const locations = [...workspace.panes.values()].map(pane => ({ pane, file: pane.locationFile() }))
     leadingPane.value = active
     rightMounted.value = true
     workspace.split.value = true
-    for (const { pane, file } of locations) pane.replaceLocation(file)
+    sibling?.startAt(current.path.value)
+    current.replaceLocation(file, true)
+    sibling?.replaceLocation(null)
   }
   for (const pane of workspace.panes.values()) pane.rememberLocation()
 }

@@ -1,3 +1,5 @@
+import type { SearchRequest } from '@/types/files'
+
 export type ExplorerSessionState = {
   directory: string
   selectedPaths: string[]
@@ -20,11 +22,18 @@ type WebFileHistoryState = {
 
 const maxFolderTrailEntries = 128
 
-const mainHashKeys = { path: 'path', file: 'file' }
-const rightHashKeys = { path: 'rightPath', file: 'rightFile' }
+const mainHashKeys = { path: 'path', file: 'file', search: 'search' }
+const rightHashKeys = { path: 'rightPath', file: 'rightFile', search: 'rightSearch' }
+const locationFields = ['path', 'file', 'search'] as const
 
 function hasRightLocation(params: URLSearchParams) {
-  return params.has(rightHashKeys.path) || params.has(rightHashKeys.file)
+  return locationFields.some(field => params.has(rightHashKeys[field]))
+}
+
+export function searchOptionsKey(request: SearchRequest | null) {
+  if (!request) return ''
+  const { query, wildcard, case_sensitive, kind, show_hidden } = request
+  return JSON.stringify({ query, wildcard, case_sensitive, kind, show_hidden })
 }
 
 export function useExplorerNavigation(username: string, pane: 'left' | 'right', isSplit: () => boolean, isActive: () => boolean) {
@@ -50,14 +59,13 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right', 
 
   function singlePaneHash(params: URLSearchParams) {
     if (pane === 'right' && hasRightLocation(params)) {
-      for (const field of ['path', 'file'] as const) {
+      for (const field of locationFields) {
         const value = params.get(rightHashKeys[field])
         if (value) params.set(mainHashKeys[field], value)
         else params.delete(mainHashKeys[field])
       }
     }
-    params.delete(rightHashKeys.path)
-    params.delete(rightHashKeys.file)
+    for (const field of locationFields) params.delete(rightHashKeys[field])
     params.sort()
     return params.toString()
   }
@@ -109,33 +117,55 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right', 
     return `${directory.replace(/\/$/, '')}/${value}`
   }
 
-  function writeHash(path: string, replace = false, file: string | null = null, visiblePath = path) {
+  function readHashSearch(path: string): SearchRequest | null {
+    const params = new URLSearchParams(window.location.hash.slice(1))
+    const keys = readHashKeys(params)
+    const value = keys && params.get(keys.search)
+    if (!value || path === '/') return null
+    try {
+      const options = JSON.parse(value) as Partial<SearchRequest> | null
+      if (typeof options?.query !== 'string' || !options.query.trim()) return null
+      return { path, query: options.query, wildcard: options.wildcard === true, case_sensitive: options.case_sensitive === true,
+        kind: options.kind === 'files' || options.kind === 'folders' ? options.kind : 'all', show_hidden: options.show_hidden === true }
+    } catch {
+      return null
+    }
+  }
+
+  function writeHash(path: string, replace: boolean, file: string | null, visiblePath: string, search: SearchRequest | null, startSplit = false) {
     const split = isSplit()
     if (!split && !isActive()) return
     const keys = split && pane === 'right' ? rightHashKeys : mainHashKeys
-    const fileName = file?.split('/').at(-1) ?? ''
+    const fileValue = search ? file : file?.split('/').at(-1)
     const params = new URLSearchParams(window.location.hash.slice(1))
     const previousHash = params.toString()
     if (!split) {
-      params.delete(rightHashKeys.path)
-      params.delete(rightHashKeys.file)
+      for (const field of locationFields) params.delete(rightHashKeys[field])
     }
     params.set(keys.path, visiblePath)
-    if (fileName) params.set(keys.file, fileName)
+    if (fileValue) params.set(keys.file, fileValue)
     else params.delete(keys.file)
+    if (search) params.set(keys.search, searchOptionsKey(search))
+    else params.delete(keys.search)
+    if (startSplit) {
+      const siblingKeys = pane === 'right' ? mainHashKeys : rightHashKeys
+      params.set(siblingKeys.path, visiblePath)
+      params.delete(siblingKeys.file)
+      params.delete(siblingKeys.search)
+    }
     const url = `${window.location.pathname}${window.location.search}#${params}`
     const current = readWebFileHistoryState()
     const previousPosition = Number.isInteger(window.history.state?.webfilePosition) ? window.history.state.webfilePosition : 0
     const position = replace ? previousPosition : previousPosition + 1
     let folderTrail = current?.webfileFolderTrail ? [...current.webfileFolderTrail] : []
-    if (!fileName) {
-      folderTrail = folderTrail.filter(entry => entry.position !== position)
+    folderTrail = folderTrail.filter(entry => entry.position !== position)
+    if (!fileValue && !search) {
       folderTrail.push({ path, position })
       folderTrail = folderTrail.slice(-maxFolderTrailEntries)
     }
     const state: WebFileHistoryState = {
       webfilePath: path,
-      webfileFile: fileName || null,
+      webfileFile: fileValue || null,
       webfilePosition: position,
       webfileFolderTrail: folderTrail,
     }
@@ -146,20 +176,31 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right', 
   }
 
   function goBackToFileFolder(path: string): boolean {
+    return goBackWithout('file', path)
+  }
+
+  function goBackFromSearch(): boolean {
+    return goBackWithout('search')
+  }
+
+  function goBackWithout(field: 'file' | 'search', path?: string): boolean {
     const params = new URLSearchParams(window.location.hash.slice(1))
     const keys = readHashKeys(params)
-    if (!keys || !params.has(keys.file)) return false
-    params.delete(keys.file)
+    if (!keys || !params.has(keys[field])) return false
+    params.delete(keys[field])
     const previousHash = window.history.state?.webfilePreviousHash
     if (typeof previousHash === 'string') {
       // Back is safe only when it restores this folder and leaves the other pane as it is.
+      const previous = new URLSearchParams(previousHash)
       if (isSplit()) {
-        if (previousHash !== params.toString()) return false
-      } else if (singlePaneHash(new URLSearchParams(previousHash)) !== singlePaneHash(params)) return false
+        previous.sort()
+        params.sort()
+        if (previous.toString() !== params.toString()) return false
+      } else if (singlePaneHash(previous) !== singlePaneHash(params)) return false
     } else {
       // Older entries only recorded folder positions for each pane.
       const current = readWebFileHistoryState()
-      if (!current || pane !== 'left' || params.has('rightPath') || params.has('rightFile') ||
+      if (!path || !current || pane !== 'left' || hasRightLocation(params) ||
         !current.webfileFolderTrail.some(entry => entry.path === path && entry.position === current.webfilePosition - 1)) return false
     }
     window.history.back()
@@ -217,5 +258,5 @@ export function useExplorerNavigation(username: string, pane: 'left' | 'right', 
     }
   }
 
-  return { readSessionPath, readSessionState, readHashPath, readHashFile, shouldNormalizeHash, writeHash, goToPathInHistory, goBackToFileFolder, storePath, clearPath, storeState }
+  return { readSessionPath, readSessionState, readHashPath, readHashFile, readHashSearch, shouldNormalizeHash, writeHash, goToPathInHistory, goBackToFileFolder, goBackFromSearch, storePath, clearPath, storeState }
 }

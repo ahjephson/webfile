@@ -29,7 +29,7 @@ import { useRealtime } from '@/composables/useRealtime'
 import { useFilePreview } from '@/composables/useFilePreview'
 import { useExplorerSelection } from '@/composables/useExplorerSelection'
 import { useMarqueeSelection } from '@/composables/useMarqueeSelection'
-import { useExplorerNavigation } from '@/composables/useExplorerNavigation'
+import { searchOptionsKey, useExplorerNavigation } from '@/composables/useExplorerNavigation'
 import { useFileOperations } from '@/composables/useFileOperations'
 import { useFilenameSearch } from '@/composables/useFilenameSearch'
 import NewDocumentDialog from '@/components/NewDocumentDialog.vue'
@@ -84,10 +84,12 @@ const {
   readSessionState,
   readHashPath,
   readHashFile,
+  readHashSearch,
   shouldNormalizeHash,
   writeHash: writeRawPathHash,
   goToPathInHistory,
   goBackToFileFolder,
+  goBackFromSearch,
   storePath: storeSessionPath,
   clearPath: clearSessionPath,
   storeState: storeExplorerState,
@@ -111,21 +113,31 @@ const { request: searchRequest, results: searchResults, busy: searchBusy, messag
 const viewingSearch = computed(() => searchRequest.value !== null)
 const viewEntries = computed(() => viewingSearch.value ? [...searchResults.value].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.path.localeCompare(b.path)) : entries.value)
 function startSearch(request: SearchRequest) {
+  const wasSearch = viewingSearch.value
+  showSearch(request)
+  writePathHash(currentPath.value, wasSearch)
+}
+function showSearch(request: SearchRequest) {
   recursiveSearchVisible.value = false
+  rememberDirectoryScroll(currentPath.value)
   search.value = ''; clearSelection(); clearFocus(); loading.value = false
   void runSearch(request)
 }
 function exitSearch() {
-  closeSearch(); search.value = ''; clearSelection(); clearFocus()
+  if (goBackFromSearch()) return
+  clearSearchView()
+  writePathHash(currentPath.value, true)
   void refresh(true)
 }
+function clearSearchView() {
+  closeSearch(); search.value = ''; clearSelection(); clearFocus()
+}
 function refreshView() {
-  if (searchRequest.value) startSearch(searchRequest.value)
+  if (searchRequest.value) showSearch(searchRequest.value)
   else void refresh(true)
 }
 async function revealItem(path: string, missingMessage = 'This item is no longer available.', scroll = true) {
   recursiveSearchVisible.value = false
-  closeSearch(); search.value = ''
   const lastSlash = path.lastIndexOf('/')
   if (path.slice(lastSlash + 1).startsWith('.')) showHidden.value = true
   navigateTo(path.slice(0, lastSlash) || '/')
@@ -566,7 +578,8 @@ onMounted(async () => {
   workspace.panes.set(props.paneId, {
     path: currentPath, showHidden, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
     locationFile: () => readInternalHashFile() ?? (previewVisible.value ? previewPath.value : null),
-    replaceLocation: file => writePathHash(currentPath.value, true, file),
+    replaceLocation: (file, startSplit) => writePathHash(currentPath.value, true, file, searchRequest.value, startSplit),
+    startAt: startSplitPaneAt,
     rememberLocation: () => rememberHashLocation(),
     revealItem: async path => { await revealItem(path) },
     markFolderSizesChanged, snapshot: directorySnapshot, cancelRealtimeOperation,
@@ -604,9 +617,10 @@ onMounted(async () => {
   window.addEventListener('hashchange', applyHashPath)
   const initialPath = currentPath.value
   const initialFile = readInternalHashFile()
+  const initialSearch = readHashSearch(initialPath)
   const initialHashRequest = hashFileRequest
   // Record the starting location before the directory listing becomes interactive.
-  writePathHash(initialPath, true, initialFile)
+  writePathHash(initialPath, true, initialFile, initialSearch)
   const initialFolderLoad = refresh(true, true)
   await Promise.all([loadPreferences(), loadOperations()])
   const loaded = await initialFolderLoad
@@ -615,44 +629,43 @@ onMounted(async () => {
   if (!loaded && initialPath !== fallbackPath) {
     clearSessionPath()
     navigateTo(fallbackPath, true)
-  } else if (initialFile) {
-    await restoreHashFile(initialFile)
+  } else {
+    if (initialSearch) showSearch(initialSearch)
+    if (initialFile) await restoreHashFile(initialFile)
   }
 })
 
 watch(currentPath, (_path, previousPath) => rememberDirectoryScroll(previousPath), { flush: 'sync' })
 
-watch(currentPath, (path, previousPath) => {
-  currentFolderSelected.value = false
+watch([currentPath, () => props.paneVisible], ([path, visible], [previousPath, wasVisible]) => {
   if (!navigationReady) return
-  if (largeDirectoryRefreshTimer !== null) window.clearTimeout(largeDirectoryRefreshTimer)
-  largeDirectoryRefreshTimer = null
-  nextLargeDirectoryRefresh = 0
-  closeSearch()
-  clearSelection()
-  clearFocus(path)
-  search.value = ''
-  const childPrefix = path === '/' ? '/' : `${path}/`
-  pendingReturnSelection = previousPath.startsWith(childPrefix)
-    ? childPrefix + previousPath.slice(childPrefix.length).split('/')[0]
-    : ''
-  if (props.paneVisible) setRealtimeDirectory(path)
-  void refresh(true)
-}, { flush: 'post' })
-
-watch(currentPath, () => { void scrollBreadcrumbToEnd() }, { flush: 'post' })
-
-watch(() => props.paneVisible, visible => {
-  if (!navigationReady) return
-  if (visible && !props.sessionExpired) { startRealtime(currentPath.value); void refresh(true, true) }
-  else {
+  if (path !== previousPath) {
+    currentFolderSelected.value = false
+    clearSelection()
+    clearFocus(path)
+    search.value = ''
+    const childPrefix = path === '/' ? '/' : `${path}/`
+    pendingReturnSelection = wasVisible && previousPath.startsWith(childPrefix)
+      ? childPrefix + previousPath.slice(childPrefix.length).split('/')[0]
+      : ''
+  }
+  if (!visible || props.sessionExpired || path !== previousPath) {
+    if (largeDirectoryRefreshTimer !== null) window.clearTimeout(largeDirectoryRefreshTimer)
+    largeDirectoryRefreshTimer = null
+    nextLargeDirectoryRefresh = 0
+  }
+  if (visible && !props.sessionExpired) {
+    if (!wasVisible) startRealtime(path)
+    else if (path !== previousPath) setRealtimeDirectory(path)
+    void refresh(true, !wasVisible)
+  } else if (!visible) {
     listingShareable = false
     stopRealtime(); closeSearch()
     invalidationRefreshPending = false
-    if (largeDirectoryRefreshTimer !== null) window.clearTimeout(largeDirectoryRefreshTimer)
-    largeDirectoryRefreshTimer = null
   }
-})
+}, { flush: 'post' })
+
+watch(currentPath, () => { void scrollBreadcrumbToEnd() }, { flush: 'post' })
 
 watch(workspace.preferences, preferences => {
   if (preferences && preferencesLoaded) userPreferences.value = { ...preferences }
@@ -661,7 +674,7 @@ watch(workspace.preferences, preferences => {
 watch(() => props.sessionExpired, expired => {
   if (expired) {
     stopRealtime()
-    closeSearch()
+    clearSearchLocation()
   } else if (props.paneVisible) {
     startRealtime(currentPath.value)
     void refresh(true, true)
@@ -671,7 +684,7 @@ watch(() => props.sessionExpired, expired => {
 watch(taskWorkerScope, () => {
   if (!navigationReady) return
   hashFileRequest++
-  closeSearch()
+  clearSearchLocation()
   stopRealtime()
   if (props.paneVisible && !props.sessionExpired) startRealtime(currentPath.value)
   queuedVideoThumbnailVersions.clear()
@@ -734,9 +747,15 @@ function readInternalHashFile(): string | null {
   return path ? toInternalPath(path) : null
 }
 
-function writePathHash(path: string, replace = false, file: string | null = null) {
-  writeRawPathHash(path, replace, file, toVisiblePath(path))
+function writePathHash(path: string, replace = false, file: string | null = null, request = searchRequest.value, startSplit = false) {
+  writeRawPathHash(path, replace, file, toVisiblePath(path), request, startSplit)
   rememberHashLocation()
+}
+
+function clearSearchLocation() {
+  if (!viewingSearch.value) return
+  clearSearchView()
+  writePathHash(currentPath.value, true, readInternalHashFile())
 }
 
 function rememberHashLocation(path = readHashPath(), file = readInternalHashFile()) {
@@ -854,17 +873,20 @@ async function applyHashLocation() {
   }
   const path = readHashPath()
   const file = readInternalHashFile()
+  const internalPath = path ? toInternalPath(path) : null
+  const searchLocation = internalPath ? readHashSearch(internalPath) : null
+  const previousSearch = searchRequest.value
+  const searchChanged = searchOptionsKey(searchLocation) !== searchOptionsKey(previousSearch) || searchLocation?.path !== previousSearch?.path
   const normalizeHash = shouldNormalizeHash()
   if (workspace.split.value && !path && !file) return
   // Browser history events reach both panes, and a traversal can fire both
   // popstate and hashchange. Leave the editor or preview alone if its URL is unchanged.
-  if (acceptedHashLocation?.path === path && acceptedHashLocation.file === file) {
-    if (normalizeHash) writePathHash(currentPath.value, true, file)
+  if (!searchChanged && acceptedHashLocation?.path === path && acceptedHashLocation.file === file) {
+    if (normalizeHash) writePathHash(currentPath.value, true, file, searchLocation)
     else rememberHashLocation(path, file)
     return
   }
   const request = ++hashFileRequest
-  const internalPath = path ? toInternalPath(path) : null
   const pathChanged = Boolean(internalPath && internalPath !== currentPath.value)
   if (editorVisible.value && editorDialog.value && (pathChanged || file !== editorDialog.value.currentPath)) {
     if (!editorDialog.value.confirmDiscard()) {
@@ -877,8 +899,16 @@ async function applyHashLocation() {
   if (pathChanged && internalPath) {
     currentPath.value = internalPath
   }
+  if (searchChanged) {
+    recursiveSearchVisible.value = false
+    if (searchLocation) showSearch(searchLocation)
+    else {
+      clearSearchView()
+      if (!pathChanged) void refresh(true)
+    }
+  }
   if (normalizeHash || path && internalPath && path !== toVisiblePath(internalPath)) {
-    writePathHash(internalPath ?? currentPath.value, true, file)
+    writePathHash(internalPath ?? currentPath.value, true, file, searchLocation)
   }
   if (pathChanged && parentHistoryNavigationPending) queueMicrotask(finishParentHistoryNavigation)
   if (!file) {
@@ -1051,14 +1081,30 @@ async function loadDeferredFolderSizes(request: number, path: string, token: str
 
 function navigateTo(path: string, replaceHistory = false) {
   const wasSearch = viewingSearch.value
-  closeSearch()
-  if (wasSearch) { clearSelection(); clearFocus(); search.value = '' }
-  if (wasSearch && path === currentPath.value) { void refresh(true); return }
-  if (path === currentPath.value) return
+  if (wasSearch) clearSearchView()
+  else if (path === currentPath.value) return
   hashFileRequest++
   clearParentNavigationQueue()
+  if (path === currentPath.value) {
+    writePathHash(path, replaceHistory)
+    void refresh(true)
+    return
+  }
   currentPath.value = path
   writePathHash(path, replaceHistory)
+}
+
+function startSplitPaneAt(path: string) {
+  hashFileRequest++
+  clearParentNavigationQueue()
+  hidePreview()
+  editorVisible.value = false
+  recursiveSearchVisible.value = false
+  filterVisible.value = false
+  currentPath.value = path
+  clearSearchView()
+  directoryScrollPositions.clear()
+  pendingReturnSelection = ''
 }
 
 function navigateHistoryAware(path: string): boolean {
@@ -1431,6 +1477,7 @@ function onEditorSaved(path: string) {
   editorIsNew.value = false
   const folder = path.slice(0, path.lastIndexOf('/')) || '/'
   if (currentPath.value !== folder) {
+    if (viewingSearch.value) clearSearchView()
     clearParentNavigationQueue()
     currentPath.value = folder
   }

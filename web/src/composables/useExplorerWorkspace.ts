@@ -12,7 +12,8 @@ export type PaneController = {
   showHidden: Ref<boolean>
   canHide: () => boolean
   locationFile: () => string | null
-  replaceLocation: (file: string | null) => void
+  replaceLocation: (file: string | null, startSplit?: boolean) => void
+  startAt: (path: string) => void
   rememberLocation: () => void
   focus: () => void
   revealItem: (path: string) => Promise<void>
