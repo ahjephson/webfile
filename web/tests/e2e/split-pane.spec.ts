@@ -633,7 +633,9 @@ test('closing split view keeps the active location and repeated toggles retain p
     await page.getByRole('button', { name: 'Close split view' }).click()
     await expect(left).toBeHidden()
     await expect(right.getByRole('button', { name: 'b', exact: true })).toBeVisible()
+    await expect(page).toHaveURL(/#path=%2Fb$/)
     await page.getByRole('button', { name: 'Split view', exact: true }).click()
+    await expect(page).toHaveURL(/#path=%2Fa&rightPath=%2Fb$/)
     await expect(left.getByRole('button', { name: 'a', exact: true })).toBeVisible()
   }
   const divider = page.getByRole('separator', { name: 'Resize panes' })
@@ -643,6 +645,56 @@ test('closing split view keeps the active location and repeated toggles retain p
   await expect(divider).toHaveAttribute('aria-valuenow', '20')
   await divider.press('End')
   await expect(divider).toHaveAttribute('aria-valuenow', '80')
+})
+
+for (const side of ['left', 'right'] as const) {
+  test(`closing split view uses the ${side} pane location for reload and browser history`, async ({ page }) => {
+    const panes = await workspace(page, 'navigate')
+    const active = panes[side]
+    const hidden = panes[side === 'left' ? 'right' : 'left']
+    const folder = side === 'left' ? 'a' : 'b'
+    const parentHash = new RegExp(`#path=%2F${folder}$`)
+    const childHash = new RegExp(`#path=%2F${folder}%2Fchild$`)
+    await active.locator(`[data-drop-directory="/Files/${folder}/child"]`).dblclick()
+    await expect(active.locator(`[data-drop-directory="/Files/${folder}/child/child"]`)).toBeVisible()
+    const historyLength = await page.evaluate(() => history.length)
+
+    await page.getByRole('button', { name: 'Close split view' }).click()
+    await expect(hidden).toBeHidden()
+    await expect(page).toHaveURL(childHash)
+    expect(await page.evaluate(() => history.length)).toBe(historyLength)
+
+    await page.reload()
+    await expect(active.locator(`[data-drop-directory="/Files/${folder}/child/child"]`)).toBeVisible()
+    await expect(hidden).toBeHidden()
+    await expect(page).toHaveURL(childHash)
+    await page.goBack()
+    await expect(active.locator(`[data-drop-directory="/Files/${folder}/child"]`)).toBeVisible()
+    await expect(page).toHaveURL(parentHash)
+    await page.goForward()
+    await expect(active.locator(`[data-drop-directory="/Files/${folder}/child/child"]`)).toBeVisible()
+    await expect(page).toHaveURL(childHash)
+
+    await active.locator(`[data-drop-directory="/Files/${folder}/child/child"]`).dblclick()
+    await expect(page).toHaveURL(new RegExp(`#path=%2F${folder}%2Fchild%2Fchild$`))
+  })
+}
+
+test('closing split view preserves an open file in the active right pane URL', async ({ page }) => {
+  const { left, right } = await workspace(page, 'navigate')
+  await page.route('**/api/fs/content-type**', route => route.fulfill({ json: { content_type: 'video/mp4' } }))
+  await right.getByText('second.txt', { exact: true }).dblclick()
+  const preview = right.getByLabel('File preview', { exact: true })
+  await expect(preview).toBeVisible()
+  await expect(page).toHaveURL(/rightFile=second\.txt/)
+
+  await page.getByRole('button', { name: 'Close split view' }).click()
+  await expect(left).toBeHidden()
+  await expect(preview).toBeVisible()
+  await expect(page).toHaveURL(/#path=%2Fb&file=second\.txt$/)
+  await preview.getByRole('button', { name: 'Back to folder' }).click()
+  await expect(preview).toHaveCount(0)
+  await expect(page).toHaveURL(/#path=%2Fb$/)
 })
 
 test('external changes refresh each pane independently and hidden panes release their watch', async ({ page }) => {

@@ -84,13 +84,14 @@ const {
   readSessionState,
   readHashPath,
   readHashFile,
+  shouldNormalizeHash,
   writeHash: writeRawPathHash,
   goToPathInHistory,
   goBackToFileFolder,
   storePath: storeSessionPath,
   clearPath: clearSessionPath,
   storeState: storeExplorerState,
-} = useExplorerNavigation(props.username, props.paneId)
+} = useExplorerNavigation(props.username, props.paneId, () => workspace.split.value, () => isActive.value)
 const currentPath = ref(readHashPath() ?? readSessionPath(otherPane.value?.path.value ?? '/'))
 const restoredExplorerState = readSessionState()
 const singleRootPath = ref('')
@@ -564,6 +565,9 @@ onMounted(async () => {
   }
   workspace.panes.set(props.paneId, {
     path: currentPath, showHidden, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
+    locationFile: () => readInternalHashFile() ?? (previewVisible.value ? previewPath.value : null),
+    replaceLocation: file => writePathHash(currentPath.value, true, file),
+    rememberLocation: () => rememberHashLocation(),
     revealItem: async path => { await revealItem(path) },
     markFolderSizesChanged, snapshot: directorySnapshot, cancelRealtimeOperation,
     refreshListing: () => {
@@ -598,16 +602,21 @@ onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeyDown)
   window.addEventListener('popstate', applyHashPath)
   window.addEventListener('hashchange', applyHashPath)
+  const initialPath = currentPath.value
+  const initialFile = readInternalHashFile()
+  const initialHashRequest = hashFileRequest
+  // Record the starting location before the directory listing becomes interactive.
+  writePathHash(initialPath, true, initialFile)
   const initialFolderLoad = refresh(true, true)
   await Promise.all([loadPreferences(), loadOperations()])
+  const loaded = await initialFolderLoad
+  if (explorerDisposed || initialHashRequest !== hashFileRequest || initialPath !== currentPath.value) return
   const fallbackPath = singleRootPath.value || '/'
-  if (!await initialFolderLoad && currentPath.value !== fallbackPath) {
+  if (!loaded && initialPath !== fallbackPath) {
     clearSessionPath()
     navigateTo(fallbackPath, true)
-  } else {
-    const file = readInternalHashFile()
-    writePathHash(currentPath.value, true, file)
-    if (file) await restoreHashFile(file)
+  } else if (initialFile) {
+    await restoreHashFile(initialFile)
   }
 })
 
@@ -838,16 +847,20 @@ function applyHashPath() {
 }
 
 async function applyHashLocation() {
+  if (!workspace.split.value && !isActive.value) return
   if (historyRestorePending) {
     if (window.location.href !== acceptedHashLocation?.url) return
     historyRestorePending = false
   }
   const path = readHashPath()
   const file = readInternalHashFile()
+  const normalizeHash = shouldNormalizeHash()
+  if (workspace.split.value && !path && !file) return
   // Browser history events reach both panes, and a traversal can fire both
   // popstate and hashchange. Leave the editor or preview alone if its URL is unchanged.
   if (acceptedHashLocation?.path === path && acceptedHashLocation.file === file) {
-    rememberHashLocation(path, file)
+    if (normalizeHash) writePathHash(currentPath.value, true, file)
+    else rememberHashLocation(path, file)
     return
   }
   const request = ++hashFileRequest
@@ -864,8 +877,8 @@ async function applyHashLocation() {
   if (pathChanged && internalPath) {
     currentPath.value = internalPath
   }
-  if (path && internalPath && path !== toVisiblePath(internalPath)) {
-    writePathHash(internalPath, true, file)
+  if (normalizeHash || path && internalPath && path !== toVisiblePath(internalPath)) {
+    writePathHash(internalPath ?? currentPath.value, true, file)
   }
   if (pathChanged && parentHistoryNavigationPending) queueMicrotask(finishParentHistoryNavigation)
   if (!file) {
@@ -1396,11 +1409,10 @@ function setEditorVisible(visible: boolean) {
     return
   }
   if (editorVisible.value && readHashFile()) {
-    if (workspace.split.value) { editorVisible.value = false; writePathHash(currentPath.value, true); return }
     // The editor already confirmed this close. Unmount before history events
     // arrive so browser navigation does not prompt for the same discard again.
     editorVisible.value = false
-    window.history.back()
+    if (workspace.split.value || !goBackToFileFolder(currentPath.value)) writePathHash(currentPath.value, true)
     return
   }
   editorVisible.value = false

@@ -995,6 +995,12 @@ test('delete is permanent and no recycle bin is exposed', async ({ page }) => {
 })
 
 test('browser back restores the previous folder and selects the folder it came from', async ({ page }) => {
+  let releasePreferences!: () => void
+  const preferencesPending = new Promise<void>(resolve => { releasePreferences = resolve })
+  await page.route('**/api/preferences', async route => {
+    await preferencesPending
+    await route.fulfill({ json: { view_mode: 'list' } })
+  })
   await page.route('**/api/fs/dir**', async route => {
     const path = new URL(route.request().url()).searchParams.get('path') ?? '/'
     const child = path === '/' ? '/one' : path === '/one' ? '/one/two' : ''
@@ -1006,9 +1012,13 @@ test('browser back restores the previous folder and selects the folder it came f
     })
   })
 
-  await page.goto('/')
-  await page.locator('[data-file-entry]').dblclick()
-  await expect(page).toHaveURL(/#path=%2Fone$/)
+  try {
+    await page.goto('/')
+    await page.locator('[data-file-entry]').dblclick()
+    await expect(page).toHaveURL(/#path=%2Fone$/)
+  } finally {
+    releasePreferences()
+  }
   await page.locator('[data-file-entry]').dblclick()
   await expect(page).toHaveURL(/#path=%2Fone%2Ftwo$/)
 

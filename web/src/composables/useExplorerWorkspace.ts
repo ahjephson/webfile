@@ -11,6 +11,9 @@ export type PaneController = {
   path: Ref<string>
   showHidden: Ref<boolean>
   canHide: () => boolean
+  locationFile: () => string | null
+  replaceLocation: (file: string | null) => void
+  rememberLocation: () => void
   focus: () => void
   revealItem: (path: string) => Promise<void>
   markFolderSizesChanged: (path: string) => void

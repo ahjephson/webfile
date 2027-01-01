@@ -71,15 +71,22 @@ watch([workspace.split, workspace.activePane, ratio, leadingPane], () => {
 })
 
 workspace.toggleSplit = () => {
+  const active = workspace.activePane.value
   if (workspace.split.value) {
-    const hidden: PaneId = workspace.activePane.value === 'left' ? 'right' : 'left'
+    const hidden: PaneId = active === 'left' ? 'right' : 'left'
     if (workspace.panes.get(hidden)?.canHide() === false) return
+    const remaining = workspace.panes.get(active)
+    const file = remaining?.locationFile() ?? null
     workspace.split.value = false
+    remaining?.replaceLocation(file)
   } else {
-    leadingPane.value = workspace.activePane.value
+    const locations = [...workspace.panes.values()].map(pane => ({ pane, file: pane.locationFile() }))
+    leadingPane.value = active
     rightMounted.value = true
     workspace.split.value = true
+    for (const { pane, file } of locations) pane.replaceLocation(file)
   }
+  for (const pane of workspace.panes.values()) pane.rememberLocation()
 }
 
 function resize(event: PointerEvent) {
