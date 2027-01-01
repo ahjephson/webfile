@@ -163,12 +163,12 @@ function stopVideoAnimation() {
       <i v-if="!imageThumbnailReady" :class="[visual.icon, visual.color]" :style="{ fontSize: tileIconSize }" aria-hidden="true" data-file-icon />
       <img
         :key="imageThumbnailUrl"
+        loading="lazy"
         :src="imageThumbnailUrl"
         :alt="`Preview ${entry.name}`"
         class="absolute inset-0 m-auto block object-contain"
         :class="{ 'opacity-0': !imageThumbnailReady }"
         style="width: auto; height: auto; max-width: 100%; max-height: 100%"
-        loading="lazy"
         draggable="false"
         data-file-thumbnail
         @load="onImageThumbnailLoad"
