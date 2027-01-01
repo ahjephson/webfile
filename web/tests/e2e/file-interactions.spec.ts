@@ -355,14 +355,19 @@ for (const view of ['list', 'grid'] as const) {
       await expect(entryFor(first)).toHaveClass(/ring-sky-500/)
     })
 
-    test('touch tap on a folder opens it without selecting it', async ({ page }) => {
-      const checkbox = selectionButtons(page).first()
+    test('touch tap opens a folder and browser back selects it', async ({ page }) => {
+      const folder = page.locator('[data-file-entry][data-drop-directory]').first()
+      const folderPath = await folder.getAttribute('data-drop-directory')
       const breadcrumbBefore = await page.locator('nav[aria-label="Breadcrumb"] button').count()
 
-      await touchPoint(page, entryFor(checkbox))
+      await touchPoint(page, folder)
 
       await expect(page.locator('nav[aria-label="Breadcrumb"] button')).toHaveCount(breadcrumbBefore + 1)
       await expect(page.locator('[aria-pressed="true"][data-selection-control]')).toHaveCount(0)
+
+      await page.goBack()
+      await expect(page.locator('nav[aria-label="Breadcrumb"] button')).toHaveCount(breadcrumbBefore)
+      await expect(page.locator('[data-file-entry]:has([data-selection-control][aria-pressed="true"])')).toHaveAttribute('data-drop-directory', folderPath!)
     })
 
     test('Safari compatibility click after a touch pointer opens a folder', async ({ page }) => {
@@ -378,7 +383,9 @@ for (const view of ['list', 'grid'] as const) {
     })
 
     test('parent navigation works with a single mouse click', async ({ page }) => {
-      await entryFor(selectionButtons(page).first()).dblclick()
+      const folder = page.locator('[data-file-entry][data-drop-directory]').first()
+      const folderPath = await folder.getAttribute('data-drop-directory')
+      await folder.dblclick()
       await expect(page.locator('nav[aria-label="Breadcrumb"] button')).toHaveCount(2)
       const parent = page.getByRole('button', { name: 'Parent directory' })
       const breadcrumbBefore = await page.locator('nav[aria-label="Breadcrumb"] button').count()
@@ -388,6 +395,7 @@ for (const view of ['list', 'grid'] as const) {
       await expect(parent).not.toContainText('..')
       await parent.click()
       await expect(page.locator('nav[aria-label="Breadcrumb"] button')).toHaveCount(breadcrumbBefore - 1)
+      await expect(page.locator('[data-file-entry]:has([data-selection-control][aria-pressed="true"])')).toHaveAttribute('data-drop-directory', folderPath!)
     })
 
     test('parent navigation works with a single touch tap', async ({ page }) => {
@@ -986,8 +994,7 @@ test('delete is permanent and no recycle bin is exposed', async ({ page }) => {
   await expect(page.getByRole('complementary')).toBeVisible()
 })
 
-test('folder navigation updates the hash and browser back restores the previous folder', async ({ page }) => {
-
+test('browser back restores the previous folder and selects the folder it came from', async ({ page }) => {
   await page.route('**/api/fs/dir**', async route => {
     const path = new URL(route.request().url()).searchParams.get('path') ?? '/'
     const child = path === '/' ? '/one' : path === '/one' ? '/one/two' : ''
@@ -1009,6 +1016,13 @@ test('folder navigation updates the hash and browser back restores the previous 
 
   await expect(page).toHaveURL(/#path=%2Fone$/)
   await expect(page.locator('nav[aria-label="Breadcrumb"] button')).toHaveCount(2)
+  await expect(page.locator('[data-drop-directory="/one/two"] [data-selection-control]')).toHaveAttribute('aria-pressed', 'true')
+
+  await page.goBack()
+  await expect(page.locator('[data-drop-directory="/one"] [data-selection-control]')).toHaveAttribute('aria-pressed', 'true')
+
+  await page.goForward()
+  await expect(page.locator('[data-drop-directory="/one/two"] [data-selection-control]')).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('a single configured root becomes Files and is hidden from navigation', async ({ page }) => {
@@ -1034,6 +1048,7 @@ test('a single configured root becomes Files and is hidden from navigation', asy
   await expect(page).toHaveURL(/#path=%2Fchild$/)
   await page.getByRole('button', { name: 'Files', exact: true }).click()
   await expect(page).toHaveURL(/#path=%2F$/)
+  await expect(page.locator('[data-drop-directory="/Only Root/child"] [data-selection-control]')).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('a root-relative deep link resolves within the single configured root', async ({ page }) => {

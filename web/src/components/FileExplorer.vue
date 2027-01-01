@@ -195,6 +195,7 @@ const listView = ref<InstanceType<typeof VirtualFileList> | null>(null)
 const gridView = ref<InstanceType<typeof VirtualFileGrid> | null>(null)
 const directoryScrollPositions = new Map<string, ListingScrollPosition>()
 let pendingScrollRestorePath = ''
+let pendingReturnSelection = ''
 const fileViewHost = ref<HTMLElement | null>(null)
 const fileViewLayout = ref<HTMLElement | null>(null)
 // Leave at least 368px for the file view when Details is docked.
@@ -612,7 +613,7 @@ onMounted(async () => {
 
 watch(currentPath, (_path, previousPath) => rememberDirectoryScroll(previousPath), { flush: 'sync' })
 
-watch(currentPath, path => {
+watch(currentPath, (path, previousPath) => {
   currentFolderSelected.value = false
   if (!navigationReady) return
   if (largeDirectoryRefreshTimer !== null) window.clearTimeout(largeDirectoryRefreshTimer)
@@ -622,6 +623,10 @@ watch(currentPath, path => {
   clearSelection()
   clearFocus(path)
   search.value = ''
+  const childPrefix = path === '/' ? '/' : `${path}/`
+  pendingReturnSelection = previousPath.startsWith(childPrefix)
+    ? childPrefix + previousPath.slice(childPrefix.length).split('/')[0]
+    : ''
   if (props.paneVisible) setRealtimeDirectory(path)
   void refresh(true)
 }, { flush: 'post' })
@@ -939,6 +944,7 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
   sizeRefreshPoll = null
   if (showSpinner) loading.value = true
   error.value = ''
+  let returnedFolder = ''
   try {
     const shared = reuseListing ? otherPane.value?.snapshot() : null
     const result = shared?.path === requestedPath
@@ -966,6 +972,17 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
     selectedPaths.value = new Set([...selectedPaths.value].filter(path => existing.has(path)))
     if (focusedPath.value && !existing.has(focusedPath.value)) clearFocus(requestedPath)
     if (detailsVisible.value && detailsPath.value !== requestedPath && !existing.has(detailsPath.value)) detailsPath.value = requestedPath
+    if (pendingReturnSelection) {
+      const child = filteredEntries.value[displayedPositions.value.get(pendingReturnSelection) ?? -1]
+      pendingReturnSelection = ''
+      if (child?.is_dir) {
+        returnedFolder = child.path
+        replaceSelection([returnedFolder])
+        focusedPath.value = returnedFolder
+        anchorPath.value = returnedFolder
+        if (detailsVisible.value) detailsPath.value = returnedFolder
+      }
+    }
     storeSessionPath(requestedPath)
     return true
   } catch (err) {
@@ -981,6 +998,9 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
         const position = directoryScrollPositions.get(requestedPath) ?? null
         const view = viewMode.value === 'list' ? listView.value : gridView.value
         await view?.restoreScrollPosition(position)
+      }
+      if (returnedFolder && request === refreshRequest && requestedPath === currentPath.value && focusedPath.value === returnedFolder) {
+        scrollFocusedIntoView()
       }
     }
   }
