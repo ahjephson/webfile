@@ -101,6 +101,15 @@ async function showSelectionControls(page: Page) {
   await expect(page.getByRole('button', { name: 'Hide selection controls' })).toHaveAttribute('aria-pressed', 'true')
 }
 
+async function openFileActions(page: Page) {
+  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  const menu = page.locator('.p-menu-overlay').filter({ visible: true })
+  await expect(menu).toBeVisible()
+  // PrimeVue moves the menu and its click targets during the entrance transition.
+  await expect(menu).not.toHaveClass(/p-connected-overlay-enter-active/)
+  return menu
+}
+
 test('inaccessible entries show a lock indicator in list and grid views', async ({ page }) => {
   let preferences: Record<string, unknown> = { hide_inaccessible: false }
   await page.route('**/api/preferences', async route => {
@@ -437,10 +446,7 @@ for (const view of ['list', 'grid'] as const) {
       expect(actionsBox).not.toBeNull()
       expect(actionsBox!.x).toBeGreaterThan(detailsBox!.x)
 
-      await page.getByRole('button', { name: 'Actions' }).click()
-
-      const menu = page.getByRole('menu').filter({ visible: true })
-      await expect(menu).toBeVisible()
+      const menu = await openFileActions(page)
       await expect(menu.getByRole('menuitem', { name: 'Open' })).toBeVisible()
       await expect(menu.getByRole('menuitem', { name: 'Download' })).toBeVisible()
       await expect(menu.getByRole('menuitem', { name: 'Details' })).toBeVisible()
@@ -459,9 +465,7 @@ for (const view of ['list', 'grid'] as const) {
       await checkboxes.nth(0).click()
       await checkboxes.nth(1).click()
       await checkboxes.nth(2).click()
-      await page.getByRole('button', { name: 'Actions' }).click()
-
-      const menu = page.getByRole('menu').filter({ visible: true })
+      const menu = await openFileActions(page)
       await expect(menu.getByRole('menuitem', { name: 'Copy 3 items', exact: true })).toBeVisible()
       await expect(menu.locator('[role="separator"]:first-child')).toHaveCount(0)
     })
@@ -681,8 +685,8 @@ for (const action of ['Copy', 'Cut'] as const) {
     await chooseView(page, view)
     await showSelectionControls(page)
     await page.getByRole('button', { name: 'Select item.txt' }).click()
-    await page.getByRole('button', { name: 'Actions' }).click()
-    await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: action, exact: true }).click()
+    const actions = await openFileActions(page)
+    await actions.getByRole('menuitem', { name: action, exact: true }).getByText(action, { exact: true }).click()
 
     const sourceEntry = page.locator('[data-file-entry]').filter({ hasText: 'item.txt' })
     if (action === 'Cut') {
@@ -963,8 +967,8 @@ test('delete is permanent and no recycle bin is exposed', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Open Recycle Bin' })).toHaveCount(0)
   await showSelectionControls(page)
   await selectionButtons(page).first().click()
-  await page.getByRole('button', { name: 'Actions' }).click()
-  await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: 'Delete' }).click()
+  const actions = await openFileActions(page)
+  await actions.getByRole('menuitem', { name: 'Delete', exact: true }).getByText('Delete', { exact: true }).click()
 
   const confirmation = page.getByRole('alertdialog', { name: 'Delete' })
   await expect(confirmation).toContainText('Permanently delete “delete-me.txt”? This cannot be undone.')
@@ -1085,7 +1089,7 @@ test('the destination browser also treats a single configured root as Files', as
   await page.goto('/#path=%2FOnly%20Root')
   await showSelectionControls(page)
   await selectionButtons(page).nth(1).click()
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Copy to…' }).click()
 
   const dialog = page.getByRole('dialog', { name: 'Copy to…' })
@@ -1111,7 +1115,7 @@ test('destination folders select on one click or tap and open on a double action
   await page.goto('/#path=%2FFiles')
   await showSelectionControls(page)
   await page.locator('[data-file-entry]').filter({ hasText: 'source.txt' }).locator('[data-selection-control]').click()
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Copy to…' }).click()
 
   let dialog = page.getByRole('dialog', { name: 'Copy to…' })
@@ -1131,7 +1135,7 @@ test('destination folders select on one click or tap and open on a double action
   await expect.poll(() => requestedPaths).toContain('/Files/folder')
 
   await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Copy to…' }).click()
   dialog = page.getByRole('dialog', { name: 'Copy to…' })
   folder = dialog.getByRole('button', { name: 'folder', exact: true })
@@ -1144,7 +1148,7 @@ test('destination folders select on one click or tap and open on a double action
   expect(requestedPaths).toHaveLength(requestsBeforeTap)
 
   await dialog.getByRole('button', { name: 'Cancel' }).click()
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Copy to…' }).click()
   dialog = page.getByRole('dialog', { name: 'Copy to…' })
   folder = dialog.getByRole('button', { name: 'folder', exact: true })
@@ -1187,7 +1191,7 @@ for (const mode of ['Copy', 'Move'] as const) {
     await page.goto('/#path=%2FFiles')
     await showSelectionControls(page)
     await page.locator('[data-file-entry]').filter({ hasText: 'source.txt' }).locator('[data-selection-control]').click()
-    await page.getByRole('button', { name: 'Actions' }).click()
+    await openFileActions(page)
     await page.getByRole('menuitem', { name: `${mode} to…` }).click()
 
     const destinationDialog = page.getByRole('dialog', { name: `${mode} to…` })
@@ -1253,7 +1257,7 @@ test('the destination browser uses the main listing visibility preferences', asy
   await page.goto('/#path=%2FFiles')
   await showSelectionControls(page)
   await page.locator('[data-file-entry]').filter({ hasText: 'source.txt' }).locator('[data-selection-control]').click()
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Copy to…' }).click()
 
   const dialog = page.getByRole('dialog', { name: 'Copy to…' })
@@ -2069,8 +2073,7 @@ test('Calculate size runs as a job and caches totals for child folders', async (
 
   await showSelectionControls(page)
   await row.locator('[data-selection-control]').click()
-  await page.getByRole('button', { name: 'Actions', exact: true }).click()
-  const actionsMenu = page.getByRole('menu').filter({ visible: true })
+  const actionsMenu = await openFileActions(page)
   await expect(actionsMenu.locator('li:nth-last-child(3)')).toHaveAttribute('role', 'separator')
   await expect(actionsMenu.locator('li:nth-last-child(2)')).toHaveText('Calculate size')
   await expect(actionsMenu.locator('li:last-child')).toHaveText('Details')
@@ -3155,7 +3158,7 @@ for (const menu of ['Actions', 'context menu'] as const) {
     await showSelectionControls(page)
     await expect(selectionButtons(page)).toHaveCount(3)
     for (const button of await selectionButtons(page).all()) await button.click()
-    if (menu === 'Actions') await page.getByRole('button', { name: 'Actions', exact: true }).click()
+    if (menu === 'Actions') await openFileActions(page)
     else await dispatchContextMenu(page.getByText(names[0], { exact: true }))
     await page.getByRole('menuitem', { name: 'Download 2 files', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Download 2 files', exact: true })
@@ -3179,7 +3182,7 @@ test('Compress saves a named ZIP of selected files and folders beside its source
   await showSelectionControls(page)
   await expect(selectionButtons(page)).toHaveCount(2)
   for (const button of await selectionButtons(page).all()) await button.click()
-  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Compress…', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Create archive', exact: true })
   const format = dialog.getByRole('combobox', { name: 'Archive format' })
@@ -3469,7 +3472,7 @@ test('selected multipart volumes share one extraction folder and task', async ({
   await page.goto('/#path=%2Ffolder')
   await page.locator('[data-file-entry]').filter({ hasText: 'sample.7z.001' }).click()
   await page.locator('[data-file-entry]').filter({ hasText: 'sample.7z.002' }).click({ modifiers: ['Control'] })
-  await page.getByRole('button', { name: 'Actions', exact: true }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Extract…', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Extract sample.7z.001', exact: true })
   await expect(dialog.getByRole('region', { name: 'Extraction folders' })).toContainText('/folder/sample')
@@ -3717,7 +3720,7 @@ test('multiple selected archives can be queued as independent extraction tasks',
   const entries = page.locator('[data-file-entry]')
   await entries.nth(0).click()
   await entries.nth(1).click({ modifiers: ['Control'] })
-  await page.getByRole('button', { name: 'Actions' }).click()
+  await openFileActions(page)
   await page.getByRole('menuitem', { name: 'Extract 2 archives…', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Extract 2 archives' })
   await expect(dialog.getByLabel('Destination folder')).toHaveValue('/folder')
