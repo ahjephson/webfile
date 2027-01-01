@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -316,7 +317,7 @@ func (s *Service) ReadText(ctx context.Context, virtualPath string) (FileContent
 	if err := ctx.Err(); err != nil {
 		return FileContent{}, err
 	}
-	file, st, err := s.OpenDownload(ctx, virtualPath)
+	file, st, _, err := s.OpenDownload(ctx, virtualPath)
 	if err != nil {
 		return FileContent{}, err
 	}
@@ -343,7 +344,7 @@ func (s *Service) DetectContentType(ctx context.Context, virtualPath string) (Fi
 	if err := ctx.Err(); err != nil {
 		return FileType{}, err
 	}
-	file, _, err := s.OpenDownload(ctx, virtualPath)
+	file, _, _, err := s.OpenDownload(ctx, virtualPath)
 	if err != nil {
 		return FileType{}, err
 	}
@@ -472,11 +473,10 @@ func (s *Service) WriteText(ctx context.Context, virtualPath string, content []b
 			}
 			goto saved
 		}
-		tmp, err := s.resolver.disk.CreateTemp(filepath.Dir(abs), ".webfile-save-*")
+		tmp, tmpName, err := s.resolver.disk.CreateTemp(filepath.Dir(abs), ".webfile-save-*")
 		if err != nil {
 			return FileContent{}, err
 		}
-		tmpName := tmp.Name()
 		defer func() {
 			if tmpName != "" {
 				_ = s.resolver.disk.Remove(tmpName)
@@ -539,8 +539,20 @@ func (s *Service) Mkdir(ctx context.Context, virtualPath string) error {
 	if err != nil {
 		return err
 	}
+	var before fs.FileInfo
+	parent := filepath.Dir(abs)
+	if s.managedSizes.enabled.Load() && s.managedSizes.queue != nil {
+		before, _ = s.resolver.disk.Lstat(parent)
+	}
 	if err := s.resolver.disk.Mkdir(abs, 0o755); err != nil {
 		return err
+	}
+	if before != nil {
+		if after, err := s.resolver.disk.Lstat(parent); err == nil && os.SameFile(before, after) {
+			folder := CleanVirtual(virtualPath)
+			s.InvalidateAddedFolders(path.Dir(folder), []string{path.Base(folder)}, before.ModTime(), after.ModTime())
+			return nil
+		}
 	}
 	s.InvalidateFolderSizes(virtualPath)
 	return nil
@@ -603,24 +615,29 @@ func (s *Service) Delete(ctx context.Context, virtualPath string) error {
 	return s.DeleteWithProgress(ctx, virtualPath, nil)
 }
 
-func (s *Service) OpenDownload(ctx context.Context, virtualPath string) (*os.File, os.FileInfo, error) {
+// OpenDownload returns the opened file, its metadata, and its resolved path.
+func (s *Service) OpenDownload(ctx context.Context, virtualPath string) (*os.File, os.FileInfo, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	f, err := s.resolver.OpenExisting(virtualPath)
+	_, absolute, err := s.resolver.ResolveExisting(virtualPath)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
+	}
+	f, err := s.resolver.disk.Open(absolute)
+	if err != nil {
+		return nil, nil, "", err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if !st.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, nil, errors.New("only regular files can be downloaded")
+		return nil, nil, "", errors.New("only regular files can be downloaded")
 	}
-	return f, st, nil
+	return f, st, absolute, nil
 }
 
 func (s *Service) Upload(ctx context.Context, virtualDir, filename string, src io.Reader) (Entry, error) {
@@ -638,11 +655,10 @@ func (s *Service) Upload(ctx context.Context, virtualDir, filename string, src i
 		return Entry{}, err
 	}
 
-	tmp, err := s.resolver.disk.CreateTemp(filepath.Dir(abs), ".webfile-upload-*")
+	tmp, tmpName, err := s.resolver.disk.CreateTemp(filepath.Dir(abs), ".webfile-upload-*")
 	if err != nil {
 		return Entry{}, err
 	}
-	tmpName := tmp.Name()
 	published := false
 	defer func() {
 		_ = s.resolver.disk.Remove(tmpName)

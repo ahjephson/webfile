@@ -192,6 +192,28 @@ func (s *Service) QueueVideoThumbnails(ctx context.Context, virtualPaths []strin
 	return s.videoQueue.scheduleBatch(sources), nil
 }
 
+func (s *Service) RetryVideoThumbnail(ctx context.Context, path string) (*VideoThumbnailJob, error) {
+	if !s.ThumbnailSettings().VideosEnabled {
+		return nil, ErrThumbnailsDisabled
+	}
+	source, file, err := s.inspectThumbnailSource(ctx, CleanVirtual(path), gridThumbnailSize, gridThumbnailSize)
+	if err != nil {
+		return nil, err
+	}
+	_ = file.Close()
+	if !strings.HasPrefix(source.mediaType, "video/") {
+		return nil, errUnsupportedThumbnail
+	}
+	if _, cached, err := s.cachedThumbnail(ctx, source); cached || err != nil {
+		return nil, err
+	}
+	jobs := s.videoQueue.scheduleBatchWithRetry([]thumbnailSource{source}, true)
+	if len(jobs) == 0 {
+		return nil, ErrThumbnailQueueFull
+	}
+	return &jobs[0], nil
+}
+
 func (s *Service) generateImageDeduplicated(ctx context.Context, file *os.File, source thumbnailSource) (Thumbnail, error) {
 	s.thumbnailFlightMu.Lock()
 	if existing := s.thumbnailFlights[source.key]; existing != nil {
@@ -262,11 +284,11 @@ func (s *Service) inspectThumbnailSource(ctx context.Context, virtualPath string
 	if width <= 0 || height <= 0 {
 		return thumbnailSource{}, nil, errors.New("thumbnail dimensions must be positive")
 	}
-	file, info, err := s.OpenDownload(ctx, virtualPath)
+	file, info, absolute, err := s.OpenDownload(ctx, virtualPath)
 	if err != nil {
 		return thumbnailSource{}, nil, err
 	}
-	mediaType, err := thumbnailMediaType(file)
+	mediaType, err := thumbnailMediaType(file, absolute)
 	if err != nil {
 		_ = file.Close()
 		return thumbnailSource{}, nil, err
@@ -283,16 +305,16 @@ func (s *Service) inspectThumbnailSource(ctx context.Context, virtualPath string
 		_ = file.Close()
 		return thumbnailSource{}, nil, errUnsupportedThumbnail
 	}
-	key := thumbnailKey(file, info, contentType, width, height)
+	key := thumbnailKey(file, info, absolute, contentType, width, height)
 	return thumbnailSource{
 		ticket:      s.thumbnailTicket(ctx, virtualPath, key, thumbnailVariant(contentType, width, height)),
-		virtualPath: CleanVirtual(virtualPath), absolute: file.Name(), key: key,
+		virtualPath: CleanVirtual(virtualPath), absolute: absolute, key: key,
 		mediaType: mediaType, contentType: contentType, width: width, height: height,
 	}, file, nil
 }
 
-func thumbnailKey(file *os.File, info os.FileInfo, contentType string, width, height int) string {
-	pathIdentity := file.Name()
+func thumbnailKey(file *os.File, info os.FileInfo, absolute, contentType string, width, height int) string {
+	pathIdentity := absolute
 	var filesystem unix.Statfs_t
 	if unix.Fstatfs(int(file.Fd()), &filesystem) == nil {
 		switch filesystem.Type {
@@ -367,7 +389,7 @@ func (s *Service) generateImageThumbnail(ctx context.Context, file *os.File, sou
 
 func thumbnailSize(width, height int) string { return fmt.Sprintf("%dx%d", width, height) }
 
-func thumbnailMediaType(file *os.File) (string, error) {
+func thumbnailMediaType(file *os.File, absolute string) (string, error) {
 	sample := make([]byte, 512)
 	n, err := file.Read(sample)
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -377,7 +399,7 @@ func thumbnailMediaType(file *os.File) (string, error) {
 		return "", err
 	}
 	contentType := http.DetectContentType(sample[:n])
-	if extensionType := mime.TypeByExtension(filepath.Ext(file.Name())); strings.HasPrefix(extensionType, "video/") && contentType == "application/octet-stream" {
+	if extensionType := mime.TypeByExtension(filepath.Ext(absolute)); strings.HasPrefix(extensionType, "video/") && contentType == "application/octet-stream" {
 		contentType = extensionType
 	}
 	return strings.SplitN(contentType, ";", 2)[0], nil

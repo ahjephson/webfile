@@ -66,8 +66,8 @@ func (m *Manager) startQueuedLocked(rec *record, run RunFunc, early bool) {
 	rec.op.QueuePosition = 0
 	rec.cancel = cancel
 	rec.op.State = StateRunning
-	resumed := rec.maintenanceYielded
-	rec.maintenanceYielded = false
+	resumed := rec.op.MaintenanceYielded
+	rec.op.MaintenanceYielded = false
 	if resumed {
 		rec.op.Phase = "refreshing"
 	} else {

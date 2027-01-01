@@ -250,7 +250,7 @@ func (s *Service) Details(ctx context.Context, virtualPath string) (Details, err
 	}
 	d := Details{
 		Path:      CleanVirtual(virtualPath),
-		Name:      st.Name(),
+		Name:      filepath.Base(abs),
 		IsDir:     st.IsDir(),
 		IsSymlink: st.Mode()&os.ModeSymlink != 0,
 		Size:      st.Size(),
@@ -868,6 +868,10 @@ func (s *Service) CancelFolderSizeLease(lease string) {
 // detected through directory metadata and the freshness limit.
 func (s *Service) InvalidateFolderSizes(paths ...string) {
 	s.noteManagedSizeChanges(paths)
+	s.invalidateFolderSizeEntries(paths)
+}
+
+func (s *Service) invalidateFolderSizeEntries(paths []string) {
 	var changed []string
 	for _, path := range paths {
 		var absolute string

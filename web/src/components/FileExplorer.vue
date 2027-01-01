@@ -122,17 +122,21 @@ function refreshView() {
   if (searchRequest.value) startSearch(searchRequest.value)
   else void refresh(true)
 }
-async function locateSearchResult(entry: FileEntry, open = false) {
+async function revealItem(path: string, missingMessage = 'This item is no longer available.', scroll = true) {
   recursiveSearchVisible.value = false
   closeSearch(); search.value = ''
-  if (entry.name.startsWith('.')) showHidden.value = true
-  navigateTo(entry.path.slice(0, entry.path.lastIndexOf('/')) || '/')
+  const lastSlash = path.lastIndexOf('/')
+  if (path.slice(lastSlash + 1).startsWith('.')) showHidden.value = true
+  navigateTo(path.slice(0, lastSlash) || '/')
   if (!await refresh(false)) return
-  if (!entries.value.some(current => current.path === entry.path)) { showError(new Error('This search result is no longer available')); return }
-  focusedPath.value = entry.path; replaceSelection([entry.path])
-  if (detailsVisible.value) detailsPath.value = entry.path
-  if (open) await openEntry(entry)
-  else void nextTick(scrollFocusedIntoView)
+  if (!entries.value.some(current => current.path === path)) { showError(new Error(missingMessage)); return }
+  focusedPath.value = path; replaceSelection([path])
+  if (detailsVisible.value) detailsPath.value = path
+  if (scroll) void nextTick(scrollFocusedIntoView)
+  return true
+}
+async function locateSearchResult(entry: FileEntry, open = false) {
+  if (await revealItem(entry.path, 'This search result is no longer available', !open) && open) await openEntry(entry)
 }
 const filterInput = ref<any>(null)
 const selectionControlsVisible = ref(false)
@@ -559,6 +563,7 @@ onMounted(async () => {
   }
   workspace.panes.set(props.paneId, {
     path: currentPath, showHidden, canHide: canHidePane, focus: () => fileViewHost.value?.focus(),
+    revealItem: async path => { await revealItem(path) },
     markFolderSizesChanged, snapshot: directorySnapshot, cancelRealtimeOperation,
     refreshListing: () => {
       if (!props.paneVisible) return

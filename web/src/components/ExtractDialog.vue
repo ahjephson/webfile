@@ -64,6 +64,7 @@ function selectDestination(path: string) {
 <template>
   <Dialog
     :busy="busy"
+    :confirmation="besideArchives"
     :visible="visible"
     modal
     :header="`Extract ${title}`"

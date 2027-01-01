@@ -430,7 +430,7 @@ func (s *Service) videoThumbnailMetadataKey(absolute string) (string, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return "", err
 	}
-	return thumbnailKey(file, info, videoThumbnailType, gridThumbnailSize, gridThumbnailSize), nil
+	return thumbnailKey(file, info, absolute, videoThumbnailType, gridThumbnailSize, gridThumbnailSize), nil
 }
 
 func (q *videoThumbnailQueue) scanIdleLocked() bool {

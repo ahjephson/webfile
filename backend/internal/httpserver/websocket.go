@@ -220,7 +220,11 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 				watchedPath = ""
 				continue
 			}
-			s.files.InvalidateFolderSizes(watchedPath)
+			if len(event.AddedDirectories) != 0 {
+				s.files.InvalidateAddedFolders(watchedPath, event.AddedDirectories, event.PreviousModified, event.Modified)
+			} else {
+				s.files.InvalidateFolderSizes(watchedPath)
+			}
 			if err := writeWebsocketMessage(ctx, conn, websocketServerMessage{
 				Type: "directory-invalidated", Path: watchedPath, Reason: event.Kind, At: event.At,
 			}); err != nil {

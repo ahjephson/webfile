@@ -1,5 +1,6 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test'
 import { openJobs, openTaskHistory, selectTask, taskRow } from './task-views'
+import { featureFixture } from './feature-fixture'
 
 const queued = {
   id: 'video-job', path: '/Files/movie.mp4', name: 'movie.mp4', state: 'queued',
@@ -56,10 +57,10 @@ test('suspends and resumes background workers independently from Jobs', async ({
   await page.goto('/')
   const dialog = await openJobs(page)
   await expect(dialog.getByRole('button', { name: 'Folder sizes', exact: true })).toBeVisible()
-  const actions = dialog.getByRole('button', { name: 'Actions', exact: true })
+  const workers = dialog.getByRole('button', { name: 'Workers', exact: true })
   const change = async (label: string) => {
-    await actions.click()
-    await page.getByRole('menuitem', { name: label, exact: true }).click()
+    await workers.click()
+    await page.getByRole('menu', { name: 'Background workers' }).getByRole('menuitem', { name: label, exact: true }).click()
   }
   const thumbnails = dialog.getByText('Background thumbnails suspended', { exact: true })
   const folders = dialog.getByText('Folder-size refresh suspended', { exact: true })
@@ -104,8 +105,8 @@ test('reopening Jobs during a suspension change waits for the write result', asy
   })
   await page.goto('/')
   const dialog = await openJobs(page)
-  const actions = dialog.getByRole('button', { name: 'Actions', exact: true })
-  await actions.click()
+  const workers = dialog.getByRole('button', { name: 'Workers', exact: true })
+  await workers.click()
   await page.getByRole('menuitem', { name: 'Suspend background thumbnails', exact: true }).click()
   await writing.promise
   try {
@@ -117,7 +118,7 @@ test('reopening Jobs during a suspension change waits for the write result', asy
   }
   await expect(dialog.getByText('Background thumbnails suspended', { exact: true })).toBeVisible()
   expect(reads).toBe(1)
-  await actions.click()
+  await workers.click()
   await expect(page.getByRole('menuitem', { name: 'Resume background thumbnails', exact: true })).toBeVisible()
 })
 
@@ -288,12 +289,17 @@ test('history shows partial scan, discovery, and file-task reasons after reopeni
   await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => route.fulfill({ json: { failures: [discovery] } }))
   await page.goto('/')
   const jobs = await openJobs(page)
-  await expect(await selectTask(jobs, 'Calculate size Media')).toContainText('"blocked": permission denied.')
-  await expect(await selectTask(jobs, 'Thumbnail discovery · Files')).toContainText('"/Files/blocked": permission denied.')
+  let jobDetails = await selectTask(jobs, 'Calculate size Media')
+  await expect(jobDetails.locator('pre')).toBeHidden()
+  await jobDetails.getByText('Technical details', { exact: true }).click()
+  await expect(jobDetails.locator('pre')).toContainText('"blocked": permission denied.')
+  jobDetails = await selectTask(jobs, 'Thumbnail discovery · Files')
+  await jobDetails.getByText('Technical details', { exact: true }).click()
+  await expect(jobDetails.locator('pre')).toContainText('"/Files/blocked": permission denied.')
   await page.reload()
   await openJobs(page)
-  await expect(jobs.getByRole('article')).toContainText('Scanning folders for videos')
-  await expect(jobs.getByRole('article')).toContainText('"/Files/blocked": permission denied.')
+  await expect(jobs.getByRole('article')).toContainText(discovery.error)
+  await expect(jobs.getByRole('article').locator('pre')).toBeHidden()
   await jobs.getByRole('button', { name: 'Task history', exact: true }).click()
   const details = await selectTask(jobs, 'Copy movie.mp4')
   await expect(details).toContainText('Failure details · copying')
@@ -311,6 +317,58 @@ test('thumbnail jobs reconcile a lost terminal event while the modal stays open'
   finished = true
   await page.clock.fastForward(5_000)
   await expect(taskRow(jobs, 'Video thumbnail · movie.mp4')).toHaveCount(0, { timeout: 10000 })
+})
+
+test('Jobs groups failed videos under their scan and offers file recovery', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 })
+  const folder = await featureFixture(page, 'job-recovery')
+  const path = `${folder.path}/broken.mp4`
+  await folder.write(path, 'test video')
+  const scan = { id: 'failed-scan', kind: 'generate_thumbnails', sources: [folder.path], state: 'failed',
+    updated_at: '2026-12-20T10:00:00Z', error: 'One video thumbnail could not be generated.' }
+  const failure = { id: 'broken-thumbnail', path, scan_parent: scan.id, phase: 'generating',
+    error: 'Could not generate a thumbnail for this video.', diagnostic: 'FFmpeg: invalid data',
+    updated_at: scan.updated_at, occurrences: 1 }
+  const completed = [31, 32].map((second, index) => ({ id: `size-${index}`, kind: 'calculate_size',
+    state: 'completed', sources: [folder.path], message: `${index + 1} KiB`,
+    finished_at: `2026-12-20T10:00:${second}Z`, updated_at: `2026-12-20T10:00:${second}Z` }))
+  const retry = { ...queued, id: 'retried-thumbnail', path, name: 'broken.mp4', updated_at: new Date().toISOString() }
+  let retried = false
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [scan, ...completed] } }))
+  await page.route('**/api/fs/thumbnails/jobs', route => route.fulfill({ json: { jobs: retried ? [retry] : [] } }))
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => route.fulfill({ json: { failures: [failure] } }))
+  await page.route('**/api/fs/jobs/retry-thumbnail', route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ path })
+    retried = true
+    return route.fulfill({ status: 202, json: retry })
+  })
+  await page.goto('/')
+  const jobs = await openJobs(page)
+  const attention = jobs.getByRole('region', { name: 'Needs attention' })
+  const recent = jobs.getByRole('region', { name: 'Recent history' })
+  await expect(recent.getByRole('button')).toHaveCount(2)
+  await expect(recent.getByRole('button').first()).toContainText('2 KiB')
+  await expect(recent.getByRole('button').last()).toContainText('1 KiB')
+  expect(await recent.locator('time').evaluateAll(times => times.map(time => time.getAttribute('datetime'))))
+    .toEqual(completed.map(job => job.finished_at).reverse())
+  await expect(attention.getByRole('button')).toHaveCount(1)
+  await attention.getByText('1 failed video', { exact: true }).click()
+  await attention.getByRole('button', { name: /Video thumbnail · broken.mp4/ }).click()
+  const details = jobs.getByRole('article')
+  await expect(details.getByText(failure.error, { exact: true })).toBeVisible()
+  await expect(details.locator('pre')).toBeHidden()
+  await details.getByText('Technical details', { exact: true }).click()
+  await expect(details.locator('pre')).toBeVisible()
+  await details.getByRole('button', { name: 'Retry thumbnail', exact: true }).click()
+  await expect(details.getByRole('button', { name: 'Retry in progress' })).toBeDisabled()
+  await expect(jobs.getByRole('region', { name: 'Active jobs' })).toContainText('broken.mp4')
+  await expect(jobs.getByRole('region', { name: 'Job results' }).getByRole('heading'))
+    .toHaveText(['Needs attention 1', 'Active jobs 1', 'Recent history 2'])
+  await details.getByRole('button', { name: 'Show in folder', exact: true }).click()
+  await expect(jobs).toBeHidden()
+  await expect(page.locator('[data-file-entry]').filter({ hasText: 'broken.mp4' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: folder.path.split('/').at(-1), exact: true })).toBeVisible()
 })
 
 test('Jobs shows a live thumbnail failure before and after its history write', async ({ page }) => {
