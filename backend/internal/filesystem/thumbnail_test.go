@@ -370,6 +370,8 @@ func TestVideoThumbnailQueueCoalescesChangedSourceAndDismissesFailure(t *testing
 		queue.settling = nil
 		job.view.State = "failed"
 		job.view.Cancellable = false
+		job.view.ScanParent = "scan"
+		job.view.UpdatedAt = time.Now().UTC()
 		close(job.done)
 	}
 	fail()
@@ -381,6 +383,18 @@ func TestVideoThumbnailQueueCoalescesChangedSourceAndDismissesFailure(t *testing
 	}
 	if check(retriedSource.key) != job {
 		t.Fatal("retry created a different job")
+	}
+
+	fail()
+	if backoff := queue.scheduleBatch([]thumbnailSource{retriedSource}); len(backoff) != 1 || backoff[0].State != "failed" {
+		t.Fatalf("automatic requests ignored the failure backoff: %#v", backoff)
+	}
+	for range 2 {
+		retried := queue.scheduleBatchWithRetry([]thumbnailSource{retriedSource}, true)
+		if len(retried) != 1 || retried[0].ID != initial[0].ID || retried[0].State != "settling" || retried[0].ScanParent != "" {
+			t.Fatalf("explicit retry should queue the same job outside the scan: %#v", retried)
+		}
+		check(retriedSource.key)
 	}
 
 	fail()

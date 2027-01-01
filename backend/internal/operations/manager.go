@@ -84,6 +84,8 @@ type Operation struct {
 
 	// UpcomingFolderChecks is live scheduler state and isn't stored in history.
 	UpcomingFolderChecks []string `json:"upcoming_folder_checks,omitempty"`
+	// MaintenanceYielded means the refresh has started and is between batches.
+	MaintenanceYielded bool `json:"maintenance_yielded,omitempty"`
 }
 
 type ProgressUpdate struct {
@@ -294,7 +296,6 @@ type record struct {
 	relatedPath        func(string) bool
 	yieldedSlot        bool
 	individuallyPaused bool
-	maintenanceYielded bool
 	finalizing         bool
 	cleanup            CleanupFunc
 	cancel             context.CancelFunc

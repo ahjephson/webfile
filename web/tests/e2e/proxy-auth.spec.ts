@@ -10,13 +10,18 @@ test('a proxy sign-in redirect opens reauthentication without losing editor text
   let connections = 0
   let closeSocket: (() => void) | undefined
   const server = createServer((incoming, response) => {
-    const url = new URL(incoming.url ?? '/', upstream)
-    if (expired && (url.pathname === '/api/session' || url.pathname === '/')) {
+    const target = incoming.url ?? '/'
+    if (!target.startsWith('/') || target.startsWith('//') || target.includes('\\')) {
+      response.writeHead(400).end()
+      return
+    }
+    const { pathname } = new URL(target, upstream)
+    if (expired && (pathname === '/api/session' || pathname === '/')) {
       redirects++
       response.writeHead(302, { Location: '/sign-in' }).end()
       return
     }
-    if (url.pathname === '/sign-in') {
+    if (pathname === '/sign-in') {
       signInVisits++
       response.setHeader('Content-Type', 'text/html; charset=utf-8')
       if (incoming.method === 'POST') {
@@ -27,12 +32,16 @@ test('a proxy sign-in redirect opens reauthentication without losing editor text
       }
       return
     }
-    if (url.pathname === '/api/session') {
+    if (pathname === '/api/session') {
       response.setHeader('Content-Type', 'application/json')
       response.end(JSON.stringify({ authenticated: true, mode: 'proxy', user: { username: 'proxy-user', uid: 1000 }, csrf_token: 'test-csrf' }))
       return
     }
-    const forwarded = request(url, { method: incoming.method, headers: { ...incoming.headers, host: upstream.host } }, result => {
+    const forwarded = request(upstream, {
+      path: target,
+      method: incoming.method,
+      headers: { ...incoming.headers, host: upstream.host },
+    }, result => {
       response.writeHead(result.statusCode ?? 502, result.headers)
       result.pipe(response)
     })

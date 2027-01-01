@@ -4,8 +4,10 @@ package watch
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -137,10 +139,10 @@ func TestWatchingCurrentDirectoryInvalidatesOnChange(t *testing.T) {
 	}
 }
 
-func TestDirectoryFingerprintChangesWhenDirectoryContentsChange(t *testing.T) {
+func TestDirectorySnapshotChangesWhenDirectoryContentsChange(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	before, err := directoryFingerprint(dir)
+	before, err := readDirectorySnapshot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,31 +150,67 @@ func TestDirectoryFingerprintChangesWhenDirectoryContentsChange(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("hello"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	after, err := directoryFingerprint(dir)
+	after, err := readDirectorySnapshot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before == after {
-		t.Fatal("directory fingerprint did not change")
+	if maps.Equal(before.entries, after.entries) || len(addedDirectories(before.entries, after.entries)) != 0 {
+		t.Fatal("a new file should change the snapshot without reporting a directory addition")
 	}
 }
 
-func TestDirectoryFingerprintIgnoresExtractionStaging(t *testing.T) {
+func TestDirectorySnapshotIgnoresExtractionStaging(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	before, err := directoryFingerprint(dir)
+	before, err := readDirectorySnapshot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Mkdir(filepath.Join(dir, ".webfile-extract-operation"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	after, err := directoryFingerprint(dir)
+	after, err := readDirectorySnapshot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before != after {
-		t.Fatal("hidden extraction staging changed the visible directory fingerprint")
+	if !maps.Equal(before.entries, after.entries) {
+		t.Fatal("hidden extraction staging changed the visible directory snapshot")
+	}
+}
+
+func TestWatchReportsOnlyUnambiguousNewDirectories(t *testing.T) {
+	dir := t.TempDir()
+	manager, err := New(Options{Polling: PollingDisabled})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	events, unsubscribe, err := manager.Subscribe(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	if err := os.Mkdir(filepath.Join(dir, "new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-events:
+		if !slices.Equal(event.AddedDirectories, []string{"new"}) || event.PreviousModified.IsZero() || event.Modified.IsZero() {
+			t.Fatalf("new directory was not identified: %+v", event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing directory addition")
+	}
+	if err := os.Rename(filepath.Join(dir, "new"), filepath.Join(dir, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-events:
+		if len(event.AddedDirectories) != 0 {
+			t.Fatalf("rename was reported as an addition: %+v", event)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing directory rename")
 	}
 }
 

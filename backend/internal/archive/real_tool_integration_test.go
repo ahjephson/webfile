@@ -97,7 +97,7 @@ func TestRealSevenZipZeroPermissionsReadableThroughWebFile(t *testing.T) {
 			if err != nil || content.Content != "readable" {
 				t.Fatalf("WebFile read: %#v, %v", content, err)
 			}
-			file, _, err := service.OpenDownload(context.Background(), "/Files/output/locked/zero.txt")
+			file, _, _, err := service.OpenDownload(context.Background(), "/Files/output/locked/zero.txt")
 			if err != nil {
 				t.Fatalf("WebFile download: %v", err)
 			}

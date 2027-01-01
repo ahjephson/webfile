@@ -12,6 +12,7 @@ export type PaneController = {
   showHidden: Ref<boolean>
   canHide: () => boolean
   focus: () => void
+  revealItem: (path: string) => Promise<void>
   markFolderSizesChanged: (path: string) => void
   refreshListing: () => void
   cancelRealtimeOperation: (id: string) => boolean

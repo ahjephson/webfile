@@ -3,11 +3,13 @@ import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import Menu from 'primevue/menu'
+import type { MenuItem } from 'primevue/menuitem'
 import { useToast } from 'primevue/usetoast'
 import Dialog from './AppDialog.vue'
 import DestinationDialog from './DestinationDialog.vue'
 import ManagedFolderSizes from './ManagedFolderSizes.vue'
 import OperationDetails from './OperationDetails.vue'
+import JobListRow from './JobListRow.vue'
 import { api, ApiError } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
@@ -55,6 +57,8 @@ const emit = defineEmits<{
   'refresh-thumbnails': []
   'removed-job-history': [jobs: JobHistoryRef[]]
   'job-started': [operation: FileOperation]
+  'thumbnail-retried': [job: VideoThumbnailJob]
+  'show-job-item': [path: string]
   'management-changed': []
   'refresh-session': []
 }>()
@@ -117,9 +121,9 @@ function loadSuspension(clearError = true) {
   })
 }
 
-async function toggleSuspension(worker: keyof MaintenanceSuspension) {
+async function toggleSuspension(worker: keyof MaintenanceSuspension, restoreMenuFocus = true) {
   if (!suspension.value || suspensionBusy.value) return
-  moreTrigger?.focus({ preventScroll: true })
+  if (restoreMenuFocus) workerTrigger?.focus({ preventScroll: true })
   suspensionRead?.abort()
   const request = new AbortController()
   suspensionWrite = request
@@ -158,6 +162,14 @@ const matchingScheduledChecks = computed(() => {
   return sizeSchedule.value.filter(check => !current.has(check.path) &&
     `Refresh folder sizes ${check.path}`.toLocaleLowerCase(searchLocale).includes(match))
 })
+const pausedSizeRoots = computed(() => activeSizeJobs.value.filter(job => job.paused).flatMap(job => job.sources ?? []))
+
+function checkHold(path: string) {
+  if (suspension.value?.folder_sizes) return 'Worker suspended'
+  if (pausedSizeRoots.value.some(root => path === root || path.startsWith(`${root}/`))) return 'Job paused'
+  return ''
+}
+
 const failures = ref<ThumbnailFailure[]>([])
 const checkedFailureVersions = ref(new Set<string>())
 const nextFailurePage = ref<ThumbnailFailureCursor>()
@@ -166,6 +178,32 @@ const needsFailures = computed(() => props.visible && activeTab.value === 'jobs'
 const thumbnailPicker = ref(false)
 const thumbnailStarting = ref(false)
 const thumbnailStartError = ref('')
+const thumbnailRetry = ref<{ path: string; message: string; error: boolean }>()
+const thumbnailRetrying = ref(false)
+let thumbnailRetryRequest: AbortController | undefined
+
+async function retryThumbnail(path: string) {
+  if (thumbnailRetrying.value) return
+  const request = new AbortController()
+  thumbnailRetryRequest = request
+  thumbnailRetrying.value = true
+  thumbnailRetry.value = undefined
+  try {
+    const job = await api.retryThumbnail(props.workerScope, path, request.signal)
+    if (request.signal.aborted) return
+    if (job) emit('thumbnail-retried', job)
+    thumbnailRetry.value = { path, message: !job || job.state === 'ready' ? 'A thumbnail is already available.' : 'Thumbnail retry queued.', error: false }
+  } catch (error) {
+    if (request.signal.aborted) return
+    if (error instanceof ApiError && error.code === 'worker_scope_changed') emit('refresh-session')
+    thumbnailRetry.value = { path, message: error instanceof Error ? error.message : 'Could not retry this thumbnail.', error: true }
+  } finally {
+    if (thumbnailRetryRequest === request) {
+      thumbnailRetryRequest = undefined
+      thumbnailRetrying.value = false
+    }
+  }
+}
 
 async function queueThumbnailScan(path: string) {
   if (thumbnailStarting.value) return
@@ -307,7 +345,8 @@ function operationRow(operation: FileOperation): Row {
   const paths = new Set([...(operation.sources ?? []), operation.destination].filter(Boolean))
   return {
     key: `operation:${operation.id}`, label: operationLabel(operation),
-    path: [...paths].join(' · '), status: operationStateLabel(operation),
+    path: [...paths].join(' · '), status: operation.kind === 'refresh_folder_sizes' && operation.state === 'queued' &&
+      operation.maintenance_yielded && !operation.worker_suspended ? (operation.paused ? 'paused' : 'running') : operationStateLabel(operation),
     timestamp: operation.finished_at || operation.updated_at, active: isActiveOperation(operation),
     attention: operation.state === 'failed' || operation.state === 'interrupted' || !!operation.cleanup_error ||
       !!operation.skipped_sources?.length || !!operation.diagnostics?.some(item => item.warning),
@@ -331,17 +370,22 @@ function thumbnailFailurePhase(thumbnail: VideoThumbnailJob | ThumbnailFailure) 
   return 'state' in thumbnail ? thumbnail.failure_phase || thumbnail.state : thumbnail.phase
 }
 
+function compareRows(left: Row, right: Row) {
+  if (left.active !== right.active) return left.active ? -1 : 1
+  const direction = view.value.oldestFirst ? 1 : -1
+  if (!left.active) return direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp))
+  // Progress updates and checkpoints should not move a job to a different row.
+  const sortTime = (row: Row) => 'operation' in row ? row.operation.started_at || row.timestamp : row.timestamp
+  return direction * compareThumbnailTimestamps(sortTime(left), sortTime(right)) || left.key.localeCompare(right.key)
+}
+
 function filteredRows(items: Row[]) {
-  const { query, filter, oldestFirst } = view.value
+  const { query, filter } = view.value
   const match = query.trim().toLocaleLowerCase(searchLocale)
   return items.filter(row =>
     (filter === 'all' || (filter === 'active' && row.active) || (filter === 'attention' && row.attention) || (filter === 'completed' && row.completed)) &&
     `${row.label} ${row.path}`.toLocaleLowerCase(searchLocale).includes(match),
-  ).sort((left, right) => {
-    if (left.active !== right.active) return left.active ? -1 : 1
-    const difference = Date.parse(left.timestamp) - Date.parse(right.timestamp)
-    return oldestFirst ? difference : -difference
-  })
+  ).sort(compareRows)
 }
 
 const matchingLocalJobs = computed(() => activeTab.value === 'jobs' ? filteredRows(localJobs.value) : [])
@@ -371,17 +415,50 @@ const rows = computed(() => {
     const pastCursor = !currentFailureCursor.value || direction * compareThumbnailTimestamps(row.timestamp, currentFailureCursor.value.updated_at) > 0
     const withinPage = !nextFailurePage.value || direction * compareThumbnailTimestamps(row.timestamp, nextFailurePage.value.updated_at) <= 0
     if (pastCursor && withinPage && (!stored || compareThumbnailTimestamps(row.timestamp, stored.timestamp) > 0)) {
-      visibleFailures.set(row.path, row)
+      const storedParent = stored && 'thumbnail' in stored ? stored.thumbnail.scan_parent : undefined
+      visibleFailures.set(row.path, 'thumbnail' in row && !row.thumbnail.scan_parent && storedParent
+        ? { ...row, thumbnail: { ...row.thumbnail, scan_parent: storedParent } }
+        : row)
     }
   }
-  return [...localRows, ...visibleFailures.values()].sort((left, right) =>
-    Number(right.active) - Number(left.active) || direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp)))
+  return [...localRows, ...visibleFailures.values()].sort(compareRows)
 })
+const jobGroups = computed(() => {
+  if (activeTab.value !== 'jobs') return []
+  const scanIDs = new Set(rows.value.flatMap(row =>
+    'operation' in row && row.operation.kind === 'generate_thumbnails' ? [row.operation.id] : []))
+  const children = new Map<string, Row[]>()
+  const roots = rows.value.filter(row => {
+    const parent = 'thumbnail' in row && row.thumbnail.scan_parent
+    if (!parent || !scanIDs.has(parent)) return true
+    const siblings = children.get(parent) ?? []
+    siblings.push(row)
+    children.set(parent, siblings)
+    return false
+  })
+  const attention: { row: Row; children: Row[] }[] = [], active: typeof attention = [], recent: typeof attention = []
+  for (const row of roots) {
+    const failures = 'operation' in row ? children.get(row.operation.id) ?? [] : []
+    const group = row.active ? active : row.attention || failures.length ? attention : recent
+    group.push({ row, children: failures })
+  }
+  return [{ label: 'Needs attention', items: attention }, { label: 'Active jobs', items: active }, { label: 'Recent history', items: recent }]
+})
+
+function jobRowSummary(row: Row) {
+  if (!('operation' in row)) return undefined
+  return row.operation.error || row.operation.message
+}
+
 const matchingHistory = computed(() => matchingLocalHistory.value.length + (needsFailures.value ? failures.value.length : 0))
 const moreMenu = ref<InstanceType<typeof Menu> | null>(null)
 const moreMenuId = useId()
 const moreExpanded = ref(false)
 let moreTrigger: HTMLElement | undefined
+const workerMenu = ref<InstanceType<typeof Menu> | null>(null)
+const workerMenuId = useId()
+const workerExpanded = ref(false)
+let workerTrigger: HTMLElement | undefined
 const tabActions = computed(() => {
   if (activeTab.value === 'history') return [{
     label: 'Clear task history', icon: 'pi pi-trash', disabled: !history.value.length,
@@ -390,8 +467,7 @@ const tabActions = computed(() => {
       emit('clear-history')
     },
   }]
-  const background = suspension.value
-  const actions = [
+  return [
     {
       label: 'Generate video thumbnails…', icon: 'pi pi-images',
       command: () => {
@@ -407,20 +483,28 @@ const tabActions = computed(() => {
       command: () => { void confirmClearMatchingJobHistory() },
     },
   ]
-  if (!background) return actions
+})
+
+const workerActions = computed<MenuItem[]>(() => {
+  const background = suspension.value
+  if (!background) return []
   const control = (worker: keyof MaintenanceSuspension, label: string) => {
     const paused = background[worker]
     return { label: `${paused ? 'Resume' : 'Suspend'} ${label}`, icon: paused ? 'pi pi-play' : 'pi pi-pause',
       disabled: suspensionBusy.value, command: () => { void toggleSuspension(worker) } }
   }
-  return [actions[0], { separator: true }, control('thumbnails', 'background thumbnails'),
-    ...(managedSizesEnabled.value || background.folder_sizes ? [control('folder_sizes', 'folder-size refresh')] : []),
-    { separator: true }, actions[1]]
+  return [control('thumbnails', 'background thumbnails'),
+    ...(managedSizesEnabled.value || background.folder_sizes ? [control('folder_sizes', 'folder-size refresh')] : [])]
 })
 
 function toggleActions(event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) moreTrigger = event.currentTarget
   moreMenu.value?.toggle(event)
+}
+
+function toggleWorkerActions(event: MouseEvent) {
+  if (event.currentTarget instanceof HTMLElement) workerTrigger = event.currentTarget
+  workerMenu.value?.toggle(event)
 }
 
 async function confirmClearMatchingJobHistory() {
@@ -524,6 +608,8 @@ const folderCheckReasons = {
   restart: 'Resuming after restart',
 }
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
+const selectedJobDiagnostics = computed(() => selectedOperation.value?.diagnostics?.filter(item => item.detail && item.detail !== selectedOperation.value?.error) ?? [])
+const retryInProgress = computed(() => props.thumbnails.some(job => job.path === selectedThumbnail.value?.path && isActiveThumbnailJob(job)))
 const thumbnailPhase = computed(() => {
   const thumbnail = selectedThumbnail.value
   const phase = thumbnail && thumbnailFailurePhase(thumbnail)
@@ -544,6 +630,7 @@ const narrowScreen = window.matchMedia('(max-width: 639px)')
 
 watch(activeTab, () => {
   moreMenu.value?.hide()
+  workerMenu.value?.hide()
   restoreScroll.value = true
 })
 
@@ -611,7 +698,10 @@ watch([() => props.visible, () => props.workerScope], ([visible], previous) => {
 watch(() => props.workerScope, () => {
   dismissRequest?.abort()
   bulkRemoveRequest?.abort()
+  thumbnailRetryRequest?.abort()
+  thumbnailRetry.value = undefined
   moreMenu.value?.hide()
+  workerMenu.value?.hide()
   thumbnailPicker.value = false
   dismissError.value = ''
   state.value.jobs.selection = ''
@@ -632,6 +722,9 @@ watch([() => props.visible, () => props.requestedTab], ([visible, tab]) => {
     undoTimer ??= setInterval(() => { clock.value = Date.now() }, 1000)
   } else {
     moreMenu.value?.hide()
+    workerMenu.value?.hide()
+    thumbnailRetryRequest?.abort()
+    thumbnailRetry.value = undefined
     thumbnailPicker.value = false
     failuresRequest?.abort()
     bulkRemoveRequest?.abort()
@@ -671,6 +764,7 @@ onBeforeUnmount(() => {
   failuresRequest?.abort()
   dismissRequest?.abort()
   bulkRemoveRequest?.abort()
+  thumbnailRetryRequest?.abort()
   clearTimeout(refreshTimer)
   clearTimeout(liveRefreshTimer)
   clearInterval(undoTimer)
@@ -725,6 +819,7 @@ function canUndo(operation: FileOperation) {
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
 function statusClass(row: Row) {
+  if (activeTab.value === 'jobs' && ['paused', 'held', 'worker suspended'].includes(row.status)) return 'webfile-status-warning'
   if (row.active) return row.status === 'queued' || row.status === 'settling' ? 'webfile-status-queued' : 'webfile-status-processing'
   if (row.attention) return row.status === 'failed' ? 'webfile-status-error' : 'webfile-status-warning'
   return row.completed ? 'webfile-status-success' : 'webfile-status-neutral'
@@ -743,7 +838,12 @@ function statusClass(row: Row) {
           <button type="button" class="tasks-tab" :aria-pressed="activeTab === 'jobs'" @click="selectTab('jobs')">Jobs</button>
           <button v-if="managedSizesEnabled" type="button" class="tasks-tab" :aria-pressed="activeTab === 'sizes'" @click="selectTab('sizes')">Folder sizes</button>
         </div>
-        <div v-show="activeTab !== 'sizes'" class="ml-auto flex shrink-0 items-center">
+        <div v-show="activeTab !== 'sizes'" class="ml-auto shrink-0 items-center gap-2"
+          :class="activeTab === 'jobs' && selected && view.detail ? 'hidden sm:flex' : 'flex'">
+          <Button v-if="activeTab === 'jobs' && workerActions.length" label="Workers" icon="pi pi-cog" size="small" severity="secondary" text
+            aria-haspopup="menu" :aria-expanded="workerExpanded" :aria-controls="workerMenuId" @click="toggleWorkerActions" />
+          <Menu :id="workerMenuId" ref="workerMenu" popup :model="workerActions" :base-z-index="1100" aria-label="Background workers"
+            @show="workerExpanded = true" @hide="workerExpanded = false" />
           <Button label="Actions" icon="pi pi-chevron-down" icon-pos="right" size="small" severity="secondary" outlined aria-haspopup="menu"
             :aria-expanded="moreExpanded" :aria-controls="moreMenuId" @click="toggleActions" />
           <Menu :id="moreMenuId" ref="moreMenu" popup :model="tabActions" :base-z-index="1100" aria-label="Actions"
@@ -788,20 +888,44 @@ function statusClass(row: Row) {
         <div :key="activeTab" ref="list" class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
           :class="{ 'hidden sm:block': selected && view.detail }" :aria-label="activeTab === 'history' ? 'Task history results' : 'Job results'"
           role="region" tabindex="-1" @scroll.passive="saveScroll">
-          <section v-if="matchingScheduledChecks.length" aria-label="Upcoming folder-size checks" class="space-y-2 border-b border-zinc-800 px-3 py-3">
-            <h3 class="text-xs font-medium text-zinc-500">Upcoming folder-size checks</h3>
-            <ol class="space-y-2 text-sm">
-              <li v-for="check in matchingScheduledChecks" :key="check.path" class="flex flex-wrap items-baseline justify-between gap-x-3">
-                <span class="min-w-0 break-words">{{ check.path }}</span>
-                <time :datetime="check.due_at" class="text-xs text-zinc-500">{{ Date.parse(check.due_at) <= clock ? 'Due now' : dateTime.format(new Date(check.due_at)) }}</time>
-              </li>
-            </ol>
-          </section>
-          <p v-if="sizeScheduleError && showSizeSchedule" class="px-3 py-3 text-sm text-zinc-500" role="status">Could not load upcoming folder-size checks.</p>
           <p v-if="!rows.length && !matchingScheduledChecks.length" class="p-5 text-sm text-zinc-500">
             {{ activeTab === 'jobs' && loadingFailures ? 'Loading jobs…' : view.query || view.filter !== 'all' ? 'No matches.' : activeTab === 'history' ? 'No file task history yet.' : 'No jobs to show.' }}
           </p>
-          <button v-for="row in rows" :key="row.key" type="button"
+          <template v-if="activeTab === 'jobs'">
+            <template v-for="group in jobGroups" :key="group.label">
+              <section v-if="group.items.length" :aria-label="group.label" class="jobs-section">
+                <h3 class="jobs-section-heading">{{ group.label }} <span aria-hidden="true">{{ group.items.length }}</span></h3>
+                <div v-for="item in group.items" :key="item.row.key" class="border-b border-zinc-800 last:border-b-0">
+                  <JobListRow :label="item.row.label" :path="item.row.path" :status="item.row.status" :status-class="statusClass(item.row)"
+                    :timestamp="item.row.active ? undefined : item.row.timestamp" :summary="jobRowSummary(item.row)"
+                    :elevated="'operation' in item.row && item.row.operation.elevated"
+                    :selected="selected?.key === item.row.key" @select="selectRow(item.row)" />
+                  <details v-if="item.children.length" class="jobs-child-list ml-3 border-l" :open="item.children.some(child => child.key === selected?.key) || undefined">
+                    <summary class="cursor-pointer px-2 py-1.5 text-xs">{{ item.children.length === 1 ? '1 failed video' : `${item.children.length} failed videos` }}</summary>
+                    <JobListRow v-for="child in item.children" :key="child.key" :label="child.label" :path="child.path" :status="child.status"
+                      :status-class="statusClass(child)" :selected="selected?.key === child.key" @select="selectRow(child)" />
+                  </details>
+                </div>
+              </section>
+              <template v-if="group.label === 'Active jobs'">
+                <section v-if="matchingScheduledChecks.length" aria-label="Upcoming folder-size checks" class="jobs-section">
+                  <h3 class="jobs-section-heading">Upcoming folder-size checks</h3>
+                  <ol class="divide-y divide-zinc-800 px-3 text-sm">
+                    <li v-for="check in matchingScheduledChecks" :key="check.path" class="flex flex-wrap items-baseline justify-between gap-x-3 py-2">
+                      <span class="min-w-0 break-words">{{ check.path }}</span>
+                      <span class="jobs-muted flex flex-wrap items-baseline gap-x-2 text-xs">
+                        <time :datetime="check.due_at">{{ Date.parse(check.due_at) <= clock ? 'Due now' : dateTime.format(new Date(check.due_at)) }}</time>
+                        <span v-if="checkHold(check.path)" class="webfile-status-warning rounded px-1.5 py-0.5">{{ checkHold(check.path) }}</span>
+                      </span>
+                    </li>
+                  </ol>
+                </section>
+                <p v-if="sizeScheduleError && showSizeSchedule" class="jobs-muted px-3 py-3 text-sm" role="status">Could not load upcoming folder-size checks.</p>
+              </template>
+            </template>
+          </template>
+          <template v-else>
+            <button v-for="row in rows" :key="row.key" type="button"
             class="tasks-row block w-full border-b border-zinc-800 px-3 py-3 text-left last:border-b-0"
             :aria-current="selected?.key === row.key ? 'true' : undefined" @click="selectRow(row)">
             <span class="flex items-start justify-between gap-2">
@@ -810,7 +934,8 @@ function statusClass(row: Row) {
             </span>
             <span v-if="'operation' in row && row.operation.elevated" class="webfile-status-warning mt-1 inline-block rounded px-1.5 py-0.5 text-xs">Elevated</span>
             <span class="mt-1 block truncate text-xs text-zinc-500">{{ row.path }}</span>
-          </button>
+            </button>
+          </template>
         </div>
 
         <section class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800 p-4 sm:p-5"
@@ -825,6 +950,39 @@ function statusClass(row: Row) {
               </div>
               <h2 ref="detailHeading" tabindex="-1" class="break-words text-lg font-semibold">{{ selected.label }}</h2>
               <p v-if="selectedOperation?.kind !== 'refresh_folder_sizes'" class="mt-1 break-words text-sm text-zinc-500">{{ selected.path }}</p>
+            </div>
+
+            <div v-if="activeTab === 'jobs'" class="flex flex-wrap items-center gap-2" data-task-actions>
+              <template v-if="selectedOperation">
+                <Button v-if="selected.active && selectedOperation.state === 'queued' && !selectedOperation.paused && !isMaintenanceJob(selectedOperation)" label="Start now" icon="pi pi-play"
+                  size="small" severity="secondary" outlined @click="emit('start-job', selectedOperation)" />
+                <Button v-if="selectedOperation.kind === 'generate_thumbnails' && !selected.active" label="Run again" icon="pi pi-refresh"
+                  size="small" severity="secondary" outlined :loading="thumbnailStarting" @click="queueThumbnailScan(selectedOperation.sources?.[0] ?? '')" />
+                <Button v-if="selected.active && selectedOperation.worker_suspended" label="Resume worker" icon="pi pi-play" size="small" severity="secondary" outlined
+                  :disabled="!suspension || suspensionBusy" @click="toggleSuspension(selectedOperation.kind === 'refresh_folder_sizes' ? 'folder_sizes' : 'thumbnails', false)" />
+                <Button v-else-if="selectedOperation.cancellable && (selectedOperation.state === 'running' || selectedOperation.state === 'queued' && (selectedOperation.paused || selectedOperation.maintenance_yielded))"
+                  :label="selectedOperation.paused ? 'Resume' : 'Pause'" :icon="selectedOperation.paused ? 'pi pi-play' : 'pi pi-pause'"
+                  size="small" severity="secondary" outlined @click="emit('pause-job', selectedOperation, workerScope)" />
+                <Button v-if="selected.active && selectedOperation.cancellable" label="Cancel" size="small" severity="secondary" text @click="emit('cancel-job', selectedOperation)" />
+                <Button v-if="!selected.active" label="Remove from history" icon="pi pi-times" size="small" severity="secondary" text
+                  :aria-label="`Remove ${selected.label} from history`" @click="emit('remove-history', selectedOperation)" />
+                <p v-if="thumbnailStartError && selectedOperation.kind === 'generate_thumbnails' && !thumbnailPicker" class="webfile-text-error basis-full text-sm" role="alert">{{ thumbnailStartError }}</p>
+              </template>
+              <template v-if="selectedThumbnail">
+                <template v-if="'state' in selectedThumbnail && selected.active">
+                  <Button v-if="selectedThumbnail.cancellable && (selectedThumbnail.started_at || selectedThumbnail.paused || ['probing', 'generating', 'publishing'].includes(selectedThumbnail.state))"
+                    :label="selectedThumbnail.paused ? 'Resume' : 'Pause'" :icon="selectedThumbnail.paused ? 'pi pi-play' : 'pi pi-pause'"
+                    size="small" severity="secondary" outlined @click="emit('pause-thumbnail', selectedThumbnail, workerScope)" />
+                  <Button v-if="selectedThumbnail.cancellable" label="Cancel" size="small" severity="secondary" text @click="emit('cancel-thumbnail', selectedThumbnail.id, workerScope)" />
+                </template>
+                <template v-else-if="selected.attention">
+                  <Button v-if="thumbnailFailurePhase(selectedThumbnail) !== 'discovering'" :label="retryInProgress ? 'Retry in progress' : 'Retry thumbnail'"
+                    icon="pi pi-refresh" size="small" severity="secondary" outlined :disabled="retryInProgress" :loading="thumbnailRetrying" @click="retryThumbnail(selectedThumbnail.path)" />
+                  <Button v-if="selectedThumbnail.path !== '/'" label="Show in folder" icon="pi pi-folder-open" size="small" severity="secondary" text
+                    @click="emit('show-job-item', selectedThumbnail.path)" />
+                  <Button v-if="'occurrences' in selectedThumbnail" label="Dismiss" icon="pi pi-times" text severity="secondary" size="small" :loading="dismissing" @click="dismissFailure(selectedThumbnail)" />
+                </template>
+              </template>
             </div>
 
             <template v-if="selectedOperation">
@@ -846,20 +1004,17 @@ function statusClass(row: Row) {
                   </div>
                 </template>
               </dl>
-              <section v-if="selected.active && selectedOperation.kind === 'refresh_folder_sizes' && selectedOperation.upcoming_folder_checks?.length"
-                aria-label="Up next" class="space-y-1 text-sm">
-                <h3 class="text-xs text-zinc-500">Up next</h3>
-                <ol class="list-decimal space-y-1 pl-5">
-                  <li v-for="folder in selectedOperation.upcoming_folder_checks" :key="folder" class="break-words">{{ folder }}</li>
-                </ol>
-              </section>
-              <p v-if="selected.active && selectedOperation.state !== 'queued'" role="status" class="text-sm">
+              <p v-if="selected.active && (selectedOperation.state !== 'queued' || selectedOperation.maintenance_yielded)" role="status" class="text-sm">
                 <i v-if="!selectedOperation.paused" class="pi pi-spinner mr-1 motion-safe:animate-spin" aria-hidden="true" />{{ selectedOperation.message || selectedOperation.phase || 'Calculating folder size…' }}
               </p>
-              <p v-if="selected.active && selectedOperation.state === 'queued' && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
+              <p v-if="selected.active && selectedOperation.state === 'queued' && !selectedOperation.maintenance_yielded && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
               <p v-if="selectedOperation.error" class="webfile-text-error break-words text-sm">{{ selectedOperation.error }}</p>
               <p v-if="selectedOperation.cleanup_error" class="webfile-text-error break-words text-sm">Cleanup: {{ selectedOperation.cleanup_error }}</p>
-              <template v-if="selectedOperation.diagnostics?.length">
+              <details v-if="activeTab === 'jobs' && selectedJobDiagnostics.length" class="jobs-diagnostics">
+                <summary>Technical details</summary>
+                <pre v-for="(item, index) in selectedJobDiagnostics" :key="index" class="select-text whitespace-pre-wrap break-words text-xs">{{ item.detail }}</pre>
+              </details>
+              <template v-else-if="activeTab === 'history' && selectedOperation.diagnostics?.length">
                 <div v-for="(item, index) in selectedOperation.diagnostics" :key="index" class="space-y-1">
                   <h3 class="text-sm font-medium">
                     {{ item.warning ? 'Warning' : 'Failure details' }}<template v-if="item.phase"> · {{ item.phase.replaceAll('_', ' ') }}</template>
@@ -871,17 +1026,7 @@ function statusClass(row: Row) {
               <p v-if="selectedOperation.undo_reason" class="text-sm text-zinc-500">{{ selectedOperation.undo_reason }}</p>
               <p v-if="canUndo(selectedOperation) && selectedOperation.undo_expires_at" class="text-sm text-zinc-500">Undo available until {{ dateTime.format(new Date(selectedOperation.undo_expires_at)) }}</p>
               <OperationDetails :operation="selectedOperation" :show-result="!selected.active" />
-              <div class="flex flex-wrap gap-2" data-task-actions>
-                <Button v-if="selected.active && selectedOperation.state === 'queued' && !selectedOperation.paused && !isMaintenanceJob(selectedOperation)" label="Start now" icon="pi pi-play"
-                  size="small" severity="secondary" outlined @click="emit('start-job', selectedOperation)" />
-                <Button v-if="selectedOperation.kind === 'generate_thumbnails' && !selected.active" label="Run again" icon="pi pi-refresh"
-                  size="small" severity="secondary" outlined :loading="thumbnailStarting" @click="queueThumbnailScan(selectedOperation.sources?.[0] ?? '')" />
-                <p v-if="thumbnailStartError && selectedOperation.kind === 'generate_thumbnails' && !thumbnailPicker" class="webfile-text-error text-sm" role="alert">{{ thumbnailStartError }}</p>
-                <Button v-if="activeTab === 'jobs' && selectedOperation.cancellable && (selectedOperation.state === 'running' || (selectedOperation.state === 'queued' && selectedOperation.paused))"
-                  :label="selectedOperation.paused && !selectedOperation.worker_suspended ? 'Resume' : 'Pause'"
-                  :icon="selectedOperation.paused && !selectedOperation.worker_suspended ? 'pi pi-play' : 'pi pi-pause'"
-                  :disabled="selectedOperation.worker_suspended" size="small" severity="secondary" outlined @click="emit('pause-job', selectedOperation, workerScope)" />
-                <Button v-if="selected.active && selectedOperation.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-job', selectedOperation)" />
+              <div v-if="activeTab === 'history'" class="flex flex-wrap gap-2" data-task-actions>
                 <Button v-if="canUndo(selectedOperation)" label="Undo" icon="pi pi-undo" size="small" severity="secondary" outlined
                   :aria-label="`Undo ${selected.label}`" @click="emit('undo', selectedOperation)" />
                 <Button v-if="!selectedOperation.elevation_ended && selectedOperation.kind === 'archive' && selectedOperation.state === 'completed' && selectedOperation.phase === 'completed'"
@@ -893,26 +1038,20 @@ function statusClass(row: Row) {
             </template>
 
             <template v-if="selectedThumbnail">
-              <p v-if="thumbnailPhase && selected.status !== 'paused'" class="text-sm text-zinc-500">{{ thumbnailPhase }}</p>
               <p v-if="selectedThumbnail.error" class="webfile-text-error break-words text-sm">{{ selectedThumbnail.error }}</p>
-              <div v-if="selectedThumbnail.diagnostic" class="space-y-2">
-                <h3 class="text-sm font-medium">{{ ['probing', 'generating'].includes(thumbnailFailurePhase(selectedThumbnail)) ? 'Tool output' : 'Failure details' }}</h3>
-                <pre class="select-text whitespace-pre-wrap break-all rounded-md border border-zinc-800 p-3 text-xs">{{ selectedThumbnail.diagnostic }}</pre>
-              </div>
+              <p v-if="thumbnailPhase && selected.status !== 'paused'" class="text-sm text-zinc-500">
+                <span v-if="selected.attention">Stage at failure · </span>{{ thumbnailPhase }}
+              </p>
+              <p v-if="thumbnailRetry?.path === selectedThumbnail.path" role="status" class="text-sm" :class="{ 'webfile-text-error': thumbnailRetry.error }">{{ thumbnailRetry.message }}</p>
+              <details v-if="selectedThumbnail.diagnostic" class="jobs-diagnostics">
+                <summary>Technical details</summary>
+                <pre class="select-text whitespace-pre-wrap break-words text-xs">{{ selectedThumbnail.diagnostic }}</pre>
+              </details>
               <p v-else-if="selected.status === 'failed'" class="text-sm text-zinc-500">Check the server logs for job {{ selectedThumbnail.id }}.</p>
               <p v-if="'failure_history' in selectedThumbnail && selectedThumbnail.failure_history === 'unavailable'" class="text-sm text-zinc-500">Could not save this failure to history.</p>
               <p v-if="'occurrences' in selectedThumbnail && selectedThumbnail.occurrences > 1" class="text-sm text-zinc-500">{{ selectedThumbnail.phase === 'discovering' ? 'Failed scans recorded' : 'Failures recorded for this file' }}: {{ selectedThumbnail.occurrences }}</p>
-              <template v-if="'occurrences' in selectedThumbnail">
-                <p v-if="dismissError === selectedThumbnail.path" role="status" class="webfile-text-error text-sm">Could not dismiss thumbnail failure.</p>
-                <Button label="Dismiss" aria-label="Dismiss" icon="pi pi-times" text severity="secondary" size="small" :loading="dismissing" @click="dismissFailure(selectedThumbnail)" />
-              </template>
-              <template v-if="'state' in selectedThumbnail && selected.active">
-                <p v-if="selectedThumbnail.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedThumbnail.queue_position }}</p>
-                <Button v-if="selectedThumbnail.cancellable && (selectedThumbnail.started_at || selectedThumbnail.paused || ['probing', 'generating', 'publishing'].includes(selectedThumbnail.state))"
-                  :label="selectedThumbnail.paused ? 'Resume' : 'Pause'" :icon="selectedThumbnail.paused ? 'pi pi-play' : 'pi pi-pause'"
-                  size="small" severity="secondary" outlined @click="emit('pause-thumbnail', selectedThumbnail, workerScope)" />
-                <Button v-if="selectedThumbnail.cancellable" label="Cancel" size="small" severity="secondary" outlined @click="emit('cancel-thumbnail', selectedThumbnail.id, workerScope)" />
-              </template>
+              <p v-if="dismissError === selectedThumbnail.path" role="status" class="webfile-text-error text-sm">Could not dismiss thumbnail failure.</p>
+              <p v-if="'state' in selectedThumbnail && selected.active && selectedThumbnail.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedThumbnail.queue_position }}</p>
             </template>
           </article>
           <p v-else class="text-sm text-zinc-500">{{ activeTab === 'jobs' ? 'Select a job to see its progress or failure details.' : 'Select a task to see its result and available actions.' }}</p>
@@ -969,4 +1108,20 @@ function statusClass(row: Row) {
 .tasks-row:hover { background: var(--p-content-hover-background); }
 .tasks-row[aria-current="true"] { background: var(--webfile-processing-bg); }
 .tasks-row:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: -2px; }
+.jobs-muted, .jobs-child-list { color: var(--p-text-muted-color); }
+.jobs-section + .jobs-section { border-top: 1px solid var(--p-content-border-color); }
+.jobs-section-heading {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+  padding: .65rem .75rem .4rem;
+  font-size: .8125rem;
+  font-weight: 650;
+  color: var(--p-text-color);
+}
+.jobs-section-heading span { font-size: .75rem; font-weight: 500; color: var(--p-text-muted-color); }
+.jobs-child-list { border-color: var(--p-content-border-color); margin-bottom: .5rem; }
+.jobs-diagnostics { border: 1px solid var(--p-content-border-color); border-radius: .5rem; padding: .65rem .75rem; font-size: .8125rem; }
+.jobs-diagnostics summary { cursor: pointer; }
+.jobs-diagnostics pre { margin-top: .55rem; }
 </style>

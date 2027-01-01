@@ -682,7 +682,11 @@ for (const action of ['Copy', 'Cut'] as const) {
     await showSelectionControls(page)
     await page.getByRole('button', { name: 'Select item.txt' }).click()
     await page.getByRole('button', { name: 'Actions' }).click()
-    await page.getByRole('menu').filter({ visible: true }).getByRole('menuitem', { name: action, exact: true }).click()
+    const actions = page.locator('.p-menu-overlay').filter({ visible: true })
+    await expect(actions).toBeVisible()
+    // PrimeVue moves the menu during its entrance, including the command's hit area.
+    await expect(actions).not.toHaveClass(/p-connected-overlay-enter-active/)
+    await actions.getByRole('menuitem', { name: action, exact: true }).getByText(action, { exact: true }).click()
 
     const sourceEntry = page.locator('[data-file-entry]').filter({ hasText: 'item.txt' })
     if (action === 'Cut') {
@@ -3497,6 +3501,8 @@ test('Extract can browse for a destination, cancel browsing, and still edit the 
   await page.locator('[data-file-entry]').filter({ hasText: 'archive.zip' }).click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Extract…', exact: true }).click()
   const extract = page.getByRole('dialog', { name: 'Extract archive.zip', exact: true })
+  const destination = extract.getByLabel('Destination folder')
+  await expect(destination).toBeFocused()
   const picker = page.getByRole('dialog', { name: 'Choose destination folder', exact: true })
   await extract.getByRole('button', { name: 'Browse…' }).click()
   await expect(picker).toBeVisible()
@@ -3514,8 +3520,12 @@ test('Extract can browse for a destination, cancel browsing, and still edit the 
   await picker.locator('[data-destination-viewport]').getByRole('button', { name: 'nested', exact: true }).click()
   await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(extract.getByLabel('Destination folder')).toHaveValue('/folder/target/nested')
-  await extract.getByLabel('Destination folder').fill('/typed')
-  await extract.getByRole('button', { name: 'Extract', exact: true }).click()
+  await destination.fill('')
+  await page.keyboard.press('Enter')
+  await expect(extract).toBeVisible()
+  expect(operationRequest).toBeNull()
+  await destination.fill('/typed')
+  await page.keyboard.press('Enter')
   await expect.poll(() => operationRequest).toEqual({ kind: 'extract', sources: ['/folder/archive.zip'], destination: '/typed', extract_layout: 'separate_directories', existing_files: 'skip', delete_archive: false })
 })
 
