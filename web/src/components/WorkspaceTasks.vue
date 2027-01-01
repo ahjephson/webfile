@@ -326,9 +326,14 @@ function showOperationTerminalToast(operation: FileOperation) {
   if (operation.state === 'completed') {
     const incompleteTransfer = ['copy', 'move', 'undo_move'].includes(operation.kind) &&
       (operation.skipped_sources?.length || operation.diagnostics?.some(item => item.warning))
+    const detail = operation.kind === 'extract'
+      ? operation.message?.replace(/^Extracted \d+ files(?: · |$)/, '')
+        .replace(/^skipped \d+ existing files\b/, 'skipped existing files')
+        .replace(/^./, letter => letter.toUpperCase())
+      : operation.message
     notifyTask({ severity: incompleteTransfer ? 'warn' : 'success',
       summary: `${operationLabel(operation.kind)} ${incompleteTransfer ? 'completed with warnings' : 'complete'}`,
-      detail: operation.message || undefined, life: incompleteTransfer ? 6000 : 2500 })
+      detail: detail || undefined, life: incompleteTransfer ? 6000 : 2500 })
   } else if (operation.state === 'failed') {
     if (operation.kind === 'upload' && !workspace.claimUploadFailureNotice(operation.attempt_id, operation.error)) return
     notifyTask({ severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
