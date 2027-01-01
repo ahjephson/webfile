@@ -180,8 +180,13 @@ test('extracting all archives from search uses each archive’s folder and suppo
   await dialog.getByRole('radio', { name: 'One destination folder' }).check()
   await dialog.getByRole('textbox', { name: 'Destination folder', exact: true }).fill(source)
   await expect(folders).toHaveText([`${source}/report`, `${source}/report`])
-  await dialog.getByRole('radio', { name: 'Beside each archive' }).check()
-  await dialog.getByRole('button', { name: 'Extract', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+
+  await selectAll()
+  await page.getByRole('menuitem', { name: 'Extract 2 archives…', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Extract', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(dialog).toBeHidden()
   for (const [index, folder] of parents.entries()) {
     await expect.poll(() => fixture.exists(`${folder}/report/content-${index}.txt`)).toBe(true)
