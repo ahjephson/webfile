@@ -214,6 +214,7 @@ export interface FileOperation {
   undo_reason?: string
   paused?: boolean
   worker_suspended?: boolean
+  maintenance_yielded?: boolean
   folder_check?: {
     folder: string
     reason: 'change' | 'discovery' | 'periodic' | 'restart'

@@ -868,6 +868,10 @@ func (s *Service) CancelFolderSizeLease(lease string) {
 // detected through directory metadata and the freshness limit.
 func (s *Service) InvalidateFolderSizes(paths ...string) {
 	s.noteManagedSizeChanges(paths)
+	s.invalidateFolderSizeEntries(paths)
+}
+
+func (s *Service) invalidateFolderSizeEntries(paths []string) {
 	var changed []string
 	for _, path := range paths {
 		var absolute string

@@ -66,6 +66,56 @@ func (m *Manager) MarkManagedSizeChange(ctx context.Context, root, changed strin
 	return tx.Commit()
 }
 
+// A checked parent already has the contributions of its existing children.
+// Attach known additions directly so discovery starts inside the new branch.
+func (m *Manager) AddManagedSizeFolders(ctx context.Context, root string, added foldersizecache.AddedFolders, due time.Time, generation string) (bool, error) {
+	tx, err := m.store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var modified int64
+	err = tx.QueryRowContext(ctx, `SELECT directory_modified FROM managed_size_queue
+WHERE root=? AND path=? AND attached=1 AND direct_bytes IS NOT NULL AND checkpoint IS NULL`, root, added.Parent).Scan(&modified)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if modified != added.PreviousModified.UnixNano() && modified != added.Modified.UnixNano() {
+		return false, nil
+	}
+	var attached int64
+	for _, folder := range added.Paths {
+		result, err := tx.ExecContext(ctx, `INSERT INTO managed_size_queue(root,path,parent,attached,due) VALUES(?,?,?,1,?)
+ON CONFLICT(root,path) DO UPDATE SET attached=1 WHERE attached=0 AND parent=excluded.parent`,
+			root, folder, added.Parent, due.UnixNano())
+		if err != nil {
+			return false, err
+		}
+		inserted, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		attached += inserted
+		if err := markManagedSizeChange(ctx, tx, root, folder, due); err != nil {
+			return false, err
+		}
+	}
+	// Hold ancestor publication until the new contributions are complete.
+	if attached > 0 {
+		if err := rollUpManagedSize(ctx, tx, root, added.Paths[0], 0, attached, time.Now(), generation); err != nil {
+			return false, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE managed_size_queue SET directory_modified=? WHERE root=? AND path=?",
+		added.Modified.UnixNano(), root, added.Parent); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 func markManagedSizeChange(ctx context.Context, tx *sql.Tx, root, changed string, due time.Time) error {
 	for target := changed; ; target = path.Dir(target) {
 		result, err := tx.ExecContext(ctx, `UPDATE managed_size_queue

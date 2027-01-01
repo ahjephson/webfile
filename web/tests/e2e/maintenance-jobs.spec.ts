@@ -45,6 +45,47 @@ test('lists the next five folder-size checks from one tracked root in Jobs', asy
   await expect(upcoming).toHaveCount(0)
 })
 
+test('folder refresh rows keep their status and order between internal batches', async ({ page }) => {
+  let socket: WebSocketRoute | undefined
+  const photos = {
+    id: 'photos', kind: 'refresh_folder_sizes', state: 'running', cancellable: true, sources: ['/Files/photos'],
+    started_at: '2026-12-20T00:00:01Z', updated_at: '2026-12-20T00:00:03Z',
+    folder_check: { folder: '/Files/photos/2026', reason: 'periodic' },
+  }
+  const media = {
+    id: 'media', kind: 'refresh_folder_sizes', state: 'queued', cancellable: true, sources: ['/Files/media'],
+    started_at: '2026-12-20T00:00:02Z', updated_at: '2026-12-20T00:00:02Z',
+  }
+  await page.setViewportSize({ width: 1180, height: 800 })
+  await page.routeWebSocket('**/api/fs/ws', route => { socket = route })
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [photos, media] } }))
+  await page.goto('/')
+  const jobs = await openJobs(page)
+  const active = jobs.getByRole('region', { name: 'Active jobs' })
+  const rows = active.getByRole('button')
+  const statuses = rows.locator('[data-task-status]')
+  await expect(rows).toHaveText([/Refresh folder sizes media/, /Refresh folder sizes photos/])
+  await expect(statuses).toHaveText(['queued', 'running'])
+  const details = await selectTask(jobs, 'Refresh folder sizes photos')
+  await expect.poll(() => !!socket).toBe(true)
+  const update = (operation: Record<string, unknown>) => socket!.send(JSON.stringify({ type: 'operation-updated', operation }))
+  update({ ...photos, state: 'queued', maintenance_yielded: true, queue_position: 1, updated_at: '2026-12-20T00:00:04Z', message: '1 directory checked' })
+  await expect(details).toContainText('1 directory checked')
+  await expect(statuses).toHaveText(['queued', 'running'])
+  await expect(details.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await expect(details.getByText('Queue position 1', { exact: true })).toHaveCount(0)
+  update({ ...media, state: 'running', updated_at: '2026-12-20T00:00:05Z' })
+  await expect(statuses).toHaveText(['running', 'running'])
+  update({ ...media, state: 'queued', maintenance_yielded: true, updated_at: '2026-12-20T00:00:06Z' })
+  update({ ...photos, updated_at: '2026-12-20T00:00:07Z', folder_check: { folder: '/Files/photos/2027', reason: 'periodic' } })
+  await expect(details).toContainText('/Files/photos/2027')
+  await expect(rows).toHaveText([/Refresh folder sizes media/, /Refresh folder sizes photos/])
+  await expect(statuses).toHaveText(['running', 'running'])
+  update({ ...photos, state: 'completed', updated_at: '2026-12-20T00:00:08Z', finished_at: '2026-12-20T00:00:08Z' })
+  await expect(active.getByRole('button')).toHaveText([/Refresh folder sizes media/])
+  await expect(jobs.getByRole('region', { name: 'Recent history' })).toContainText('Refresh folder sizes photos')
+})
+
 test('shows the current managed folder without duplicating the schedule', async ({ page }) => {
   let socket: WebSocketRoute | undefined
   const job = {

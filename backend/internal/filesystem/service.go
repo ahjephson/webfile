@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -539,8 +540,20 @@ func (s *Service) Mkdir(ctx context.Context, virtualPath string) error {
 	if err != nil {
 		return err
 	}
+	var before fs.FileInfo
+	parent := filepath.Dir(abs)
+	if s.managedSizes.enabled.Load() && s.managedSizes.queue != nil {
+		before, _ = s.resolver.disk.Lstat(parent)
+	}
 	if err := s.resolver.disk.Mkdir(abs, 0o755); err != nil {
 		return err
+	}
+	if before != nil {
+		if after, err := s.resolver.disk.Lstat(parent); err == nil && os.SameFile(before, after) {
+			folder := CleanVirtual(virtualPath)
+			s.InvalidateAddedFolders(path.Dir(folder), []string{path.Base(folder)}, before.ModTime(), after.ModTime())
+			return nil
+		}
 	}
 	s.InvalidateFolderSizes(virtualPath)
 	return nil

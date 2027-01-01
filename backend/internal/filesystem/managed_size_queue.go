@@ -18,8 +18,6 @@ import (
 	"webfile/internal/taskcontrol"
 )
 
-// Bound each history item without losing any of the queued checks.
-const managedFoldersPerJob = 64
 const managedSizePreviewLimit = 5
 
 type folderCheckCheckpoint struct {
@@ -46,7 +44,7 @@ func (scan *managedSizeScan) checkQueuedFolder(ctx context.Context, base string,
 	if err != nil {
 		return false, verificationStoreError("Could not select the next folder.", err)
 	}
-	if len(folders) == 0 || work.checked >= managedFoldersPerJob {
+	if len(folders) == 0 {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		root := m.roots[work.Path]

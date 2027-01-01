@@ -345,7 +345,8 @@ function operationRow(operation: FileOperation): Row {
   const paths = new Set([...(operation.sources ?? []), operation.destination].filter(Boolean))
   return {
     key: `operation:${operation.id}`, label: operationLabel(operation),
-    path: [...paths].join(' · '), status: operationStateLabel(operation),
+    path: [...paths].join(' · '), status: operation.kind === 'refresh_folder_sizes' && operation.state === 'queued' &&
+      operation.maintenance_yielded && !operation.worker_suspended ? (operation.paused ? 'paused' : 'running') : operationStateLabel(operation),
     timestamp: operation.finished_at || operation.updated_at, active: isActiveOperation(operation),
     attention: operation.state === 'failed' || operation.state === 'interrupted' || !!operation.cleanup_error ||
       !!operation.skipped_sources?.length || !!operation.diagnostics?.some(item => item.warning),
@@ -369,17 +370,22 @@ function thumbnailFailurePhase(thumbnail: VideoThumbnailJob | ThumbnailFailure) 
   return 'state' in thumbnail ? thumbnail.failure_phase || thumbnail.state : thumbnail.phase
 }
 
+function compareRows(left: Row, right: Row) {
+  if (left.active !== right.active) return left.active ? -1 : 1
+  const direction = view.value.oldestFirst ? 1 : -1
+  if (!left.active) return direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp))
+  // Progress updates and checkpoints should not move a job to a different row.
+  const sortTime = (row: Row) => 'operation' in row ? row.operation.started_at || row.timestamp : row.timestamp
+  return direction * compareThumbnailTimestamps(sortTime(left), sortTime(right)) || left.key.localeCompare(right.key)
+}
+
 function filteredRows(items: Row[]) {
-  const { query, filter, oldestFirst } = view.value
+  const { query, filter } = view.value
   const match = query.trim().toLocaleLowerCase(searchLocale)
   return items.filter(row =>
     (filter === 'all' || (filter === 'active' && row.active) || (filter === 'attention' && row.attention) || (filter === 'completed' && row.completed)) &&
     `${row.label} ${row.path}`.toLocaleLowerCase(searchLocale).includes(match),
-  ).sort((left, right) => {
-    if (left.active !== right.active) return left.active ? -1 : 1
-    const difference = Date.parse(left.timestamp) - Date.parse(right.timestamp)
-    return oldestFirst ? difference : -difference
-  })
+  ).sort(compareRows)
 }
 
 const matchingLocalJobs = computed(() => activeTab.value === 'jobs' ? filteredRows(localJobs.value) : [])
@@ -415,8 +421,7 @@ const rows = computed(() => {
         : row)
     }
   }
-  return [...localRows, ...visibleFailures.values()].sort((left, right) =>
-    Number(right.active) - Number(left.active) || direction * (Date.parse(left.timestamp) - Date.parse(right.timestamp)))
+  return [...localRows, ...visibleFailures.values()].sort(compareRows)
 })
 const jobGroups = computed(() => {
   if (activeTab.value !== 'jobs') return []
@@ -955,7 +960,7 @@ function statusClass(row: Row) {
                   size="small" severity="secondary" outlined :loading="thumbnailStarting" @click="queueThumbnailScan(selectedOperation.sources?.[0] ?? '')" />
                 <Button v-if="selected.active && selectedOperation.worker_suspended" label="Resume worker" icon="pi pi-play" size="small" severity="secondary" outlined
                   :disabled="!suspension || suspensionBusy" @click="toggleSuspension(selectedOperation.kind === 'refresh_folder_sizes' ? 'folder_sizes' : 'thumbnails', false)" />
-                <Button v-else-if="selectedOperation.cancellable && (selectedOperation.state === 'running' || selectedOperation.state === 'queued' && selectedOperation.paused)"
+                <Button v-else-if="selectedOperation.cancellable && (selectedOperation.state === 'running' || selectedOperation.state === 'queued' && (selectedOperation.paused || selectedOperation.maintenance_yielded))"
                   :label="selectedOperation.paused ? 'Resume' : 'Pause'" :icon="selectedOperation.paused ? 'pi pi-play' : 'pi pi-pause'"
                   size="small" severity="secondary" outlined @click="emit('pause-job', selectedOperation, workerScope)" />
                 <Button v-if="selected.active && selectedOperation.cancellable" label="Cancel" size="small" severity="secondary" text @click="emit('cancel-job', selectedOperation)" />
@@ -999,10 +1004,10 @@ function statusClass(row: Row) {
                   </div>
                 </template>
               </dl>
-              <p v-if="selected.active && selectedOperation.state !== 'queued'" role="status" class="text-sm">
+              <p v-if="selected.active && (selectedOperation.state !== 'queued' || selectedOperation.maintenance_yielded)" role="status" class="text-sm">
                 <i v-if="!selectedOperation.paused" class="pi pi-spinner mr-1 motion-safe:animate-spin" aria-hidden="true" />{{ selectedOperation.message || selectedOperation.phase || 'Calculating folder size…' }}
               </p>
-              <p v-if="selected.active && selectedOperation.state === 'queued' && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
+              <p v-if="selected.active && selectedOperation.state === 'queued' && !selectedOperation.maintenance_yielded && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
               <p v-if="selectedOperation.error" class="webfile-text-error break-words text-sm">{{ selectedOperation.error }}</p>
               <p v-if="selectedOperation.cleanup_error" class="webfile-text-error break-words text-sm">Cleanup: {{ selectedOperation.cleanup_error }}</p>
               <details v-if="activeTab === 'jobs' && selectedJobDiagnostics.length" class="jobs-diagnostics">
