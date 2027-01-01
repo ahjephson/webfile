@@ -250,7 +250,7 @@ func (s *Service) Details(ctx context.Context, virtualPath string) (Details, err
 	}
 	d := Details{
 		Path:      CleanVirtual(virtualPath),
-		Name:      st.Name(),
+		Name:      filepath.Base(abs),
 		IsDir:     st.IsDir(),
 		IsSymlink: st.Mode()&os.ModeSymlink != 0,
 		Size:      st.Size(),

@@ -334,7 +334,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "folder downloads must be prepared as an archive task"})
 		return
 	}
-	file, st, err := s.files.OpenDownload(r.Context(), virtualPath)
+	file, st, absolute, err := s.files.OpenDownload(r.Context(), virtualPath)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -355,13 +355,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", detected.ContentType)
 		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'")
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(st.Name())))
+	name := path.Base(absolute)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename*=UTF-8''%s", disposition, url.PathEscape(name)))
 	if w.Header().Get("Content-Type") == "" {
-		if typ := mime.TypeByExtension(path.Ext(st.Name())); typ != "" {
+		if typ := mime.TypeByExtension(path.Ext(name)); typ != "" {
 			w.Header().Set("Content-Type", typ)
 		}
 	}
-	http.ServeContent(w, r, st.Name(), st.ModTime(), file)
+	http.ServeContent(w, r, name, st.ModTime(), file)
 }
 
 func inlineContentTypeAllowed(contentType string) bool {

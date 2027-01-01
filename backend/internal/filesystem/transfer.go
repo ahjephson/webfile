@@ -349,11 +349,10 @@ func copyOpenFileAtomic(disk *rootedio.FS, ctx context.Context, in *os.File, des
 	if err := disk.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return err
 	}
-	tmp, err := disk.CreateTemp(filepath.Dir(destination), ".webfile-copy-*")
+	tmp, tmpName, err := disk.CreateTemp(filepath.Dir(destination), ".webfile-copy-*")
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
 	defer disk.Remove(tmpName)
 	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
