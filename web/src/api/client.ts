@@ -327,10 +327,11 @@ export const api = {
     return request<DirectoryFolderSize[]>(`/api/fs/dir/folder-sizes?${new URLSearchParams({ token })}`, { signal })
   },
 
-  details(path: string, refresh = true, signal?: AbortSignal, scan?: string) {
+  details(path: string, refresh = true, signal?: AbortSignal, options?: { scan?: string; properties?: boolean }) {
     const url = new URL(withPath('/api/fs/details', path), window.location.origin)
     url.searchParams.set('refresh', String(refresh))
-    if (scan) url.searchParams.set('scan', scan)
+    if (options?.scan) url.searchParams.set('scan', options.scan)
+    if (options?.properties) url.searchParams.set('properties', 'true')
     return request<FileDetails>(`${url.pathname}${url.search}`, { signal })
   },
 

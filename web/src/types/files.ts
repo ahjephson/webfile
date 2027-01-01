@@ -103,6 +103,14 @@ export interface FileDetails extends FolderSizeState {
   owner: string
   group: string
   link_target?: string
+  properties?: {
+    image?: {
+      format: string
+      width: number
+      height: number
+      color_model?: string
+    }
+  }
   size_error?: string
 }
 

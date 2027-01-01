@@ -63,7 +63,7 @@ async function load(refresh: boolean) {
   const current = () => request === loadRequest && props.visible && props.path === path
   if (!details.value || refresh) loading.value = true
   try {
-    const result = await api.details(path, refresh, detailsController?.signal, scan)
+    const result = await api.details(path, refresh, detailsController?.signal, { scan, properties: true })
     if (!current()) return
     details.value = result
     if (result.is_dir && result.size_status === 'ready') emit('size-ready', result)
@@ -132,6 +132,17 @@ function formatBytes(value: number) {
         <span class="text-zinc-500">Modified</span><span>{{ new Date(details.modified).toLocaleString() }}</span>
         <span v-if="details.link_target" class="text-zinc-500">Target</span><span v-if="details.link_target" class="break-all font-mono text-xs">{{ details.link_target }}</span>
       </div>
+
+      <section v-if="details.properties?.image" aria-label="Image properties" class="space-y-3">
+        <h3 class="font-semibold">Image</h3>
+        <dl class="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2 text-sm">
+          <dt class="text-zinc-500">Format</dt><dd>{{ details.properties.image.format }}</dd>
+          <dt class="text-zinc-500">Dimensions</dt><dd>{{ details.properties.image.width }} × {{ details.properties.image.height }} px</dd>
+          <template v-if="details.properties.image.color_model">
+            <dt class="text-zinc-500">Color model</dt><dd>{{ details.properties.image.color_model }}</dd>
+          </template>
+        </dl>
+      </section>
 
       <section class="space-y-3">
         <h3 class="font-semibold">Ownership</h3>

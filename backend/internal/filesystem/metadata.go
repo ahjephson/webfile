@@ -35,6 +35,7 @@ type Details struct {
 	Group      string    `json:"group"`
 	LinkTarget string    `json:"link_target,omitempty"`
 
+	Properties *FileProperties  `json:"properties,omitempty"`
 	ScanReport FolderScanReport `json:"-"`
 	folderSizeState
 }

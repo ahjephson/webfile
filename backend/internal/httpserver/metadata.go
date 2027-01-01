@@ -23,6 +23,12 @@ func (s *Server) details(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if r.URL.Query().Get("properties") == "true" {
+		w.Header().Set("Cache-Control", "no-store")
+		if !details.IsDir && !details.IsSymlink {
+			details.Properties = s.files.ReadFileProperties(r.Context(), details.Path)
+		}
+	}
 	writeJSON(w, http.StatusOK, details)
 }
 

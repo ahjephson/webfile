@@ -2159,6 +2159,30 @@ test('details follows row focus and the restored folder selection on return', as
   await expect(detailsPane.getByText('/root', { exact: true })).toBeVisible()
 })
 
+test('Details shows image properties for the selected file', async ({ page }) => {
+  const fixture = await featureFixture(page, 'image-properties')
+  const { csrf_token } = await (await page.request.get('/api/session')).json()
+  const source = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+  const upload = await page.request.post(`/api/fs/upload?dir=${encodeURIComponent(fixture.path)}`, {
+    headers: { 'X-WebFile-CSRF': csrf_token },
+    multipart: { file: { name: 'image.gif', mimeType: 'image/gif', buffer: source } },
+  })
+  expect(upload.status()).toBe(201)
+  await fixture.write(`${fixture.path}/notes.txt`, 'Plain text')
+
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await page.getByText('image.gif', { exact: true }).click()
+  await page.getByRole('button', { name: 'Open details' }).click()
+  const properties = page.getByRole('region', { name: 'Image properties' })
+  await expect(properties.getByText('GIF', { exact: true })).toBeVisible()
+  await expect(properties.getByText('1 × 1 px', { exact: true })).toBeVisible()
+  await expect(properties.getByText('Indexed', { exact: true })).toBeVisible()
+
+  await page.getByText('notes.txt', { exact: true }).click()
+  await expect(properties).toHaveCount(0)
+  await expect(page.getByText(`${fixture.path}/notes.txt`, { exact: true })).toBeVisible()
+})
+
 test('bulk checkbox selection does not replace row focus', async ({ page }) => {
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {
