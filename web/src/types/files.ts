@@ -110,6 +110,13 @@ export interface FileDetails extends FolderSizeState {
       height: number
       color_model?: string
     }
+    video?: {
+      width: number
+      height: number
+      duration_seconds?: number
+      codec?: string
+      container: string
+    }
   }
   size_error?: string
 }

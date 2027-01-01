@@ -23,6 +23,7 @@ const (
 
 type FileProperties struct {
 	Image *ImageProperties `json:"image,omitempty"`
+	Video *VideoProperties `json:"video,omitempty"`
 }
 
 type ImageProperties struct {
@@ -32,14 +33,28 @@ type ImageProperties struct {
 	ColorModel string `json:"color_model,omitempty"`
 }
 
-type filePropertyHandler func(io.Reader) *FileProperties
+type VideoProperties struct {
+	Width     int     `json:"width"`
+	Height    int     `json:"height"`
+	Duration  float64 `json:"duration_seconds,omitempty"`
+	Codec     string  `json:"codec,omitempty"`
+	Container string  `json:"container"`
+}
+
+type filePropertyHandler func(*filePropertyReader) *FileProperties
 
 var filePropertyHandlers = map[string]filePropertyHandler{
 	".bmp":  imagePropertyHandler("BMP", bmp.DecodeConfig),
 	".gif":  imagePropertyHandler("GIF", gif.DecodeConfig),
 	".jpeg": imagePropertyHandler("JPEG", jpeg.DecodeConfig),
 	".jpg":  imagePropertyHandler("JPEG", jpeg.DecodeConfig),
+	".m4v":  movieProperties,
+	".mkv":  matroskaProperties,
+	".mov":  movieProperties,
+	".mp4":  movieProperties,
+	".ogv":  oggVideoProperties,
 	".png":  imagePropertyHandler("PNG", png.DecodeConfig),
+	".webm": matroskaProperties,
 	".webp": imagePropertyHandler("WebP", webp.DecodeConfig),
 }
 
@@ -69,11 +84,15 @@ func (s *Service) ReadFileProperties(ctx context.Context, virtualPath string) *F
 		return nil
 	}
 
-	return probeFileProperties(ctx, file, handler)
+	return probeFileProperties(ctx, file, opened.Size(), handler)
 }
 
-func probeFileProperties(ctx context.Context, source io.Reader, handler filePropertyHandler) *FileProperties {
-	reader := filePropertyReader{ctx: ctx, source: io.LimitReader(source, filePropertiesReadLimit)}
+func probeFileProperties(ctx context.Context, source io.ReaderAt, size int64, handler filePropertyHandler) *FileProperties {
+	reader := &filePropertyReader{
+		ctx:       ctx,
+		source:    io.NewSectionReader(source, 0, size),
+		remaining: filePropertiesReadLimit,
+	}
 	properties := handler(reader)
 	if ctx.Err() != nil {
 		return nil
@@ -82,19 +101,33 @@ func probeFileProperties(ctx context.Context, source io.Reader, handler fileProp
 }
 
 type filePropertyReader struct {
-	ctx    context.Context
-	source io.Reader
+	ctx       context.Context
+	source    *io.SectionReader
+	offset    int64
+	remaining int64
 }
 
-func (r filePropertyReader) Read(buffer []byte) (int, error) {
+func (r *filePropertyReader) Read(buffer []byte) (int, error) {
+	n, err := r.ReadAt(buffer, r.offset)
+	r.offset += int64(n)
+	return n, err
+}
+
+// All handlers share one byte budget, including reads at non-contiguous offsets.
+func (r *filePropertyReader) ReadAt(buffer []byte, offset int64) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err
 	}
-	return r.source.Read(buffer)
+	n, err := r.source.ReadAt(buffer[:min(int64(len(buffer)), r.remaining)], offset)
+	r.remaining -= int64(n)
+	if err == nil && n < len(buffer) {
+		err = io.EOF
+	}
+	return n, err
 }
 
 func imagePropertyHandler(format string, decodeConfig func(io.Reader) (image.Config, error)) filePropertyHandler {
-	return func(header io.Reader) *FileProperties {
+	return func(header *filePropertyReader) *FileProperties {
 		cfg, err := decodeConfig(header)
 		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 			return nil

@@ -2183,6 +2183,47 @@ test('Details shows image properties for the selected file', async ({ page }) =>
   await expect(page.getByText(`${fixture.path}/notes.txt`, { exact: true })).toBeVisible()
 })
 
+test('Details shows stored video properties for the selected file', async ({ page }) => {
+  const fixture = await featureFixture(page, 'video-properties')
+  const { csrf_token } = await (await page.request.get('/api/session')).json()
+  const box = (kind: string, ...parts: Buffer[]) => {
+    const header = Buffer.alloc(8)
+    header.writeUInt32BE(8 + parts.reduce((total, part) => total + part.length, 0))
+    header.write(kind, 4, 'ascii')
+    return Buffer.concat([header, ...parts])
+  }
+  const movieHeader = Buffer.alloc(20)
+  movieHeader.writeUInt32BE(1000, 12)
+  movieHeader.writeUInt32BE(3000, 16)
+  const videoEntry = Buffer.alloc(78)
+  videoEntry.writeUInt16BE(640, 24)
+  videoEntry.writeUInt16BE(360, 26)
+  const description = box('stsd', Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]), box('avc1', videoEntry))
+  const handler = Buffer.alloc(12)
+  handler.write('vide', 8, 'ascii')
+  const media = box('mdia', box('hdlr', handler), box('minf', box('stbl', description)))
+  const source = Buffer.concat([box('ftyp', Buffer.from('isom')), box('moov', box('mvhd', movieHeader), box('trak', media))])
+  const upload = await page.request.post(`/api/fs/upload?dir=${encodeURIComponent(fixture.path)}`, {
+    headers: { 'X-WebFile-CSRF': csrf_token },
+    multipart: { file: { name: 'clip.mp4', mimeType: 'video/mp4', buffer: source } },
+  })
+  expect(upload.status()).toBe(201)
+  await fixture.write(`${fixture.path}/notes.txt`, 'Plain text')
+
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await page.getByText('clip.mp4', { exact: true }).click()
+  await page.getByRole('button', { name: 'Open details' }).click()
+  const properties = page.getByRole('region', { name: 'Video properties' })
+  await expect(properties.getByText('640 × 360 px', { exact: true })).toBeVisible()
+  await expect(properties.getByText('0:03', { exact: true })).toBeVisible()
+  await expect(properties.getByText('H.264', { exact: true })).toBeVisible()
+  await expect(properties.getByText('MP4', { exact: true })).toBeVisible()
+
+  await page.getByText('notes.txt', { exact: true }).click()
+  await expect(page.getByText(`${fixture.path}/notes.txt`, { exact: true })).toBeVisible()
+  await expect(properties).toHaveCount(0)
+})
+
 test('bulk checkbox selection does not replace row focus', async ({ page }) => {
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {

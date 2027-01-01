@@ -103,6 +103,15 @@ function formatBytes(value: number) {
   }
   return `${size.toFixed(size >= 10 ? 1 : 2)} ${units[unit]}`
 }
+
+function formatDuration(seconds: number) {
+  if (seconds < 1) return `${Number(seconds.toFixed(2))} s`
+  const total = Math.round(seconds)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor(total / 60) % 60
+  const tail = String(total % 60).padStart(2, '0')
+  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${tail}` : `${minutes}:${tail}`
+}
 </script>
 
 <template>
@@ -141,6 +150,20 @@ function formatBytes(value: number) {
           <template v-if="details.properties.image.color_model">
             <dt class="text-zinc-500">Color model</dt><dd>{{ details.properties.image.color_model }}</dd>
           </template>
+        </dl>
+      </section>
+
+      <section v-if="details.properties?.video" aria-label="Video properties" class="space-y-3">
+        <h3 class="font-semibold">Video</h3>
+        <dl class="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2 text-sm">
+          <dt class="text-zinc-500">Dimensions</dt><dd>{{ details.properties.video.width }} × {{ details.properties.video.height }} px</dd>
+          <template v-if="details.properties.video.duration_seconds !== undefined">
+            <dt class="text-zinc-500">Duration</dt><dd>{{ formatDuration(details.properties.video.duration_seconds) }}</dd>
+          </template>
+          <template v-if="details.properties.video.codec">
+            <dt class="text-zinc-500">Codec</dt><dd class="wrap-anywhere">{{ details.properties.video.codec }}</dd>
+          </template>
+          <dt class="text-zinc-500">Container</dt><dd>{{ details.properties.video.container }}</dd>
         </dl>
       </section>
 
