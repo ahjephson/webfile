@@ -15,6 +15,40 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestDirectoryEntryPreservesNameAndFileIdentity(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "notes.txt")
+	if err := os.WriteFile(path, []byte("notes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disk := New(root)
+	t.Cleanup(func() { _ = disk.Close() })
+
+	entries, err := disk.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "notes.txt" {
+		t.Fatalf("unexpected directory entries: %v", entries)
+	}
+	listed, err := entries[0].Info()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := disk.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	info, err := opened.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(listed, info) {
+		t.Fatal("directory entry and open file refer to different inodes")
+	}
+}
+
 func TestMutationsStopWhenConfiguredRootIsReplaced(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "root")
 	if err := os.Mkdir(root, 0o700); err != nil {

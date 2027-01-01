@@ -19,6 +19,7 @@ const thumbnailFailureLifetime = 30 * 24 * time.Hour
 
 type ThumbnailFailure struct {
 	ID          string    `json:"id"`
+	ScanParent  string    `json:"scan_parent,omitempty"`
 	Path        string    `json:"path"`
 	Phase       string    `json:"phase"`
 	Error       string    `json:"error"`
@@ -81,12 +82,13 @@ func (m *Manager) RecordThumbnailFailure(failure ThumbnailFailure) error {
 		return err
 	}
 	if _, err := tx.Exec(`
-INSERT INTO thumbnail_failures (path, id, phase, error, diagnostic, updated_at, occurrences)
-VALUES (?, ?, ?, ?, ?, ?, 1)
+INSERT INTO thumbnail_failures (path, id, scan_parent, phase, error, diagnostic, updated_at, occurrences)
+VALUES (?, ?, ?, ?, ?, ?, ?, 1)
 ON CONFLICT(path) DO UPDATE SET id = excluded.id, phase = excluded.phase, error = excluded.error,
+    scan_parent = COALESCE(NULLIF(excluded.scan_parent, ''), thumbnail_failures.scan_parent),
     diagnostic = excluded.diagnostic, updated_at = excluded.updated_at, occurrences = thumbnail_failures.occurrences + 1
 WHERE excluded.updated_at > thumbnail_failures.updated_at`,
-		failure.Path, failure.ID, failure.Phase, clienterror.Stored(failure.Error), failure.Diagnostic, failure.UpdatedAt.UnixNano()); err != nil {
+		failure.Path, failure.ID, failure.ScanParent, failure.Phase, clienterror.Stored(failure.Error), failure.Diagnostic, failure.UpdatedAt.UnixNano()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -107,7 +109,7 @@ func (m *Manager) ListThumbnailFailures(ctx context.Context, search, locale stri
 		comparison, order = ">", "ASC"
 	}
 	query := `
-SELECT id, path, phase, error, diagnostic, updated_at, occurrences FROM thumbnail_failures
+SELECT id, path, scan_parent, phase, error, diagnostic, updated_at, occurrences FROM thumbnail_failures
 WHERE updated_at BETWEEN ? AND ?`
 	args := []any{time.Now().Add(-thumbnailFailureLifetime).UnixNano(), asOf.UnixNano()}
 	if cursor != nil {
@@ -127,7 +129,7 @@ WHERE updated_at BETWEEN ? AND ?`
 	for rows.Next() {
 		var failure ThumbnailFailure
 		var timestamp int64
-		if err := rows.Scan(&failure.ID, &failure.Path, &failure.Phase, &failure.Error, &failure.Diagnostic, &timestamp, &failure.Occurrences); err != nil {
+		if err := rows.Scan(&failure.ID, &failure.Path, &failure.ScanParent, &failure.Phase, &failure.Error, &failure.Diagnostic, &timestamp, &failure.Occurrences); err != nil {
 			return page, err
 		}
 		failure.UpdatedAt = time.Unix(0, timestamp).UTC()

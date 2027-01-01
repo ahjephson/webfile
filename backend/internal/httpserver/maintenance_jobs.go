@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -151,6 +152,29 @@ func (s *Server) startThumbnailScan(w http.ResponseWriter, r *http.Request) {
 			})
 		})
 	writeJSON(w, http.StatusAccepted, op)
+}
+
+func (s *Server) retryThumbnail(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &request); err != nil || request.Path == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Choose a video to retry."})
+		return
+	}
+	job, err := s.files.RetryVideoThumbnail(r.Context(), request.Path)
+	switch {
+	case errors.Is(err, filesystem.ErrThumbnailsDisabled):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Enable video thumbnails in Settings, then retry."})
+	case errors.Is(err, filesystem.ErrThumbnailQueueFull):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "The thumbnail queue is full. Try again when a job finishes."})
+	case err != nil:
+		writeError(w, err)
+	case job == nil:
+		writeJSON(w, http.StatusOK, nil)
+	default:
+		writeJSON(w, http.StatusAccepted, job)
+	}
 }
 
 func (s *Server) managedSizes(w http.ResponseWriter, r *http.Request) {

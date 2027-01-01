@@ -246,6 +246,54 @@ func TestManagedQueuePrioritizesChangesAndRollsUpWithoutWalkingSiblings(t *testi
 	requireManagedQueueSize(t, service, queuedTestScope, 11)
 }
 
+func TestManagedQueueChecksNewBranchWithoutReopeningParentOrSiblings(t *testing.T) {
+	disk, state := t.TempDir(), t.TempDir()
+	writeManagedQueueFile(t, disk, "existing/file", 7)
+	service, manager, save := openManagedQueueTest(t, disk, state, true)
+	defer closeManagedQueueTest(t, service, manager)
+	runManagedQueueTest(t, service, save, func(ManagedSizeProgress) {})
+	parent := filepath.Join(disk, "media")
+	before, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added := queuedTestScope + "/new"
+	if err := service.Mkdir(t.Context(), added); err != nil {
+		t.Fatal(err)
+	}
+	const descendants = 70
+	for i := range descendants {
+		writeManagedQueueFile(t, disk, fmt.Sprintf("new/%03d/file", i), 2)
+	}
+	after, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The listing watch can report the same creation after the mkdir call.
+	service.InvalidateAddedFolders(queuedTestScope, []string{"new"}, before.ModTime(), after.ModTime())
+	if err := manager.MarkManagedSizeChange(t.Context(), queuedTestScope, added, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var checked []string
+	runManagedQueueTest(t, service, save, func(progress ManagedSizeProgress) {
+		if !virtualWithin(added, progress.Folder) {
+			t.Fatalf("reopened an unaffected folder: %q", progress.Folder)
+		}
+		if !slices.Contains(checked, progress.Folder) {
+			checked = append(checked, progress.Folder)
+		}
+	})
+	if len(checked) != descendants+1 || checked[0] != added {
+		t.Fatalf("one job should drain the new branch, checked %d folders: %v", len(checked), checked)
+	}
+	requireManagedQueueSize(t, service, queuedTestScope, 7+descendants*2)
+	requireManagedQueueSize(t, service, added, descendants*2)
+	view, err := service.ManagedSizeStatus(t.Context(), queuedTestScope)
+	if err != nil || view.Status != "up_to_date" {
+		t.Fatalf("parent total is not current: %+v, %v", view, err)
+	}
+}
+
 func TestManagedQueueClearsTruncatedWarningsForRecheckedFolders(t *testing.T) {
 	disk, state := t.TempDir(), t.TempDir()
 	writeManagedQueueFile(t, disk, "left/video", 1)

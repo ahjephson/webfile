@@ -595,6 +595,13 @@ export const api = {
     return request<ManagedSizeScheduledCheck[]>('/api/fs/jobs/managed-sizes/schedule', { headers: { 'X-WebFile-Worker-Scope': workerScope }, signal })
   },
 
+  retryThumbnail(workerScope: string, path: string, signal: AbortSignal) {
+    return request<VideoThumbnailJob | null>('/api/fs/jobs/retry-thumbnail', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-WebFile-Worker-Scope': workerScope },
+      body: JSON.stringify({ path }), signal,
+    })
+  },
+
   managedSizeStatus(workerScope: string, path: string, signal?: AbortSignal) {
     return request<ManagedSizeStatus>(`/api/fs/jobs/managed-sizes?${new URLSearchParams({ path })}`, {
       headers: { 'X-WebFile-Worker-Scope': workerScope }, signal,

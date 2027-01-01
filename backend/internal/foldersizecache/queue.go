@@ -16,6 +16,13 @@ type ScheduledCheck struct {
 	Priority bool
 }
 
+type AddedFolders struct {
+	Parent           string
+	Paths            []string
+	PreviousModified time.Time
+	Modified         time.Time
+}
+
 type CheckBatch struct {
 	Generation    string
 	Folder        string

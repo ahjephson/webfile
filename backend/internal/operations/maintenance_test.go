@@ -126,6 +126,10 @@ func TestManagedSizeBatchesYieldToAnotherRootUnderTheSameJobID(t *testing.T) {
 		return ErrYieldMaintenance
 	})
 	second := manager.Start(ManagedSizeJobKind, []string{"/Files/second"}, "", func(context.Context, Reporter) error {
+		waiting, _ := manager.Get(first.ID)
+		if waiting.State != StateQueued || !waiting.MaintenanceYielded {
+			t.Errorf("waiting refresh should still be described as started: %+v", waiting)
+		}
 		getOrder <- "second finished"
 		return nil
 	})
