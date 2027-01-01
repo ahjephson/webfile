@@ -664,8 +664,8 @@ export const api = {
     return appPath(`/api/fs/thumbnail?${query}`)
   },
 
-  async requestThumbnail(path: string, width = 320, height = 320): Promise<{ url?: string; job?: VideoThumbnailJob }> {
-    const response = await fetch(this.thumbnailUrl(path, width, height))
+  async requestThumbnail(path: string, options: { width?: number; height?: number; signal?: AbortSignal } = {}): Promise<{ url?: string; job?: VideoThumbnailJob }> {
+    const response = await fetch(this.thumbnailUrl(path, options.width, options.height), { signal: options.signal })
     if (response.status === 202) {
       return response.json() as Promise<{ job: VideoThumbnailJob }>
     }

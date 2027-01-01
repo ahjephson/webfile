@@ -46,6 +46,7 @@ const transitionDurationMs = ref(swipeAnimationMaxMs)
 const transitionTargetPath = ref<string | null>(null)
 const detectedImagePaths = ref<string[]>([])
 const thumbnailStates = ref<Record<string, ThumbnailState>>({})
+const thumbnailUrls = ref<Record<string, string>>({})
 const metadataRevision = ref(0)
 const touchPointers = new Map<number, Point>()
 const preloadedOriginals = new Map<string, HTMLImageElement>()
@@ -55,7 +56,7 @@ const imageMetadata = new Map<string, { width: number; height: number }>()
 let resizeObserver: ResizeObserver | null = null
 let galleryDetection = 0
 let galleryController: AbortController | null = null
-let thumbnailGeneration = 0
+let thumbnailController: AbortController | null = null
 let navigationTimer: ReturnType<typeof setTimeout> | null = null
 let singleTapTimer: ReturnType<typeof setTimeout> | null = null
 let lastTap: { x: number; y: number; at: number } | null = null
@@ -112,13 +113,12 @@ watch(() => props.path, async () => {
 })
 watch(() => props.folderPath, () => {
   clearOriginals()
-  thumbnailStates.value = {}
   void detectGalleryImages()
 })
 watch(() => JSON.stringify(props.entries.map(entry => [entry.path, entry.is_dir, entry.can_read, entry.size, entry.modified])), () => {
   void detectGalleryImages()
 })
-watch(images, () => {
+watch(() => JSON.stringify(images.value.map(entry => [entry.path, entry.size, entry.modified])), () => {
   preloadNearbyOriginals()
   void loadThumbnailCatalogue()
 }, { immediate: true })
@@ -145,7 +145,7 @@ onBeforeUnmount(() => {
   clearOriginals()
   galleryDetection++
   galleryController?.abort()
-  thumbnailGeneration++
+  clearThumbnails()
   navigationRequest++
   if (navigationTimer !== null) clearTimeout(navigationTimer)
 })
@@ -204,19 +204,29 @@ async function detectGalleryImages() {
   if (request === galleryDetection && !controller.signal.aborted) detectedImagePaths.value = files.filter(entry => paths.has(entry.path)).map(entry => entry.path)
 }
 
+function clearThumbnails() {
+  thumbnailController?.abort()
+  thumbnailController = null
+  for (const url of Object.values(thumbnailUrls.value)) URL.revokeObjectURL(url)
+  thumbnailUrls.value = {}
+  thumbnailStates.value = {}
+}
+
 async function loadThumbnailCatalogue() {
-  const generation = ++thumbnailGeneration
+  clearThumbnails()
   const ordered = images.value.map(entry => entry.path)
   if (!ordered.length) return
+  thumbnailController = new AbortController()
+  const { signal } = thumbnailController
   const active = currentPath.value
-  const queue = [active, ...ordered.filter(path => path !== active)]
+  const queue = ordered.includes(active) ? [active, ...ordered.filter(path => path !== active)] : ordered
   const states: Record<string, ThumbnailState> = {}
   for (const path of ordered) states[path] = 'queued'
   thumbnailStates.value = states
   const batchSize = 16
-  for (let start = 0; start < queue.length && generation === thumbnailGeneration; start += batchSize) {
+  for (let start = 0; start < queue.length && !signal.aborted; start += batchSize) {
     const batch = queue.slice(start, start + batchSize)
-    await runBounded(batch, 4, path => loadThumbnail(path, generation))
+    await runBounded(batch, 4, path => loadThumbnail(path, signal))
     await new Promise(resolve => setTimeout(resolve, 0))
   }
 }
@@ -229,24 +239,33 @@ async function runBounded<T>(values: T[], concurrency: number, action: (value: T
   await Promise.all(Array.from({ length: Math.min(concurrency, values.length) }, worker))
 }
 
-function loadThumbnail(path: string, generation: number) {
+async function loadThumbnail(path: string, signal: AbortSignal) {
+  if (signal.aborted) return
   thumbnailStates.value = { ...thumbnailStates.value, [path]: 'loading' }
-  return new Promise<void>(resolve => {
-    const image = new Image()
-    const finish = (state: ThumbnailState) => {
-      if (generation === thumbnailGeneration) thumbnailStates.value = { ...thumbnailStates.value, [path]: state }
-      image.onload = null
-      image.onerror = null
-      resolve()
+  let url: string | undefined
+  try {
+    url = (await api.requestThumbnail(path, { signal })).url
+    if (signal.aborted) return
+    if (!url) {
+      thumbnailStates.value = { ...thumbnailStates.value, [path]: 'failed' }
+      return
     }
-    image.onload = () => finish('loaded')
-    image.onerror = () => finish('failed')
-    image.src = api.thumbnailUrl(path)
-  })
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    if (signal.aborted) return
+    thumbnailUrls.value = { ...thumbnailUrls.value, [path]: url }
+    thumbnailStates.value = { ...thumbnailStates.value, [path]: 'loaded' }
+    url = undefined
+  } catch {
+    if (!signal.aborted) thumbnailStates.value = { ...thumbnailStates.value, [path]: 'failed' }
+  } finally {
+    if (url) URL.revokeObjectURL(url)
+  }
 }
 
 function retryThumbnail(path: string) {
-  void loadThumbnail(path, thumbnailGeneration)
+  if (thumbnailController) void loadThumbnail(path, thumbnailController.signal)
 }
 
 function preloadNearbyOriginals() {
@@ -860,7 +879,7 @@ function onKeyDown(event: KeyboardEvent) {
           :data-active-thumbnail="entry.path === activeThumbnailPath"
           @click="navigateTo(entry.path)"
         >
-          <img v-if="thumbnailStates[entry.path] === 'loaded'" :src="api.thumbnailUrl(entry.path)" alt="" class="pointer-events-none h-full w-full object-cover" draggable="false" />
+          <img v-if="thumbnailStates[entry.path] === 'loaded'" :src="thumbnailUrls[entry.path]" alt="" class="pointer-events-none h-full w-full object-cover" draggable="false" />
           <i v-else-if="thumbnailStates[entry.path] === 'failed'" class="pi pi-refresh text-zinc-500" title="Retry thumbnail" @click.stop="retryThumbnail(entry.path)" />
           <i v-else class="pi pi-spinner pi-spin pointer-events-none text-zinc-600" aria-hidden="true" />
         </button>
