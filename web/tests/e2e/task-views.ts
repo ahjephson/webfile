@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from '@playwright/test'
 export async function openTaskHistory(page: Page) {
   const drawer = page.getByRole('complementary', { name: 'Tasks', exact: true })
   if (!await drawer.isVisible()) await page.getByRole('button', { name: 'Open tasks', exact: true }).click()
-  await drawer.getByRole('button', { name: 'Task history and jobs', exact: true }).click()
+  await drawer.getByRole('button', { name: 'Task history', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Tasks', exact: true })
   await expect(dialog).toBeVisible()
   return dialog

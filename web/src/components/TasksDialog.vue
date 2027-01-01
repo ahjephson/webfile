@@ -37,7 +37,7 @@ const props = defineProps<{
   visible: boolean
   storageKey: string
   workerScope: string
-  requestedTab: 'jobs' | null
+  requestedTab: 'history' | 'jobs' | null
   operations: FileOperation[]
   thumbnails: VideoThumbnailJob[]
   currentPath: string

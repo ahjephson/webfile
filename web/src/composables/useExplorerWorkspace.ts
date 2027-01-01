@@ -38,7 +38,7 @@ export function createExplorerWorkspace(workerScope: () => string) {
     drag: shallowRef<{ token: string; entries: FileEntry[] } | null>(null),
     operationsVisible,
     tasksVisible: ref(false),
-    tasksRequestedTab: ref<'jobs' | null>(null),
+    tasksRequestedTab: ref<'history' | 'jobs' | null>(null),
     settingsVisible: ref(false),
     taskAttention,
     thumbnailJobs: thumbnails.jobs,

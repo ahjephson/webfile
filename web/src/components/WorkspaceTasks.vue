@@ -96,7 +96,7 @@ watch(() => props.workerScope, () => { void loadOperations() })
 
 function openTaskHistory(event: MouseEvent) {
   if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
-  workspace.tasksRequestedTab.value = null
+  workspace.tasksRequestedTab.value = 'history'
   workspace.tasksVisible.value = true
 }
 

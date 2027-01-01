@@ -265,7 +265,7 @@ function etaLabel(operation: FileOperation): string {
 
     </div>
     <template #footer>
-      <Button label="Task history and jobs" icon="pi pi-history" size="small" severity="secondary" outlined aria-haspopup="dialog" @click="emit('open-history', $event)" />
+      <Button label="Task history" icon="pi pi-history" size="small" severity="secondary" outlined aria-haspopup="dialog" @click="emit('open-history', $event)" />
     </template>
   </Drawer>
 </template>

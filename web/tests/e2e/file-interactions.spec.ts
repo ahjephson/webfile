@@ -3500,7 +3500,7 @@ test('Jobs shows the thumbnail queue separately from active file tasks', async (
 })
 
 
-test('thumbnail failure history restores its tab, filter and selected result', async ({ page }) => {
+test('task shortcuts open their own tabs and preserve Jobs filters and selection', async ({ page }) => {
   let dismissed = false
   await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/', entries: [] } }))
   await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [] } }))
@@ -3519,6 +3519,7 @@ test('thumbnail failure history restores its tab, filter and selected result', a
   await expect(page).toHaveURL(/#path=%2F$/)
   const originalURL = page.url()
   let modal = await openJobs(page)
+  await expect(modal.getByRole('button', { name: 'Jobs', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await modal.getByRole('searchbox', { name: 'Search tasks and jobs' }).fill('copying')
   await modal.getByLabel('Filter by status').selectOption('attention')
   await modal.getByLabel('Sort by date').selectOption({ label: 'Oldest first' })
@@ -3534,7 +3535,8 @@ test('thumbnail failure history restores its tab, filter and selected result', a
 
   await page.reload()
   modal = await openTaskHistory(page)
-  await expect(modal.getByRole('button', { name: 'Jobs', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(modal.getByRole('button', { name: 'Task history', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await modal.getByRole('button', { name: 'Jobs', exact: true }).click()
   await expect(modal.getByRole('searchbox', { name: 'Search tasks and jobs' })).toHaveValue('copying')
   await expect(modal.getByLabel('Filter by status')).toHaveValue('attention')
   await expect(modal.getByLabel('Sort by date').locator('option:checked')).toHaveText('Oldest first')
@@ -3542,7 +3544,8 @@ test('thumbnail failure history restores its tab, filter and selected result', a
   await modal.getByRole('button', { name: 'Dismiss', exact: true }).click()
   await expect(taskRow(modal, 'Video thumbnail · copying.mp4')).toHaveCount(0)
   await modal.getByRole('button', { name: 'Close', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Task history and jobs' })).toBeFocused()
+  const drawer = page.getByRole('complementary', { name: 'Tasks', exact: true })
+  await expect(drawer.getByRole('button', { name: 'Task history', exact: true })).toBeFocused()
 })
 
 for (const archiveName of ['archive.zip', 'archive.7z.001', 'archive.7z.002', 'archive.zip.002']) {
