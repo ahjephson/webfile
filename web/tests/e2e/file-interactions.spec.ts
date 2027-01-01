@@ -1,5 +1,6 @@
 import { openJobs, openTaskHistory, selectTask, taskRow } from './task-views'
 import { expect, test, type Download, type Locator, type Page, type WebSocketRoute } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 import { featureFixture } from './feature-fixture'
 
 async function touchPoint(page: Page, target: Locator) {
@@ -2196,23 +2197,7 @@ test('Details shows image properties for the selected file', async ({ page }) =>
 test('Details shows stored video properties for the selected file', async ({ page }) => {
   const fixture = await featureFixture(page, 'video-properties')
   const { csrf_token } = await (await page.request.get('/api/session')).json()
-  const box = (kind: string, ...parts: Buffer[]) => {
-    const header = Buffer.alloc(8)
-    header.writeUInt32BE(8 + parts.reduce((total, part) => total + part.length, 0))
-    header.write(kind, 4, 'ascii')
-    return Buffer.concat([header, ...parts])
-  }
-  const movieHeader = Buffer.alloc(20)
-  movieHeader.writeUInt32BE(1000, 12)
-  movieHeader.writeUInt32BE(3000, 16)
-  const videoEntry = Buffer.alloc(78)
-  videoEntry.writeUInt16BE(640, 24)
-  videoEntry.writeUInt16BE(360, 26)
-  const description = box('stsd', Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]), box('avc1', videoEntry))
-  const handler = Buffer.alloc(12)
-  handler.write('vide', 8, 'ascii')
-  const media = box('mdia', box('hdlr', handler), box('minf', box('stbl', description)))
-  const source = Buffer.concat([box('ftyp', Buffer.from('isom')), box('moov', box('mvhd', movieHeader), box('trak', media))])
+  const source = await readFile(new URL('../fixtures/details-video.mp4', import.meta.url))
   const upload = await page.request.post(`/api/fs/upload?dir=${encodeURIComponent(fixture.path)}`, {
     headers: { 'X-WebFile-CSRF': csrf_token },
     multipart: { file: { name: 'clip.mp4', mimeType: 'video/mp4', buffer: source } },
@@ -3495,6 +3480,7 @@ test('Jobs shows the thumbnail queue separately from active file tasks', async (
     }
     return route.fulfill({ json: { jobs } })
   })
+  await page.route(/\/api\/fs\/thumbnails\/failures(?:\?.*)?$/, route => route.fulfill({ json: { failures: [] } }))
 
   await page.goto('/')
   await expect(page.getByRole('button', { name: 'Open tasks' })).not.toContainText(/\d/)
