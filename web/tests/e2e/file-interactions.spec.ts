@@ -2081,7 +2081,6 @@ test('Calculate size runs as a job and caches totals for child folders', async (
   await expect(total).toBeVisible()
   const task = await selectTask(await openJobs(page), `Calculate size ${name}`)
   await expect(task.locator('[data-task-status]')).toHaveText('completed')
-  await task.getByText('Details', { exact: true }).click()
   await expect(task.getByText('1.5 KiB', { exact: true })).toBeVisible()
   await page.reload()
   await expect(total).toBeVisible()

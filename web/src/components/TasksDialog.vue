@@ -9,7 +9,8 @@ import Dialog from './AppDialog.vue'
 import DestinationDialog from './DestinationDialog.vue'
 import ManagedFolderSizes from './ManagedFolderSizes.vue'
 import OperationDetails from './OperationDetails.vue'
-import JobListRow from './JobListRow.vue'
+import TaskListRow from './TaskListRow.vue'
+import TasksSplitView from './TasksSplitView.vue'
 import { api, ApiError } from '@/api/client'
 import { useAppConfirm } from '@/composables/useAppConfirm'
 import { canDiscardUpload } from '@/composables/useFileOperations'
@@ -445,11 +446,6 @@ const jobGroups = computed(() => {
   return [{ label: 'Needs attention', items: attention }, { label: 'Active jobs', items: active }, { label: 'Recent history', items: recent }]
 })
 
-function jobRowSummary(row: Row) {
-  if (!('operation' in row)) return undefined
-  return row.operation.error || row.operation.message
-}
-
 const matchingHistory = computed(() => matchingLocalHistory.value.length + (needsFailures.value ? failures.value.length : 0))
 const moreMenu = ref<InstanceType<typeof Menu> | null>(null)
 const moreMenuId = useId()
@@ -884,8 +880,8 @@ function statusClass(row: Row) {
         <Button label="Retry" text size="small" @click="refreshFailures" />
       </div>
 
-      <div class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)] gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <div :key="activeTab" ref="list" class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800"
+      <TasksSplitView>
+        <div :key="activeTab" ref="list" class="tasks-pane"
           :class="{ 'hidden sm:block': selected && view.detail }" :aria-label="activeTab === 'history' ? 'Task history results' : 'Job results'"
           role="region" tabindex="-1" @scroll.passive="saveScroll">
           <p v-if="!rows.length && !matchingScheduledChecks.length" class="p-5 text-sm text-zinc-500">
@@ -895,28 +891,31 @@ function statusClass(row: Row) {
             <template v-for="group in jobGroups" :key="group.label">
               <section v-if="group.items.length" :aria-label="group.label" class="jobs-section">
                 <h3 class="jobs-section-heading">{{ group.label }} <span aria-hidden="true">{{ group.items.length }}</span></h3>
-                <div v-for="item in group.items" :key="item.row.key" class="border-b border-zinc-800 last:border-b-0">
-                  <JobListRow :label="item.row.label" :path="item.row.path" :status="item.row.status" :status-class="statusClass(item.row)"
-                    :timestamp="item.row.active ? undefined : item.row.timestamp" :summary="jobRowSummary(item.row)"
+                <div v-for="item in group.items" :key="item.row.key" class="tasks-divider">
+                  <TaskListRow :label="item.row.label" :path="item.row.path" :status="item.row.status" :status-class="statusClass(item.row)"
+                    :timestamp="item.row.active ? undefined : item.row.timestamp"
                     :elevated="'operation' in item.row && item.row.operation.elevated"
-                    :selected="selected?.key === item.row.key" @select="selectRow(item.row)" />
+                    :selected="selected?.key === item.row.key" @click="selectRow(item.row)" />
                   <details v-if="item.children.length" class="jobs-child-list ml-3 border-l" :open="item.children.some(child => child.key === selected?.key) || undefined">
-                    <summary class="cursor-pointer px-2 py-1.5 text-xs">{{ item.children.length === 1 ? '1 failed video' : `${item.children.length} failed videos` }}</summary>
-                    <JobListRow v-for="child in item.children" :key="child.key" :label="child.label" :path="child.path" :status="child.status"
-                      :status-class="statusClass(child)" :selected="selected?.key === child.key" @select="selectRow(child)" />
+                    <summary class="cursor-pointer px-3 py-1.5 text-xs">{{ item.children.length === 1 ? '1 failed video' : `${item.children.length} failed videos` }}</summary>
+                    <TaskListRow v-for="child in item.children" :key="child.key" :label="child.label" :path="child.path" :status="child.status"
+                      :status-class="statusClass(child)" :selected="selected?.key === child.key" class="tasks-divider" @click="selectRow(child)" />
                   </details>
                 </div>
               </section>
               <template v-if="group.label === 'Active jobs'">
                 <section v-if="matchingScheduledChecks.length" aria-label="Upcoming folder-size checks" class="jobs-section">
                   <h3 class="jobs-section-heading">Upcoming folder-size checks</h3>
-                  <ol class="divide-y divide-zinc-800 px-3 text-sm">
-                    <li v-for="check in matchingScheduledChecks" :key="check.path" class="flex flex-wrap items-baseline justify-between gap-x-3 py-2">
-                      <span class="min-w-0 break-words">{{ check.path }}</span>
-                      <span class="jobs-muted flex flex-wrap items-baseline gap-x-2 text-xs">
-                        <time :datetime="check.due_at">{{ Date.parse(check.due_at) <= clock ? 'Due now' : dateTime.format(new Date(check.due_at)) }}</time>
-                        <span v-if="checkHold(check.path)" class="webfile-status-warning rounded px-1.5 py-0.5">{{ checkHold(check.path) }}</span>
-                      </span>
+                  <ol>
+                    <li v-for="check in matchingScheduledChecks" :key="check.path" class="tasks-divider">
+                      <TaskListRow as="div" :path="check.path">
+                        <template #status>
+                          <span class="jobs-muted flex max-w-[75%] shrink-0 flex-wrap items-baseline justify-end gap-x-2 gap-y-0.5 text-xs">
+                            <time class="tabular-nums" :datetime="check.due_at">{{ Date.parse(check.due_at) <= clock ? 'Due now' : dateTime.format(new Date(check.due_at)) }}</time>
+                            <span v-if="checkHold(check.path)" class="webfile-status-warning rounded-md px-1.5 py-0.5 text-[0.7rem]">{{ checkHold(check.path) }}</span>
+                          </span>
+                        </template>
+                      </TaskListRow>
                     </li>
                   </ol>
                 </section>
@@ -925,20 +924,13 @@ function statusClass(row: Row) {
             </template>
           </template>
           <template v-else>
-            <button v-for="row in rows" :key="row.key" type="button"
-            class="tasks-row block w-full border-b border-zinc-800 px-3 py-3 text-left last:border-b-0"
-            :aria-current="selected?.key === row.key ? 'true' : undefined" @click="selectRow(row)">
-            <span class="flex items-start justify-between gap-2">
-              <span class="min-w-0 break-words text-sm font-medium">{{ row.label }}</span>
-              <span class="shrink-0 rounded-md px-1.5 py-0.5 text-[0.7rem] capitalize" :class="statusClass(row)" data-task-status>{{ row.status }}</span>
-            </span>
-            <span v-if="'operation' in row && row.operation.elevated" class="webfile-status-warning mt-1 inline-block rounded px-1.5 py-0.5 text-xs">Elevated</span>
-            <span class="mt-1 block truncate text-xs text-zinc-500">{{ row.path }}</span>
-            </button>
+            <TaskListRow v-for="row in rows" :key="row.key" :label="row.label" :path="row.path" :status="row.status"
+              :status-class="statusClass(row)" :elevated="'operation' in row && row.operation.elevated"
+              :selected="selected?.key === row.key" class="tasks-divider" @click="selectRow(row)" />
           </template>
         </div>
 
-        <section class="min-h-0 overflow-y-auto overscroll-contain rounded-lg border border-zinc-800 p-4 sm:p-5"
+        <section class="tasks-pane p-4"
           :class="selected && view.detail ? '' : 'hidden sm:block'" aria-label="Selected task or job">
           <article v-if="selected" :key="selected.key" class="space-y-4">
             <Button label="Back to results" icon="pi pi-arrow-left" text size="small" class="sm:!hidden" @click="backToList" />
@@ -948,8 +940,10 @@ function statusClass(row: Row) {
                 <span v-if="selectedOperation?.elevated" class="webfile-status-warning rounded px-1.5 py-0.5 text-xs">Elevated</span>
                 <time class="text-xs text-zinc-500" :datetime="selected.timestamp">{{ dateTime.format(new Date(selected.timestamp)) }}</time>
               </div>
-              <h2 ref="detailHeading" tabindex="-1" class="break-words text-lg font-semibold">{{ selected.label }}</h2>
-              <p v-if="selectedOperation?.kind !== 'refresh_folder_sizes'" class="mt-1 break-words text-sm text-zinc-500">{{ selected.path }}</p>
+              <h2 ref="detailHeading" tabindex="-1" class="text-lg font-semibold [overflow-wrap:anywhere]">{{ selected.label }}</h2>
+              <p v-if="selectedOperation?.kind !== 'refresh_folder_sizes'" class="jobs-muted mt-1 select-text text-sm [overflow-wrap:anywhere]">{{ selected.path }}</p>
+              <p v-if="activeTab === 'jobs' && !selected.active && selectedOperation?.message && !selectedOperation.error"
+                class="mt-2 text-sm [overflow-wrap:anywhere]">{{ selectedOperation.message }}</p>
             </div>
 
             <div v-if="activeTab === 'jobs'" class="flex flex-wrap items-center gap-2" data-task-actions>
@@ -989,18 +983,18 @@ function statusClass(row: Row) {
               <dl v-if="selectedOperation.kind === 'refresh_folder_sizes'" class="space-y-3 text-sm">
                 <div>
                   <dt class="text-xs text-zinc-500">Managed root</dt>
-                  <dd class="break-words">{{ selected.path }}</dd>
+                  <dd class="select-text [overflow-wrap:anywhere]">{{ selected.path }}</dd>
                 </div>
                 <template v-if="selectedOperation.folder_check">
                   <div>
                     <dt class="text-xs text-zinc-500">{{ selected.active ? 'Current folder' : 'Last folder' }}</dt>
-                    <dd class="break-words">{{ selectedOperation.folder_check.folder }}</dd>
+                    <dd class="select-text [overflow-wrap:anywhere]">{{ selectedOperation.folder_check.folder }}</dd>
                   </div>
                   <div>
                     <dt class="text-xs text-zinc-500">Reason</dt>
                     <dd>{{ folderCheckReasons[selectedOperation.folder_check.reason] }}</dd>
                     <dd v-if="selectedOperation.folder_check.changed && selectedOperation.folder_check.changed !== selectedOperation.folder_check.folder"
-                      class="break-words text-zinc-500">{{ selectedOperation.folder_check.changed }}</dd>
+                      class="jobs-muted select-text [overflow-wrap:anywhere]">{{ selectedOperation.folder_check.changed }}</dd>
                   </div>
                 </template>
               </dl>
@@ -1025,7 +1019,7 @@ function statusClass(row: Row) {
               </template>
               <p v-if="selectedOperation.undo_reason" class="text-sm text-zinc-500">{{ selectedOperation.undo_reason }}</p>
               <p v-if="canUndo(selectedOperation) && selectedOperation.undo_expires_at" class="text-sm text-zinc-500">Undo available until {{ dateTime.format(new Date(selectedOperation.undo_expires_at)) }}</p>
-              <OperationDetails :operation="selectedOperation" :show-result="!selected.active" />
+              <OperationDetails :operation="selectedOperation" :show-result="activeTab === 'history' && !selected.active" />
               <div v-if="activeTab === 'history'" class="flex flex-wrap gap-2" data-task-actions>
                 <Button v-if="canUndo(selectedOperation)" label="Undo" icon="pi pi-undo" size="small" severity="secondary" outlined
                   :aria-label="`Undo ${selected.label}`" @click="emit('undo', selectedOperation)" />
@@ -1056,7 +1050,7 @@ function statusClass(row: Row) {
           </article>
           <p v-else class="text-sm text-zinc-500">{{ activeTab === 'jobs' ? 'Select a job to see its progress or failure details.' : 'Select a task to see its result and available actions.' }}</p>
         </section>
-      </div>
+      </TasksSplitView>
       <div v-if="needsFailures && (currentFailureCursor || nextFailurePage)" class="shrink-0 items-center justify-between gap-2 text-xs text-zinc-500"
         :class="selected && view.detail ? 'hidden sm:flex' : 'flex'" aria-label="Thumbnail failure pages">
         <span>Thumbnail failures · Page {{ state.failureCursors.length + 1 }}</span>
@@ -1105,9 +1099,7 @@ function statusClass(row: Row) {
   color: var(--p-text-color);
   font-size: 0.875rem;
 }
-.tasks-row:hover { background: var(--p-content-hover-background); }
-.tasks-row[aria-current="true"] { background: var(--webfile-processing-bg); }
-.tasks-row:focus-visible { outline: 2px solid var(--p-primary-color); outline-offset: -2px; }
+.tasks-divider:not(:last-child) { border-bottom: 1px solid var(--p-content-border-color); }
 .jobs-muted, .jobs-child-list { color: var(--p-text-muted-color); }
 .jobs-section + .jobs-section { border-top: 1px solid var(--p-content-border-color); }
 .jobs-section-heading {

@@ -1,4 +1,4 @@
-import { expect, test, type WebSocketRoute } from '@playwright/test'
+import { expect, test, type Locator, type WebSocketRoute } from '@playwright/test'
 import { openJobs, selectTask, taskRow } from './task-views'
 import { featureFixture } from './feature-fixture'
 
@@ -17,7 +17,7 @@ test('lists the next five folder-size checks from one tracked root in Jobs', asy
   await page.goto('/')
   const dialog = await openJobs(page)
   const upcoming = dialog.getByRole('region', { name: 'Upcoming folder-size checks' })
-  const paths = upcoming.getByRole('listitem').locator(':scope > span:first-child')
+  const paths = upcoming.getByRole('listitem').locator('[data-task-path]')
   await expect(paths).toHaveText(folders.slice(0, 5))
   await expect(upcoming.getByRole('listitem').first()).toContainText('Due now')
   await expect(upcoming.locator('time').last()).toHaveAttribute('datetime', checks[4].due_at)
@@ -43,6 +43,67 @@ test('lists the next five folder-size checks from one tracked root in Jobs', asy
   await expect(upcoming).toBeVisible()
   await dialog.getByRole('button', { name: 'Task history', exact: true }).click()
   await expect(upcoming).toHaveCount(0)
+})
+
+test('the three task views share compact rows and a list-first details layout', async ({ page }) => {
+  const path = `/Files/Projects/${'long-folder-component-'.repeat(10)}Archive/Clips`
+  const at = '2026-12-20T00:00:00Z'
+  await page.setViewportSize({ width: 1220, height: 820 })
+  await page.route('**/api/fs/operations', route => route.fulfill({ json: { operations: [
+    { id: 'delete-clips', kind: 'delete', state: 'completed', phase: 'completed', sources: [path], updated_at: at },
+    { id: 'size-clips', kind: 'calculate_size', state: 'completed', phase: 'completed', sources: [path], updated_at: at, message: '2 KiB' },
+  ] } }))
+  await page.route('**/api/fs/jobs/managed-sizes', route => route.fulfill({ json: { enabled: true, roots: [path] } }))
+  await page.route('**/api/fs/jobs/managed-sizes?*', route => route.fulfill({ json: { path, root: path, status: 'up_to_date', size: 2048 } }))
+  await page.route('**/api/fs/jobs/managed-sizes/schedule', route => route.fulfill({ json: [] }))
+  await page.goto('/')
+
+  const dialog = await openJobs(page)
+  const selections = [
+    { tab: 'Task history', list: 'Task history results', detail: 'Selected task or job', name: /^Delete Clips/ },
+    { tab: 'Jobs', list: 'Job results', detail: 'Selected task or job', name: /^Calculate size Clips/ },
+    { tab: 'Folder sizes', list: 'Tracked folders', detail: 'Selected folder', name: path },
+  ]
+  const rowHeights: number[] = []
+  async function checkPath(row: Locator) {
+    const line = row.locator('[data-task-path]')
+    await expect(line).toHaveText(path)
+    await expect(line).toHaveAttribute('title', path)
+    await expect(line).toHaveCSS('white-space', 'nowrap')
+    await expect(line).toHaveCSS('text-overflow', 'ellipsis')
+    await expect.poll(() => line.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true)
+  }
+
+  for (const { tab, list, detail, name } of selections) {
+    await dialog.getByRole('button', { name: tab, exact: true }).click()
+    const results = dialog.getByRole('region', { name: list })
+    const details = dialog.getByRole('region', { name: detail })
+    const row = results.getByRole('button', { name })
+    await checkPath(row)
+    rowHeights.push((await row.boundingBox())!.height)
+    await row.click()
+    await expect(row).toHaveAttribute('aria-current', 'true')
+    await expect(details.getByText(path, { exact: true }).first()).toBeVisible()
+    const resultsBox = (await results.boundingBox())!
+    const detailsBox = (await details.boundingBox())!
+    const detailShare = detailsBox.width / (resultsBox.width + detailsBox.width)
+    expect(detailShare).toBeGreaterThan(1 / 3)
+    expect(detailShare).toBeLessThan(1 / 2)
+  }
+  expect(Math.max(...rowHeights) - Math.min(...rowHeights)).toBeLessThan(2)
+
+  await page.setViewportSize({ width: 390, height: 720 })
+  for (const { tab, list, detail, name } of selections) {
+    await dialog.getByRole('button', { name: tab, exact: true }).click()
+    const results = dialog.getByRole('region', { name: list })
+    const details = dialog.getByRole('region', { name: detail })
+    const row = results.getByRole('button', { name })
+    await expect(results).toBeHidden()
+    await expect(details.getByText(path, { exact: true }).first()).toBeVisible()
+    await details.getByRole('button', { name: 'Back to results', exact: true }).click()
+    await expect(row).toBeFocused()
+    await checkPath(row)
+  }
 })
 
 test('folder refresh rows keep their status and order between internal batches', async ({ page }) => {
