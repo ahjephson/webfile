@@ -104,6 +104,18 @@ export interface FileDetails extends FolderSizeState {
   group: string
   link_target?: string
   properties?: {
+    audio?: {
+      codec: string
+      container?: string
+      duration_seconds?: number
+      sample_rate_hz?: number
+      channels?: number
+      bitrate_bps?: number
+      title?: string
+      artist?: string
+      album?: string
+      track?: string
+    }
     image?: {
       format: string
       width: number

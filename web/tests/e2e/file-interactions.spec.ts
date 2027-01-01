@@ -2224,6 +2224,42 @@ test('Details shows stored video properties for the selected file', async ({ pag
   await expect(properties).toHaveCount(0)
 })
 
+test('Details shows audio properties for the selected file', async ({ page }) => {
+  const fixture = await featureFixture(page, 'audio-properties')
+  const { csrf_token } = await (await page.request.get('/api/session')).json()
+  const source = Buffer.alloc(44 + 16000)
+  source.write('RIFF', 0, 'ascii')
+  source.writeUInt32LE(source.length - 8, 4)
+  source.write('WAVEfmt ', 8, 'ascii')
+  source.writeUInt32LE(16, 16)
+  source.writeUInt16LE(1, 20)
+  source.writeUInt16LE(1, 22)
+  source.writeUInt32LE(8000, 24)
+  source.writeUInt32LE(16000, 28)
+  source.writeUInt16LE(2, 32)
+  source.writeUInt16LE(16, 34)
+  source.write('data', 36, 'ascii')
+  source.writeUInt32LE(16000, 40)
+  const upload = await page.request.post(`/api/fs/upload?dir=${encodeURIComponent(fixture.path)}`, {
+    headers: { 'X-WebFile-CSRF': csrf_token },
+    multipart: { file: { name: 'clip.wav', mimeType: 'audio/wav', buffer: source } },
+  })
+  expect(upload.status()).toBe(201)
+  await fixture.write(`${fixture.path}/notes.txt`, 'Plain text')
+
+  await page.goto(`/#path=${encodeURIComponent(fixture.path)}`)
+  await page.getByText('clip.wav', { exact: true }).click()
+  await page.getByRole('button', { name: 'Open details' }).click()
+  const properties = page.getByRole('region', { name: 'Audio properties' })
+  for (const value of ['PCM', 'WAV', '0:01', '8 kHz', 'Mono', '128 kbps']) {
+    await expect(properties.getByText(value, { exact: true })).toBeVisible()
+  }
+
+  await page.getByText('notes.txt', { exact: true }).click()
+  await expect(page.getByText(`${fixture.path}/notes.txt`, { exact: true })).toBeVisible()
+  await expect(properties).toHaveCount(0)
+})
+
 test('bulk checkbox selection does not replace row focus', async ({ page }) => {
   await page.route('**/api/fs/dir**', route => route.fulfill({
     json: {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import ProgressSpinner from 'primevue/progressspinner'
 import AppDialog from '@/components/AppDialog.vue'
@@ -15,6 +15,13 @@ const emit = defineEmits<{
 }>()
 
 const details = ref<FileDetails | null>(null)
+const audio = computed(() => details.value?.properties?.audio)
+const audioTags = computed(() => [
+  { label: 'Title', value: audio.value?.title },
+  { label: 'Artist', value: audio.value?.artist },
+  { label: 'Album', value: audio.value?.album },
+  { label: 'Track', value: audio.value?.track },
+].filter(tag => tag.value))
 const loading = ref(false)
 const dockedHeader = ref<HTMLElement | null>(null)
 let sizePoll: number | null = null
@@ -164,6 +171,34 @@ function formatDuration(seconds: number) {
             <dt class="text-zinc-500">Codec</dt><dd class="wrap-anywhere">{{ details.properties.video.codec }}</dd>
           </template>
           <dt class="text-zinc-500">Container</dt><dd>{{ details.properties.video.container }}</dd>
+        </dl>
+      </section>
+
+      <section v-if="audio" aria-label="Audio properties" class="space-y-3">
+        <h3 class="font-semibold">Audio</h3>
+        <dl class="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-4 gap-y-2 text-sm">
+          <template v-for="tag in audioTags" :key="tag.label">
+            <dt class="text-zinc-500">{{ tag.label }}</dt><dd class="wrap-anywhere">{{ tag.value }}</dd>
+          </template>
+          <template v-if="audio.duration_seconds !== undefined">
+            <dt class="text-zinc-500">Duration</dt><dd>{{ formatDuration(audio.duration_seconds) }}</dd>
+          </template>
+          <template v-if="audio.codec">
+            <dt class="text-zinc-500">Codec</dt><dd class="wrap-anywhere">{{ audio.codec }}</dd>
+          </template>
+          <template v-if="audio.container">
+            <dt class="text-zinc-500">Container</dt><dd>{{ audio.container }}</dd>
+          </template>
+          <template v-if="audio.sample_rate_hz !== undefined">
+            <dt class="text-zinc-500">Sample rate</dt><dd>{{ audio.sample_rate_hz / 1000 }} kHz</dd>
+          </template>
+          <template v-if="audio.channels !== undefined">
+            <dt class="text-zinc-500">Channels</dt>
+            <dd>{{ audio.channels === 1 ? 'Mono' : audio.channels === 2 ? 'Stereo' : audio.channels }}</dd>
+          </template>
+          <template v-if="audio.bitrate_bps !== undefined">
+            <dt class="text-zinc-500">Bitrate</dt><dd>{{ Math.round(audio.bitrate_bps / 1000) }} kbps</dd>
+          </template>
         </dl>
       </section>
 

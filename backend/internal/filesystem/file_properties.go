@@ -22,6 +22,7 @@ const (
 )
 
 type FileProperties struct {
+	Audio *AudioProperties `json:"audio,omitempty"`
 	Image *ImageProperties `json:"image,omitempty"`
 	Video *VideoProperties `json:"video,omitempty"`
 }
@@ -44,16 +45,24 @@ type VideoProperties struct {
 type filePropertyHandler func(*filePropertyReader) *FileProperties
 
 var filePropertyHandlers = map[string]filePropertyHandler{
+	".aac":  adtsAudioProperties,
 	".bmp":  imagePropertyHandler("BMP", bmp.DecodeConfig),
+	".flac": flacAudioProperties,
 	".gif":  imagePropertyHandler("GIF", gif.DecodeConfig),
 	".jpeg": imagePropertyHandler("JPEG", jpeg.DecodeConfig),
 	".jpg":  imagePropertyHandler("JPEG", jpeg.DecodeConfig),
+	".m4a":  movieProperties,
 	".m4v":  movieProperties,
 	".mkv":  matroskaProperties,
 	".mov":  movieProperties,
+	".mp3":  mp3AudioProperties,
 	".mp4":  movieProperties,
+	".oga":  oggAudioProperties,
+	".ogg":  oggAudioProperties,
 	".ogv":  oggVideoProperties,
+	".opus": oggAudioProperties,
 	".png":  imagePropertyHandler("PNG", png.DecodeConfig),
+	".wav":  waveAudioProperties,
 	".webm": matroskaProperties,
 	".webp": imagePropertyHandler("WebP", webp.DecodeConfig),
 }

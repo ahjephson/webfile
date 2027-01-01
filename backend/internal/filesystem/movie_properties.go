@@ -32,7 +32,7 @@ func movieProperties(r *filePropertyReader) *FileProperties {
 		case "moov":
 			video := movieVideoTrack(r, box)
 			if video == nil {
-				return nil
+				return movieAudioProperties(r, box, container)
 			}
 			video.Container = container
 			if header, ok := box.find(r, "mvhd"); ok {
@@ -106,37 +106,47 @@ func (b movieBox) read(r *filePropertyReader, offset int64, buffer []byte) bool 
 }
 
 func movieVideoTrack(r *filePropertyReader, movie movieBox) *VideoProperties {
-	for track := range movieBoxes(r, movie.start, movie.end) {
-		if track.kind != "trak" {
-			continue
-		}
-		media, ok := track.find(r, "mdia")
-		if !ok {
-			continue
-		}
-		handler, ok := media.find(r, "hdlr")
-		var kind [4]byte
-		if !ok || !handler.read(r, 8, kind[:]) || string(kind[:]) != "vide" {
-			continue
-		}
-		samples, ok := media.find(r, "minf", "stbl", "stsd")
-		var count [4]byte
-		if !ok || !samples.read(r, 4, count[:]) || binary.BigEndian.Uint32(count[:]) == 0 {
-			continue
-		}
-		for entry := range movieBoxes(r, samples.start+8, samples.end) {
-			var dimensions [4]byte
-			if entry.read(r, 24, dimensions[:]) {
-				width := int(binary.BigEndian.Uint16(dimensions[:2]))
-				height := int(binary.BigEndian.Uint16(dimensions[2:]))
-				if width > 0 && height > 0 {
-					return &VideoProperties{Width: width, Height: height, Codec: movieCodec(entry.kind)}
-				}
+	for entry := range movieTrackSamples(r, movie, "vide") {
+		var dimensions [4]byte
+		if entry.read(r, 24, dimensions[:]) {
+			width := int(binary.BigEndian.Uint16(dimensions[:2]))
+			height := int(binary.BigEndian.Uint16(dimensions[2:]))
+			if width > 0 && height > 0 {
+				return &VideoProperties{Width: width, Height: height, Codec: movieCodec(entry.kind)}
 			}
-			break
 		}
 	}
 	return nil
+}
+
+func movieTrackSamples(r *filePropertyReader, movie movieBox, mediaType string) iter.Seq[movieBox] {
+	return func(yield func(movieBox) bool) {
+		for track := range movieBoxes(r, movie.start, movie.end) {
+			if track.kind != "trak" {
+				continue
+			}
+			media, ok := track.find(r, "mdia")
+			if !ok {
+				continue
+			}
+			handler, ok := media.find(r, "hdlr")
+			var kind [4]byte
+			if !ok || !handler.read(r, 8, kind[:]) || string(kind[:]) != mediaType {
+				continue
+			}
+			samples, ok := media.find(r, "minf", "stbl", "stsd")
+			var count [4]byte
+			if !ok || !samples.read(r, 4, count[:]) || binary.BigEndian.Uint32(count[:]) == 0 {
+				continue
+			}
+			for entry := range movieBoxes(r, samples.start+8, samples.end) {
+				if !yield(entry) {
+					return
+				}
+				break
+			}
+		}
+	}
 }
 
 func movieDuration(r *filePropertyReader, header movieBox) float64 {
