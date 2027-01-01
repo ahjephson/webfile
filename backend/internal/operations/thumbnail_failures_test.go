@@ -28,7 +28,14 @@ func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing
 		t.Fatalf("failures=%+v err=%v", failures, err)
 	}
 	failure.ID, failure.Error = "retry", string(clienterror.ThumbnailProbe)
+	failure.ScanParent = "thumbnail-scan"
 	failure.Diagnostic = "ffprobe: exit status 1\n[video file]: Invalid data found when processing input"
+	failure.UpdatedAt = failure.UpdatedAt.Add(time.Millisecond)
+	if err := manager.RecordThumbnailFailure(failure); err != nil {
+		t.Fatal(err)
+	}
+	failure.ID = "individual-retry"
+	failure.ScanParent = ""
 	failure.UpdatedAt = failure.UpdatedAt.Add(time.Millisecond)
 	if err := manager.RecordThumbnailFailure(failure); err != nil {
 		t.Fatal(err)
@@ -43,7 +50,8 @@ func TestThumbnailFailureHistorySurvivesReopenAndSanitizesDiagnostics(t *testing
 	defer manager.Close(t.Context())
 	page, err = manager.ListThumbnailFailures(t.Context(), "", "", false, nil, time.Time{})
 	failures = page.Failures
-	failure.Occurrences = 2
+	failure.ScanParent = "thumbnail-scan"
+	failure.Occurrences = 3
 	if err != nil || len(failures) != 1 || failures[0] != failure {
 		t.Fatalf("failures=%+v err=%v want=%+v", failures, err, failure)
 	}
@@ -75,6 +83,9 @@ func TestThumbnailFailureDiagnosticMigratesExistingHistory(t *testing.T) {
 	if _, err := store.db.Exec(`ALTER TABLE thumbnail_failures DROP COLUMN diagnostic`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.db.Exec(`ALTER TABLE thumbnail_failures DROP COLUMN scan_parent`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.db.Exec(`INSERT INTO thumbnail_failures VALUES (?, ?, ?, ?, ?, ?)`,
 		"/Files/old.mp4", "old", "generating", string(clienterror.ThumbnailGenerate), now, 3); err != nil {
 		t.Fatal(err)
@@ -92,7 +103,7 @@ func TestThumbnailFailureDiagnosticMigratesExistingHistory(t *testing.T) {
 		t.Fatalf("history=%+v, error=%v", page, err)
 	}
 	failure := page.Failures[0]
-	if failure.Error != string(clienterror.ThumbnailGenerate) || failure.Diagnostic != "" || failure.Occurrences != 3 {
+	if failure.Error != string(clienterror.ThumbnailGenerate) || failure.Diagnostic != "" || failure.ScanParent != "" || failure.Occurrences != 3 {
 		t.Fatalf("legacy failure changed: %+v", failure)
 	}
 }

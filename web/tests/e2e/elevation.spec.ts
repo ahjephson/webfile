@@ -328,7 +328,7 @@ test('refreshes the session when another tab changes the suspension worker scope
   })
   await page.goto('/')
   const dialog = await openJobs(page)
-  await dialog.getByRole('button', { name: 'Actions', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Workers', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Suspend background thumbnails', exact: true }).click()
   await expect(dialog.getByText('Background thumbnails suspended', { exact: true })).toBeVisible()
   expect(reads).toContain('normal')

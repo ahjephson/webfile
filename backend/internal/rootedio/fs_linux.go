@@ -154,9 +154,15 @@ func (d *FS) parent(path string) (*os.File, string, error) {
 		}
 		fd = next
 	}
-	return os.NewFile(uintptr(fd), filepath.Dir(path)), filepath.Base(relative), nil
+	return os.NewFile(uintptr(fd), descriptorPath(uintptr(fd))), filepath.Base(relative), nil
 }
 
+func descriptorPath(fd uintptr) string {
+	return "/proc/self/fd/" + strconv.FormatUint(uint64(fd), 10)
+}
+
+// OpenFile opens a confined path. The returned file's name identifies the
+// descriptor. Keep the original path separately when a caller needs it.
 func (d *FS) OpenFile(path string, flags int, mode fs.FileMode) (file *os.File, result error) {
 	defer func() {
 		if result != nil {
@@ -172,7 +178,8 @@ func (d *FS) OpenFile(path string, flags int, mode fs.FileMode) (file *os.File, 
 	if err != nil {
 		return nil, err
 	}
-	return os.NewFile(uintptr(fd), path), nil
+	// Go can use this name to look up directory entry metadata.
+	return os.NewFile(uintptr(fd), descriptorPath(uintptr(fd))), nil
 }
 
 func (d *FS) Open(path string) (*os.File, error) {
@@ -185,7 +192,7 @@ func (d *FS) OpenRoot(path string) (*os.Root, error) {
 		return nil, err
 	}
 	defer file.Close()
-	return os.OpenRoot("/proc/self/fd/" + strconv.FormatUint(uint64(file.Fd()), 10))
+	return os.OpenRoot(descriptorPath(file.Fd()))
 }
 
 func (d *FS) Lstat(path string) (fs.FileInfo, error) {
@@ -205,30 +212,36 @@ func (d *FS) Stat(path string) (fs.FileInfo, error) {
 	return info, err
 }
 
+type namedDirEntry struct {
+	fs.DirEntry
+	name string
+}
+
+func (entry namedDirEntry) Name() string { return entry.name }
+
 func (d *FS) ReadDir(path string) ([]fs.DirEntry, error) {
 	file, err := d.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	entries, err := file.ReadDir(-1)
+	names, err := file.Readdirnames(-1)
 	if err != nil {
 		return nil, err
 	}
-	safe := make([]fs.DirEntry, 0, len(entries))
-	for _, entry := range entries {
-		info, err := d.Lstat(filepath.Join(path, entry.Name()))
+	entries := make([]fs.DirEntry, 0, len(names))
+	for _, name := range names {
+		info, err := d.Lstat(filepath.Join(path, name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		safe = append(safe, fs.FileInfoToDirEntry(info))
+		entries = append(entries, namedDirEntry{DirEntry: fs.FileInfoToDirEntry(info), name: name})
 	}
-	entries = safe
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	return entries, err
+	return entries, nil
 }
 
 func (d *FS) Mkdir(path string, mode fs.FileMode) error {
@@ -270,16 +283,19 @@ func temporaryName(pattern string) string {
 	return pattern[:index] + rand.Text() + pattern[index+1:]
 }
 
-func (d *FS) CreateTemp(dir, pattern string) (*os.File, error) {
+func (d *FS) CreateTemp(dir, pattern string) (*os.File, string, error) {
 	for attempts := 0; attempts < 100; attempts++ {
 		name := filepath.Join(dir, temporaryName(pattern))
 		file, err := d.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
-		return file, err
+		if err != nil {
+			return nil, "", err
+		}
+		return file, name, nil
 	}
-	return nil, fs.ErrExist
+	return nil, "", fs.ErrExist
 }
 
 func (d *FS) MkdirTemp(dir, pattern string) (string, error) {
@@ -344,7 +360,7 @@ func (d *FS) Chmod(path string, mode fs.FileMode) error {
 	}
 	// chmod follows this process-owned descriptor, never a mutable user pathname.
 	// Unlike fchmodat2, this also works on supported kernels older than Linux 6.5.
-	return os.Chmod("/proc/self/fd/"+strconv.FormatUint(uint64(file.Fd()), 10), mode)
+	return os.Chmod(descriptorPath(file.Fd()), mode)
 }
 
 func (d *FS) Lchown(path string, uid, gid int) error {
@@ -424,7 +440,7 @@ func (d *FS) WalkDir(root string, walk fs.WalkDirFunc) error {
 	info, err := d.Lstat(root)
 	var entry fs.DirEntry
 	if err == nil {
-		entry = fs.FileInfoToDirEntry(info)
+		entry = namedDirEntry{DirEntry: fs.FileInfoToDirEntry(info), name: filepath.Base(root)}
 	}
 	var visit func(string, fs.DirEntry, error) error
 	visit = func(path string, entry fs.DirEntry, failure error) error {

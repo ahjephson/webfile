@@ -131,6 +131,10 @@ func (q *videoThumbnailQueue) schedule(source thumbnailSource) (VideoThumbnailJo
 }
 
 func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoThumbnailJob {
+	return q.scheduleBatchWithRetry(sources, false)
+}
+
+func (q *videoThumbnailQueue) scheduleBatchWithRetry(sources []thumbnailSource, retryFailed bool) []VideoThumbnailJob {
 	q.mu.Lock()
 	if q.disabled {
 		q.mu.Unlock()
@@ -155,9 +159,13 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 				}
 			}
 			retryCancelled := existing.view.State == "cancelled" && existing.retryWhenEnabled
-			needsSlot := isThumbnailTerminal(existing.view.State) && (existing.source.key != source.key || retryCancelled || existing.view.State == "failed" && time.Since(existing.view.UpdatedAt) >= q.retryBackoff)
+			retryFailure := existing.view.State == "failed" && (retryFailed || time.Since(existing.view.UpdatedAt) >= q.retryBackoff)
+			needsSlot := isThumbnailTerminal(existing.view.State) && (existing.source.key != source.key || retryCancelled || retryFailure)
 			if needsSlot && q.foregroundQueueFullLocked() {
 				continue
+			}
+			if needsSlot {
+				existing.view.ScanParent = ""
 			}
 			if existing.source.key != source.key {
 				now := time.Now()
@@ -181,7 +189,7 @@ func (q *videoThumbnailQueue) scheduleBatch(sources []thumbnailSource) []VideoTh
 				if previousState != "settling" {
 					q.publishLocked(q.snapshotLocked(existing))
 				}
-			} else if retryCancelled || existing.view.State == "failed" && time.Since(existing.view.UpdatedAt) >= q.retryBackoff {
+			} else if retryCancelled || retryFailure {
 				existing.retryWhenEnabled = false
 				now := time.Now()
 				existing.done = make(chan struct{})

@@ -89,7 +89,7 @@ func TestDownloadRemainsConfinedDuringDirectorySwaps(t *testing.T) {
 		}
 	}()
 	for attempt := 0; attempt < 2000; attempt++ {
-		file, _, err := service.OpenDownload(context.Background(), "/Files/slot/target")
+		file, _, _, err := service.OpenDownload(context.Background(), "/Files/slot/target")
 		if err != nil {
 			continue
 		} // A changing or out-of-root path may be rejected.
@@ -110,9 +110,12 @@ func TestDownloadFollowsAllowedLinksAndRejectsExcludedTargets(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "target.txt"), filepath.Join(root, "link.txt")); err != nil {
 		t.Fatal(err)
 	}
-	file, _, err := service.OpenDownload(context.Background(), "/Files/link.txt")
+	file, _, absolute, err := service.OpenDownload(context.Background(), "/Files/link.txt")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if absolute != filepath.Join(root, "target.txt") {
+		t.Fatalf("resolved download path = %q", absolute)
 	}
 	file.Close()
 	resolver, err := NewResolver([]Root{{Name: "Files", Path: root, ExcludedPaths: []string{"/target.txt"}}})

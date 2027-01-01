@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -108,6 +109,7 @@ type ManagedSizeWork struct {
 type ManagedSizeQueueStore interface {
 	EnsureManagedSizeQueue(context.Context, string, string, time.Time) error
 	MarkManagedSizeChange(context.Context, string, string, time.Time) error
+	AddManagedSizeFolders(context.Context, string, foldersizecache.AddedFolders, time.Time, string) (bool, error)
 	NextManagedSizeFolder(context.Context, string, time.Time) (foldersizecache.CheckFolder, error)
 	NextManagedSizeFolders(context.Context, string, time.Time, int) ([]foldersizecache.CheckFolder, error)
 	NextManagedSizeDue(context.Context, string) (time.Time, error)
@@ -408,6 +410,72 @@ func (s *Service) noteManagedSizeChanges(paths []string) {
 			}
 		}
 	}
+}
+
+func (s *Service) InvalidateAddedFolders(parent string, names []string, previous, modified time.Time) {
+	added := foldersizecache.AddedFolders{Parent: CleanVirtual(parent), PreviousModified: previous, Modified: modified}
+	for _, name := range names {
+		added.Paths = append(added.Paths, VirtualJoin(added.Parent, name))
+	}
+	if !s.queueAddedFolders(added) {
+		s.noteManagedSizeChanges(added.Paths)
+	}
+	s.invalidateFolderSizeEntries(added.Paths)
+}
+
+func (s *Service) queueAddedFolders(added foldersizecache.AddedFolders) bool {
+	m := &s.managedSizes
+	if m.queue == nil || !m.enabled.Load() || len(added.Paths) == 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	scope, root := m.scopeLocked(added.Parent)
+	if root == nil || !m.enabled.Load() {
+		return false
+	}
+	_, base, err := s.BackgroundFolder(scope)
+	if err != nil {
+		return false
+	}
+	parent := filepath.Join(base, strings.TrimPrefix(strings.TrimPrefix(added.Parent, scope), "/"))
+	info, err := s.resolver.disk.Lstat(parent)
+	if err != nil || !info.IsDir() || !info.ModTime().Equal(added.Modified) {
+		return false
+	}
+	allQueued := root.work == nil
+	for _, folder := range added.Paths {
+		_, absolute, err := s.BackgroundFolder(folder)
+		if err != nil || path.Dir(folder) != added.Parent || filepath.Dir(absolute) != parent {
+			return false
+		}
+		if childScope, _ := m.scopeLocked(folder); childScope != scope {
+			return false
+		}
+		_, queued := root.changes[folder]
+		allQueued = allQueued && queued
+	}
+	if allQueued {
+		return true
+	}
+	due, previous := time.Now().Add(managedSizeDebounce), root.due
+	ctx, cancel := context.WithTimeout(s.folderSizeContext, 2*time.Second)
+	defer cancel()
+	queued, err := m.queue.AddManagedSizeFolders(ctx, scope, added, due, m.generation)
+	if err != nil {
+		slog.Warn("queue added folders for size refresh", "path", scope, "err", err)
+		return false
+	}
+	if !queued {
+		return false
+	}
+	for _, folder := range added.Paths {
+		root.scheduleChange(folder, due)
+	}
+	if !previous.IsZero() && previous.Before(due) {
+		root.due = previous
+	}
+	return true
 }
 
 func (m *managedFolderSizes) scheduleChangeLocked(scope string, root *managedSizeRoot, changed string, due time.Time) {

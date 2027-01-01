@@ -6,9 +6,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,18 +37,33 @@ const watchMask = syscall.IN_CREATE | syscall.IN_DELETE | syscall.IN_MOVED_FROM 
 	syscall.IN_DELETE_SELF | syscall.IN_MOVE_SELF
 
 type Event struct {
-	Kind string    `json:"kind"`
-	At   time.Time `json:"at"`
+	Kind             string    `json:"kind"`
+	At               time.Time `json:"at"`
+	AddedDirectories []string  `json:"-"`
+	PreviousModified time.Time `json:"-"`
+	Modified         time.Time `json:"-"`
+}
+
+type directoryEntry struct {
+	size     int64
+	modified time.Time
+	mode     fs.FileMode
+}
+
+type directorySnapshot struct {
+	entries map[string]directoryEntry
+	info    fs.FileInfo
+	stable  bool
 }
 
 type dirState struct {
-	wd          int
-	refs        int
-	subs        map[chan Event]struct{}
-	fingerprint string
-	poll        bool
-	dirtyKind   string
-	quietTimer  *time.Timer
+	wd         int
+	refs       int
+	subs       map[chan Event]struct{}
+	snapshot   *directorySnapshot
+	poll       bool
+	dirtyKind  string
+	quietTimer *time.Timer
 }
 
 type Manager struct {
@@ -136,14 +152,14 @@ func (m *Manager) Subscribe(dir string) (<-chan Event, func(), error) {
 		if watchErr != nil && !poll {
 			return nil, nil, fmt.Errorf("watch %s: %w", dir, watchErr)
 		}
-		fingerprint, fingerprintErr := directoryFingerprint(dir)
+		snapshot, fingerprintErr := readDirectorySnapshot(dir)
 		if fingerprintErr != nil {
 			if watchErr == nil && len(m.byWD[wd]) == 0 {
 				_, _ = syscall.InotifyRmWatch(m.fd, uint32(wd))
 			}
 			return nil, nil, fmt.Errorf("snapshot %s: %w", dir, fingerprintErr)
 		}
-		state = &dirState{wd: wd, subs: map[chan Event]struct{}{}, fingerprint: fingerprint, poll: poll}
+		state = &dirState{wd: wd, subs: map[chan Event]struct{}{}, snapshot: snapshot, poll: poll}
 		m.dirs[dir] = state
 		if watchErr == nil {
 			m.addPathLocked(wd, dir, state)
@@ -203,14 +219,14 @@ func (m *Manager) pollLoop() {
 
 func (m *Manager) pollDirectories() {
 	m.mu.Lock()
-	directories := make(map[string]string, len(m.dirs))
+	directories := make(map[string]*directorySnapshot, len(m.dirs))
 	unwatched := make(map[string]*dirState)
 	for dir, state := range m.dirs {
 		if state.wd < 0 {
 			unwatched[dir] = state
 		}
 		if state.poll {
-			directories[dir] = state.fingerprint
+			directories[dir] = state.snapshot
 		}
 	}
 	m.mu.Unlock()
@@ -221,15 +237,14 @@ func (m *Manager) pollDirectories() {
 	}
 
 	for dir, previous := range directories {
-		fingerprint, err := directoryFingerprint(dir)
-		if err != nil || fingerprint == previous {
+		snapshot, err := readDirectorySnapshot(dir)
+		if err != nil {
 			continue
 		}
 		m.mu.Lock()
 		state := m.dirs[dir]
-		if state != nil && state.fingerprint == previous {
-			state.fingerprint = fingerprint
-			broadcast(state, Event{Kind: "poll", At: time.Now()})
+		if state != nil && state.snapshot == previous {
+			publishSnapshot(state, snapshot, "poll", false)
 		}
 		m.mu.Unlock()
 	}
@@ -248,24 +263,70 @@ func pollingRecommended(dir string) bool {
 	}
 }
 
-func directoryFingerprint(dir string) (string, error) {
+func readDirectorySnapshot(dir string) (*directorySnapshot, error) {
+	before, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	parts := make([]string, 0, len(entries))
+	snapshot := &directorySnapshot{entries: make(map[string]directoryEntry, len(entries)), stable: true}
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), ".webfile-extract-") {
 			continue
 		}
 		info, err := entry.Info()
 		if err != nil {
+			snapshot.stable = false
 			continue
 		}
-		parts = append(parts, entry.Name()+"\x00"+strconv.FormatInt(info.Size(), 10)+"\x00"+strconv.FormatInt(info.ModTime().UnixNano(), 10)+"\x00"+info.Mode().String())
+		snapshot.entries[entry.Name()] = directoryEntry{size: info.Size(), modified: info.ModTime(), mode: info.Mode()}
 	}
-	sort.Strings(parts)
-	return strings.Join(parts, "\x01"), nil
+	snapshot.info, err = os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.stable = snapshot.stable && os.SameFile(before, snapshot.info) && before.ModTime().Equal(snapshot.info.ModTime())
+	return snapshot, nil
+}
+
+func publishSnapshot(state *dirState, snapshot *directorySnapshot, kind string, force bool) {
+	previous := state.snapshot
+	state.snapshot = snapshot
+	if !force && os.SameFile(previous.info, snapshot.info) && maps.Equal(previous.entries, snapshot.entries) {
+		return
+	}
+	event := Event{Kind: kind, At: time.Now()}
+	if previous.stable && snapshot.stable && os.SameFile(previous.info, snapshot.info) {
+		event.AddedDirectories = addedDirectories(previous.entries, snapshot.entries)
+		if len(event.AddedDirectories) != 0 {
+			event.PreviousModified = previous.info.ModTime()
+			event.Modified = snapshot.info.ModTime()
+		}
+	}
+	broadcast(state, event)
+}
+
+func addedDirectories(previous, current map[string]directoryEntry) []string {
+	for name, entry := range previous {
+		if other, found := current[name]; !found || entry != other {
+			return nil
+		}
+	}
+	var added []string
+	for name, entry := range current {
+		if _, found := previous[name]; found {
+			continue
+		}
+		if !entry.mode.IsDir() {
+			return nil
+		}
+		added = append(added, name)
+	}
+	sort.Strings(added)
+	return added
 }
 
 func (m *Manager) loop() {
@@ -381,24 +442,32 @@ func (m *Manager) markDirty(dir, kind string) {
 }
 
 func (m *Manager) flushDirty(dir string, force bool) {
-	fingerprint, err := directoryFingerprint(dir)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	state := m.dirs[dir]
 	if state == nil {
+		m.mu.Unlock()
 		return
 	}
 	kind := state.dirtyKind
+	if kind == "" && !force {
+		m.mu.Unlock()
+		return
+	}
 	state.dirtyKind = ""
 	state.quietTimer = nil
-	if err != nil {
+	previous := state.snapshot
+	m.mu.Unlock()
+	snapshot, err := readDirectorySnapshot(dir)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dirs[dir] != state {
+		return
+	}
+	if err != nil || state.snapshot != previous {
 		broadcast(state, Event{Kind: kind, At: time.Now()})
 		return
 	}
-	if force || fingerprint != state.fingerprint {
-		state.fingerprint = fingerprint
-		broadcast(state, Event{Kind: kind, At: time.Now()})
-	}
+	publishSnapshot(state, snapshot, kind, force)
 }
 
 func (m *Manager) Invalidate(dir, kind string) {
@@ -432,7 +501,12 @@ func broadcast(state *dirState, ev Event) {
 		select {
 		case ch <- ev:
 		default:
-			// Coalesce bursts: the consumer re-reads the whole directory.
+			// The consumer needs a broad invalidation if we coalesce changes.
+			select {
+			case <-ch:
+			default:
+			}
+			ch <- Event{Kind: ev.Kind, At: ev.At}
 		}
 	}
 }

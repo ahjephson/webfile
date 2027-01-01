@@ -18,18 +18,24 @@ test('bursts of task notifications update one toast and keep failure details vis
   const report = (operation: Record<string, unknown>) => realtime.send({ type: 'operation-updated', operation })
   const toast = page.locator('.p-toast').getByRole('alert')
 
-  report({ ...task('first-archive', 'completed'), kind: 'extract', message: 'Extracted files' })
+  report({ ...task('first-archive', 'completed'), kind: 'extract', message: 'Extracted 25 files' })
   await expect(toast.getByText('Extract complete', { exact: true })).toBeVisible()
+  await expect(toast).not.toContainText('Extracted 25 files')
   await toast.evaluate(element => element.setAttribute('data-test-instance', 'original'))
 
   for (let index = 0; index < 10; index++) {
-    report({ ...task(`archive-${index}`, 'completed'), kind: 'extract', message: 'Extracted files' })
+    report({ ...task(`archive-${index}`, 'completed'), kind: 'extract', message: `Extracted ${index + 1} files` })
+  }
+  for (const skipped of [2, 5]) {
+    report({ ...task(`skipped-archive-${skipped}`, 'completed'), kind: 'extract',
+      message: `Extracted 10 files · skipped ${skipped} existing files · archive kept because files were skipped` })
   }
   report({ ...task('failed-copy', 'failed'), kind: 'copy', error: 'Disk full' })
   await expect(toast).toHaveCount(1)
-  await expect(toast).toContainText('12 task notifications')
+  await expect(toast).toContainText('14 task notifications')
   await expect(toast).toHaveAttribute('data-test-instance', 'original')
   await expect(toast).toContainText('11 × Extract complete')
+  await expect(toast).toContainText('2 × Extract complete. Skipped existing files · archive kept because files were skipped')
   await expect(toast).toContainText('Copy failed. Disk full')
   await page.clock.fastForward(2_600)
   await expect(toast).toContainText('Copy failed. Disk full')

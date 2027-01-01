@@ -25,7 +25,7 @@ func (s *Server) previewDocument(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-s.documentPreviewSlots }()
 	virtual := queryPath(r)
-	file, info, err := s.files.OpenDownload(r.Context(), virtual)
+	file, info, _, err := s.files.OpenDownload(r.Context(), virtual)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -49,7 +49,7 @@ func (s *Server) previewWordSource(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-s.documentPreviewSlots }()
 	virtual := queryPath(r)
-	file, info, err := s.files.OpenDownload(r.Context(), virtual)
+	file, info, _, err := s.files.OpenDownload(r.Context(), virtual)
 	if err != nil {
 		writeError(w, err)
 		return

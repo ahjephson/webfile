@@ -737,11 +737,10 @@ func unpublishedSourceError(err error) error {
 
 func (t *Transfer) copyItem(ctx context.Context, source, target, targetVirtual string, sourceInfo, expected os.FileInfo, replace bool, emit func(string, string)) error {
 	disk := t.service.resolver.disk
-	stage, err := disk.CreateTemp(filepath.Dir(target), ".webfile-extract-transfer-")
+	stage, staged, err := disk.CreateTemp(filepath.Dir(target), ".webfile-extract-transfer-")
 	if err != nil {
 		return err
 	}
-	staged := stage.Name()
 	if err := stage.Close(); err != nil {
 		disk.Remove(staged)
 		return err
