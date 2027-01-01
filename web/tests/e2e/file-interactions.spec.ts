@@ -2123,7 +2123,7 @@ test('Calculate size updates a total in the open Details pane', async ({ page })
   await expect(details.getByText('3 B', { exact: true })).toHaveCount(0)
 })
 
-test('details follows row focus and falls back to the current folder during navigation', async ({ page }) => {
+test('details follows row focus and the restored folder selection on return', async ({ page }) => {
   await page.route('**/api/fs/dir**', async route => {
     const path = new URL(route.request().url()).searchParams.get('path') ?? '/'
     const entries = path === '/'
@@ -2155,7 +2155,8 @@ test('details follows row focus and falls back to the current folder during navi
   await expect(detailsPane.getByText('/root/second.txt', { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Parent directory' }).click()
-  await expect(detailsPane.getByText('/', { exact: true })).toBeVisible()
+  await expect(page.locator('[data-drop-directory="/root"] [data-selection-control]')).toHaveAttribute('aria-pressed', 'true')
+  await expect(detailsPane.getByText('/root', { exact: true })).toBeVisible()
 })
 
 test('bulk checkbox selection does not replace row focus', async ({ page }) => {
