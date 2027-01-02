@@ -187,6 +187,14 @@ export interface SevenZipOptions {
 
 export type OperationOptions = Pick<Preferences, 'copy_chunk_mib' | 'skip_missing_sources'> & { compression?: CompressionOptions }
 
+export type FileOperationRequest = Partial<OperationOptions> & {
+  kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size'
+  sources: string[]
+  destination?: string
+  existing_files?: 'skip' | 'overwrite'
+  delete_archive?: boolean
+}
+
 export interface PreviewCellStyle {
   bold?: boolean
   italic?: boolean
@@ -262,6 +270,7 @@ export interface FileOperation {
   message?: string
   error?: string
   error_code?: string
+  elevation_retry?: FileOperationRequest
   progress_done: number
   progress_total: number
   progress_unit?: 'bytes' | 'items' | 'percent'

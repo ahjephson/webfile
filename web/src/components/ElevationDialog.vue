@@ -11,6 +11,7 @@ const props = defineProps<{
   busy: boolean
   error: string
   reason?: string
+  retry?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -64,7 +65,7 @@ function submit() {
       </div>
       <div class="flex justify-end gap-2">
         <Button data-dialog-cancel type="button" label="Cancel" severity="secondary" text :disabled="props.busy" @click="emit('update:visible', false)" />
-        <Button data-dialog-primary type="submit" label="Elevate access" icon="pi pi-shield" :loading="props.busy" :disabled="props.busy || !password" />
+        <Button data-dialog-primary type="submit" :label="props.retry ? 'Elevate and retry' : 'Elevate access'" icon="pi pi-shield" :loading="props.busy" :disabled="props.busy || !password" />
       </div>
     </form>
   </Dialog>

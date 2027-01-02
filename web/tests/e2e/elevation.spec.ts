@@ -38,18 +38,24 @@ test('opening a locked folder offers elevation and enters it after reauthenticat
   expect(attempts).toBe(1)
 })
 
-test('a partially completed delete offers elevation without replaying the delete', async ({ page }) => {
+for (const fromHistory of [false, true]) test(`a partially completed delete resumes after elevation ${fromHistory ? 'from history' : 'from its failure prompt'}`, async ({ page }) => {
   let elevated = false
+  let elevationAttempts = 0
   let deleteRequests = 0
   let send: ((message: unknown) => void) | undefined
-  const session = () => ({ authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated })
+  const scope = new Date(Date.now() + 5 * 60_000).toISOString()
+  const session = () => ({ authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: scope } : {}) })
   const running = { id: 'blocked-delete', kind: 'delete', sources: ['/docs/parent'], state: 'running',
     started_at: '2000-01-01T00:00:00Z', updated_at: '2000-01-01T00:00:00Z', cancellable: true }
+  const retry = { kind: 'delete', sources: ['/docs/parent'], skip_missing_sources: true }
   const failed = { ...running, state: 'failed', updated_at: '2000-01-01T00:00:01Z', cancellable: false, items_done: 1,
-    progress_done: 1, progress_total: 4, progress_unit: 'items', error: 'You do not have permission to access this file or folder.', error_code: 'filesystem_permission_denied' }
+    progress_done: 1, progress_total: 4, progress_unit: 'items', error: 'You do not have permission to access this file or folder.',
+    error_code: 'filesystem_permission_denied', elevation_retry: retry }
   let tasks: typeof running[] = []
   await page.route('**/api/session', route => route.fulfill({ json: session() }))
   await page.route('**/api/elevation', route => {
+    if (++elevationAttempts === 1) return route.fulfill({ status: 401, json: { error: 'Authentication failed' } })
     elevated = true
     return route.fulfill({ json: session() })
   })
@@ -58,10 +64,18 @@ test('a partially completed delete offers elevation without replaying the delete
   ] } }))
   await page.route('**/api/fs/operations', route => {
     if (route.request().method() !== 'POST') return route.fulfill({ json: { operations: tasks } })
-    expect(route.request().postDataJSON()).toMatchObject({ kind: 'delete', sources: ['/docs/parent'] })
     deleteRequests++
-    tasks = [running]
-    return route.fulfill({ status: 202, json: running })
+    if (deleteRequests === 1) {
+      expect(route.request().postDataJSON()).toEqual({ kind: 'delete', sources: ['/docs/parent'] })
+      tasks = [running]
+      return route.fulfill({ status: 202, json: running })
+    }
+    expect(elevated).toBe(true)
+    expect(route.request().headers()['x-webfile-worker-scope']).toBe(scope)
+    expect(route.request().postDataJSON()).toEqual(retry)
+    const completed = { ...running, id: 'resumed-delete', state: 'completed', elevated: true, message: 'Deleted 3 items' }
+    tasks = [failed, completed]
+    return route.fulfill({ status: 202, json: completed })
   })
   await page.routeWebSocket('**/api/fs/ws', socket => { send = message => socket.send(JSON.stringify(message)) })
   await page.goto('/#path=%2Fdocs')
@@ -76,18 +90,59 @@ test('a partially completed delete offers elevation without replaying the delete
 
   const dialog = page.getByRole('dialog', { name: 'Elevate access', exact: true })
   await expect(dialog.getByText(/Some items were already deleted/)).toBeVisible()
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(dialog).toBeHidden()
-  const history = await openTaskHistory(page)
-  const detail = await selectTask(history, 'Delete parent')
-  await expect(detail.getByText(failed.error, { exact: true })).toBeVisible()
-  await detail.getByRole('button', { name: 'Elevate access…', exact: true }).click()
+  if (fromHistory) {
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    expect(deleteRequests).toBe(1)
+    const history = await openTaskHistory(page)
+    const detail = await selectTask(history, 'Delete parent')
+    await expect(detail.getByText(failed.error, { exact: true })).toBeVisible()
+    await detail.getByRole('button', { name: 'Elevate and retry…', exact: true }).click()
+  }
   await dialog.getByLabel('Password for alex').fill('test-password')
-  await dialog.getByRole('button', { name: 'Elevate access', exact: true }).click()
-  await expect(dialog).toBeHidden()
-  await expect(detail.getByRole('button', { name: 'Elevate access…', exact: true })).toHaveCount(0)
-  expect(elevated).toBe(true)
+  const submit = dialog.getByRole('button', { name: 'Elevate and retry', exact: true })
+  await submit.click()
+  await expect(dialog.getByText('Authentication failed')).toBeVisible()
   expect(deleteRequests).toBe(1)
+  await submit.click()
+  await expect(dialog).toBeHidden()
+  const history = fromHistory ? page.getByRole('dialog', { name: 'Tasks', exact: true }) : await openTaskHistory(page)
+  await expect(history.getByRole('button', { name: /Delete parent completed Elevated/ })).toBeVisible()
+  expect(elevated).toBe(true)
+  expect(deleteRequests).toBe(2)
+})
+test('elevation retries a denied new folder with the original name', async ({ page }) => {
+  let elevated = false
+  let created = false
+  const scope = new Date(Date.now() + 5 * 60_000).toISOString()
+  const session = () => ({ authenticated: true, mode: 'pam', user: { username: 'alex' }, elevation_available: true, elevated,
+    ...(elevated ? { elevation_expires_at: scope } : {}) })
+  await page.route('**/api/session', route => route.fulfill({ json: session() }))
+  await page.route('**/api/elevation', route => {
+    elevated = true
+    return route.fulfill({ json: session() })
+  })
+  await page.route('**/api/fs/dir**', route => route.fulfill({ json: { path: '/docs', entries: created ? [
+    { name: 'original', path: '/docs/original', is_dir: true, size: 0, modified: '2000-01-01T00:00:00Z', mode: 'drwxr-xr-x' },
+  ] : [] } }))
+  await page.route('**/api/fs/mkdir', route => {
+    expect(route.request().postDataJSON()).toEqual({ path: '/docs/original' })
+    if (!elevated) return route.fulfill({ status: 403, json: { error: 'Access denied', code: 'filesystem_permission_denied' } })
+    expect(route.request().headers()['x-webfile-worker-scope']).toBe(scope)
+    created = true
+    return route.fulfill({ json: { ok: true } })
+  })
+
+  await page.goto('/#path=%2Fdocs')
+  await page.getByRole('button', { name: 'New folder', exact: true }).click()
+  const folder = page.getByRole('dialog', { name: 'New folder', exact: true })
+  await folder.getByLabel('Folder name').fill('original')
+  await folder.getByRole('button', { name: 'Create', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Elevate access', exact: true })
+  await dialog.getByLabel('Password for alex').fill('test-password')
+  await dialog.getByRole('button', { name: 'Elevate and retry', exact: true }).click()
+  await expect(folder).toBeHidden()
+  await expect(page.locator('[data-file-entry]').filter({ hasText: 'original' })).toBeVisible()
 })
 
 test('prompts for elevation, reports a failed drop, and lets it be retried', async ({ page }) => {

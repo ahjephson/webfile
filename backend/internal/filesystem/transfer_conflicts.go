@@ -89,6 +89,26 @@ func (t *Transfer) SkippedSources() []string {
 	return t.skippedSources
 }
 
+// RemainingSources returns the original top-level selections that still need
+// work. Any unfinished directory goes through ordinary conflict review again.
+func (t *Transfer) RemainingSources() []string {
+	remaining := make([]string, 0, len(t.sources))
+	if !t.initialized {
+		for _, source := range t.sources {
+			if !t.skippedMissing[CleanVirtual(source)] {
+				remaining = append(remaining, source)
+			}
+		}
+		return remaining
+	}
+	for _, item := range t.queue {
+		if item.top && !t.skippedMissing[item.source] {
+			remaining = append(remaining, item.source)
+		}
+	}
+	return remaining
+}
+
 func (t *Transfer) skipMissingSource(source string, err error) (bool, error) {
 	if t.skippedMissing == nil || !errors.Is(err, fs.ErrNotExist) {
 		return false, err

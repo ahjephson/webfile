@@ -1,6 +1,6 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
-import { api } from '@/api/client'
-import type { JobHistoryRef, FileOperation, OperationOptions } from '@/types/files'
+import { api, ApiError } from '@/api/client'
+import type { JobHistoryRef, FileOperation, FileOperationRequest, OperationOptions } from '@/types/files'
 import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
 
 const terminalStates = ['completed', 'failed', 'cancelled', 'interrupted']
@@ -177,8 +177,15 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
     return operation
   }
 
-  async function startExtractions(sources: string[], destination: string | null, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean) {
-    const result = await api.startExtractions(sources, destination, layout, existingFiles, deleteArchive)
+  async function retryElevated(request: FileOperationRequest, scope: string) {
+    if (!scope || workerScope() !== scope) throw new ApiError('Elevated access has ended. Elevate again to retry.', 409, 'worker_scope_changed')
+    const operation = await api.startOperationRequest(request, scope)
+    update(operation)
+    return operation
+  }
+
+  async function startExtractions(sources: string[], destination: string | null, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean, scope?: string) {
+    const result = await api.startExtractions(sources, destination, layout, existingFiles, deleteArchive, scope)
     for (const operation of result.operations) update(operation)
     return result.operations
   }
@@ -217,5 +224,5 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
     )
   }
 
-  return { operations, activeOperations, activeFileTasks, elevatedWorkInProgress, elevationScope, load, requestReconciliation, update, start, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
+  return { operations, activeOperations, activeFileTasks, elevatedWorkInProgress, elevationScope, load, requestReconciliation, update, start, retryElevated, startExtractions, reorder, undo, clearHistory, removeHistory, forgetRemovedJobHistory }
 }

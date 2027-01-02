@@ -2,6 +2,7 @@ package operations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -133,6 +134,10 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 			slog.Error("task failed", "id", id, "kind", kind, "err", err)
 			rec.op.Error = clienterror.Text(err)
 			rec.op.ErrorCode = clienterror.Code(err)
+			var retry *elevationRetryError
+			if !rec.op.Elevated && rec.op.CleanupError == "" && errors.As(err, &retry) {
+				rec.op.ElevationRetry = retry.request
+			}
 		default:
 			rec.op.State = StateCompleted
 			rec.op.Phase = "completed"
@@ -161,6 +166,22 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 	m.trimLocked()
 	m.scheduleLocked()
 	m.mu.Unlock()
+}
+
+type elevationRetryError struct {
+	error
+	request json.RawMessage
+}
+
+func (err *elevationRetryError) Unwrap() error { return err.error }
+
+// WithElevationRetry attaches a credential-free request to a filesystem
+// permission failure. The next admission still goes through the normal API.
+func WithElevationRetry(err error, request json.RawMessage) error {
+	if len(request) == 0 || clienterror.Code(err) != clienterror.FilesystemPermissionDenied {
+		return err
+	}
+	return &elevationRetryError{error: err, request: request}
 }
 
 // Keep unexpected handler failures inside the task lifecycle so they cannot

@@ -6,6 +6,7 @@ import type {
   FileDetails,
   FileEntry,
   FileOperation,
+  FileOperationRequest,
   OperationOptions,
   Preferences,
   UploadSession,
@@ -70,6 +71,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 function withPath(endpoint: string, path: string): string {
   const query = new URLSearchParams({ path })
   return `${endpoint}?${query}`
+}
+
+function operationHeaders(workerScope?: string) {
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  if (workerScope) headers.set('X-WebFile-Worker-Scope', workerScope)
+  return headers
 }
 
 function arrayOrEmpty<T>(value: T[] | null | undefined): T[] {
@@ -386,30 +393,30 @@ export const api = {
     })
   },
 
-  mkdir(path: string) {
+  mkdir(path: string, workerScope?: string) {
     return request<{ ok: boolean }>('/api/fs/mkdir', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: operationHeaders(workerScope),
       body: JSON.stringify({ path }),
     })
   },
 
-  rename(from: string, to: string) {
+  rename(from: string, to: string, workerScope?: string) {
     return request<{ ok: boolean }>('/api/fs/rename', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: operationHeaders(workerScope),
       body: JSON.stringify({ from, to }),
     })
   },
 
-  async queueUpload(dir: string, file: File): Promise<PreparedUpload> {
+  async queueUpload(dir: string, file: File, workerScope?: string): Promise<PreparedUpload> {
     const attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
     const failure = { id: '', attempt_id: attempt }
     preparedUploads.set(attempt, failure)
     savePreparedUploads()
     try {
       const initial = await request<UploadInitResponse>('/api/fs/uploads/init', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: operationHeaders(workerScope),
         body: JSON.stringify({ dir, name: file.name, size: file.size, last_modified: file.lastModified, attempt_id: attempt, queued: true }),
       })
       failure.id = initial.operation.id
@@ -487,19 +494,21 @@ export const api = {
   },
 
   startOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: OperationOptions, workerScope?: string) {
-    const headers = new Headers({ 'Content-Type': 'application/json' })
-    if (workerScope) headers.set('X-WebFile-Worker-Scope', workerScope)
+    return this.startOperationRequest({ kind, sources, destination, ...options }, workerScope)
+  },
+
+  startOperationRequest(operation: FileOperationRequest, workerScope?: string) {
     return request<FileOperation>('/api/fs/operations', {
       method: 'POST',
-      headers,
-      body: JSON.stringify({ kind, sources, destination, ...options }),
+      headers: operationHeaders(workerScope),
+      body: JSON.stringify(operation),
     })
   },
 
-  startExtractions(sources: string[], destination: string | null, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean) {
+  startExtractions(sources: string[], destination: string | null, layout: 'separate_directories' | 'here', existingFiles: 'skip' | 'overwrite', deleteArchive: boolean, workerScope?: string) {
     return request<{ operations: FileOperation[] }>('/api/fs/operations', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: operationHeaders(workerScope),
       body: JSON.stringify({
         kind: 'extract',
         sources,

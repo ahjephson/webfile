@@ -164,20 +164,20 @@ async function elevate(password: string) {
   elevationBusy.value = true
   elevationError.value = ''
   const afterElevating = elevationRequest.value?.afterElevating
-  let elevated = false
+  let scope = ''
   try {
     const status = await api.elevate(password)
     applySession(status)
-    elevated = status.authenticated && status.elevated === true
+    if (status.authenticated && status.elevated) scope = status.elevation_expires_at ?? 'elevated'
     elevationVisible.value = false
   } catch (err) {
     elevationError.value = err instanceof Error ? err.message : String(err)
   } finally {
     elevationBusy.value = false
   }
-  if (elevated && afterElevating) {
+  if (scope && afterElevating) {
     await nextTick()
-    if (session.value?.elevated && !sessionExpired.value) afterElevating()
+    if (session.value?.elevated && !sessionExpired.value && (session.value.elevation_expires_at ?? 'elevated') === scope) afterElevating(scope)
   }
 }
 
@@ -257,6 +257,7 @@ function requestElevation(request?: ElevationRequest) {
       :busy="elevationBusy"
       :error="elevationError"
       :reason="elevationRequest?.reason"
+      :retry="elevationRequest?.retry"
       @submit="elevate"
     />
   </main>

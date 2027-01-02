@@ -11,7 +11,7 @@ import { useAppConfirm } from '@/composables/useAppConfirm'
 import { useToast } from 'primevue/usetoast'
 import { api, ApiError, type PreparedUpload } from '@/api/client'
 import { appPath } from '@/base'
-import type { CompressionOptions, FileDetails, FileEntry, FileOperation, SearchRequest } from '@/types/files'
+import type { CompressionOptions, FileDetails, FileEntry, FileOperation, FileOperationRequest, SearchRequest } from '@/types/files'
 import { resolvedTheme, setTheme, themeMode, type ThemeMode } from '@/theme'
 import { defaultPreferences, normalizePreferences, type UserPreferences } from '@/preferences'
 import { isEntryVisible } from '@/utils/entryVisibility'
@@ -303,7 +303,8 @@ let thumbnailBatchRunning = false
 let parentHistoryNavigationPending = false
 let queuedParentNavigations = 0
 let ignoreTouchNavigationUntil = 0
-const pendingElevationTasks = new Map<string, { prompted: boolean }>()
+type TaskElevationBatch = { prompted: boolean; waiting: FileOperationRequest[]; scope?: string; fallback?: FileOperationRequest }
+const pendingElevationTasks = new Map<string, TaskElevationBatch>()
 
 const {
   operations,
@@ -315,6 +316,7 @@ const {
   requestReconciliation,
   update: updateOperation,
   start: startFileOperation,
+  retryElevated,
   startExtractions,
 } = useFileOperations(onOperationTerminal)
 
@@ -1435,37 +1437,37 @@ function openNewFolder(event: MouseEvent) {
 
 async function onNameDialogSubmit(value: string) {
   if (nameBusy.value) return
-  nameBusy.value = true
-  try {
-    let createdPath = ''
-    if (nameDialogMode.value === 'folder') {
-      createdPath = joinPath(currentPath.value, value)
-      await api.mkdir(createdPath)
-    } else if (renameTarget.value) {
-      const source = renameTarget.value.path
-      const containingFolder = source.slice(0, source.lastIndexOf('/')) || '/'
-      await api.rename(source, joinPath(containingFolder, value))
+  const creating = nameDialogMode.value === 'folder'
+  const source = creating ? undefined : renameTarget.value?.path
+  if (!creating && !source) return
+  const folder = source ? source.slice(0, source.lastIndexOf('/')) || '/' : currentPath.value
+  const destination = joinPath(folder, value)
+  async function submit(scope?: string) {
+    nameBusy.value = true
+    try {
+      if (source) await api.rename(source, destination, scope)
+      else await api.mkdir(destination, scope)
       nameDialogVisible.value = false
-      if (searchRequest.value) {
+      if (source && searchRequest.value) {
         clearSelection(); clearFocus()
         await runSearch({ ...searchRequest.value })
         return
       }
+      await refresh(false)
+      if (creating && currentPath.value === folder) {
+        focusedPath.value = destination
+        if (detailsVisible.value) detailsPath.value = destination
+        await nextTick()
+        const index = filteredEntries.value.findIndex(entry => entry.path === destination)
+        if (index >= 0) scrollIndexToTopUnlessAlreadyAtTop(index)
+      }
+    } catch (err) {
+      showError(err, creating ? 'Could not create folder' : 'Could not rename item', scope ? undefined : submit)
+    } finally {
+      nameBusy.value = false
     }
-    nameDialogVisible.value = false
-    await refresh(false)
-    if (createdPath) {
-      focusedPath.value = createdPath
-      if (detailsVisible.value) detailsPath.value = createdPath
-      await nextTick()
-      const index = filteredEntries.value.findIndex(entry => entry.path === createdPath)
-      if (index >= 0) scrollIndexToTopUnlessAlreadyAtTop(index)
-    }
-  } catch (err) {
-    showError(err)
-  } finally {
-    nameBusy.value = false
   }
+  await submit()
 }
 
 function createDocument(name: string) {
@@ -1527,7 +1529,7 @@ async function submitTransfer(destination: string) {
   if (transferBusy.value) return
   transferBusy.value = true
   try {
-    if (await beginOperation(transferMode.value, transferEntries.value.map(entry => entry.path), destination)) destinationVisible.value = false
+    await beginOperation(transferMode.value, transferEntries.value.map(entry => entry.path), destination, undefined, () => { destinationVisible.value = false })
   } finally {
     transferBusy.value = false
   }
@@ -1546,9 +1548,9 @@ function setFileClipboard(mode: TransferMode, items: FileEntry[] = selectedEntri
 async function pasteClipboard() {
   const clipboard = fileClipboard.value
   if (!clipboard || !canPaste.value) return
-  if (await beginOperation(clipboard.mode, clipboard.paths, currentPath.value) && clipboard.mode === 'move') {
-    fileClipboard.value = null
-  }
+  await beginOperation(clipboard.mode, clipboard.paths, currentPath.value, undefined, () => {
+    if (clipboard.mode === 'move' && fileClipboard.value === clipboard) fileClipboard.value = null
+  })
 }
 
 const checkingElevatedTasks = ref(false)
@@ -1622,31 +1624,32 @@ function deleteEntries(items: FileEntry[] = selectedEntries.value) {
     rejectLabel: 'Cancel',
     acceptLabel: 'Delete permanently',
     acceptProps: { severity: 'danger' },
-    accept: async () => {
-      if (!await beginOperation('delete', items.map(item => item.path))) return false
-      clearSelection()
-    },
+    accept: () => beginOperation('delete', items.map(item => item.path), undefined, undefined, clearSelection),
   })
 }
 
-async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'archive' | 'compress' | 'calculate_size', sources: string[], destination?: string, options?: CompressionOptions) {
-  try {
-    const { copy_chunk_mib, skip_missing_sources } = userPreferences.value
-    const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
-      : options ? { compression: options } : undefined
-    watchTaskPermissions([await startFileOperation(kind, sources, destination, operationOptions)])
-    if (kind !== 'calculate_size') workspace.signalTaskAdded()
-    return true
-  } catch (err) {
-    if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
-    showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`)
-    return false
+async function beginOperation(kind: FileOperationRequest['kind'], sources: string[], destination?: string, options?: CompressionOptions, onStarted?: () => void) {
+  const { copy_chunk_mib, skip_missing_sources } = userPreferences.value
+  const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
+    : options ? { compression: { ...options } } : undefined
+  const request: FileOperationRequest = { kind, sources: [...sources], destination, ...operationOptions }
+  async function submit(scope?: string) {
+    try {
+      if (scope) await retryElevated(request, scope)
+      else watchTaskPermissions([await startFileOperation(kind, request.sources, destination, operationOptions)], options?.password ? request : undefined)
+      if (kind !== 'calculate_size') workspace.signalTaskAdded()
+      onStarted?.()
+      return true
+    } catch (err) {
+      return showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`, scope ? undefined : submit)
+    }
   }
+  return submit()
 }
 
-function watchTaskPermissions(started: FileOperation[]) {
+function watchTaskPermissions(started: FileOperation[], fallback?: FileOperationRequest) {
   if (!canRequestElevation.value) return
-  const batch = { prompted: false }
+  const batch: TaskElevationBatch = { prompted: false, waiting: [], fallback }
   for (const operation of started) {
     // A fast failure can arrive over the socket before the start response.
     const current = operations.value.find(task => task.id === operation.id) ?? operation
@@ -1655,12 +1658,31 @@ function watchTaskPermissions(started: FileOperation[]) {
   }
 }
 
-function offerTaskElevation(operation: FileOperation, batch: { prompted: boolean }) {
-  if (batch.prompted || !canRequestElevation.value) return
-  const request = taskElevationRequest(operation)
-  if (!request) return
+function offerTaskElevation(operation: FileOperation, batch: TaskElevationBatch) {
+  const recipe = operation.elevation_retry ?? batch.fallback
+  const continueBatch = recipe ? (scope: string) => {
+    batch.scope = scope
+    for (const waiting of batch.waiting.splice(0)) void retryPermissionTask(waiting, scope)
+  } : undefined
+  const request = taskElevationRequest(operation, continueBatch)
+  if (!request || (!batch.scope && !canRequestElevation.value)) return
+  if (recipe && batch.scope) {
+    void retryPermissionTask(recipe, batch.scope)
+    return
+  }
+  if (recipe) batch.waiting.push(recipe)
+  if (batch.prompted) return
   batch.prompted = true
   emit('requestElevation', request)
+}
+
+async function retryPermissionTask(request: FileOperationRequest, scope: string) {
+  try {
+    await retryElevated(request, scope)
+    if (request.kind !== 'calculate_size') workspace.signalTaskAdded()
+  } catch (err) {
+    showError(err, `Could not retry ${request.kind.replaceAll('_', ' ')}`)
+  }
 }
 
 async function download(item: FileEntry) {
@@ -1686,7 +1708,7 @@ async function compressSelection(filename: string, options: CompressionOptions) 
   const destination = joinPath(selection.directory, filename)
   compressionBusy.value = true
   try {
-    if (await beginOperation('compress', selection.sources, destination, options)) compression.value = null
+    await beginOperation('compress', selection.sources, destination, options, () => { compression.value = null })
   } finally {
     compressionBusy.value = false
   }
@@ -1696,19 +1718,7 @@ async function prepareExtraction(destination: string | null) {
   if (extractBusy.value || extractTargets.value.length === 0) return
   extractBusy.value = true
   try {
-    const started = await startExtractions(
-      extractTargets.value.map(entry => entry.path),
-      destination,
-      'separate_directories',
-      userPreferences.value.extract_existing_files,
-      userPreferences.value.extract_delete_archive,
-    )
-    watchTaskPermissions(started)
-    workspace.signalTaskAdded()
-    clearSelection()
-    extractVisible.value = false
-  } catch (err) {
-    showError(err, 'Could not start extraction')
+    await queueExtractions(extractTargets.value, destination, 'separate_directories', () => { extractVisible.value = false })
   } finally {
     extractBusy.value = false
   }
@@ -1720,14 +1730,24 @@ function openExtract(entries: FileEntry[]) {
 }
 
 async function extractHere(entries: FileEntry[]) {
-  try {
-    const started = await startExtractions(uniqueArchives(entries).map(entry => entry.path), viewingSearch.value ? null : currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
-    watchTaskPermissions(started)
-    workspace.signalTaskAdded()
-    clearSelection()
-  } catch (err) {
-    showError(err, 'Could not start extraction')
+  await queueExtractions(entries, viewingSearch.value ? null : currentPath.value, 'here')
+}
+
+async function queueExtractions(entries: FileEntry[], destination: string | null, layout: 'separate_directories' | 'here', onStarted?: () => void) {
+  const sources = uniqueArchives(entries).map(entry => entry.path)
+  const { extract_existing_files, extract_delete_archive } = userPreferences.value
+  async function submit(scope?: string) {
+    try {
+      const started = await startExtractions(sources, destination, layout, extract_existing_files, extract_delete_archive, scope)
+      if (!scope) watchTaskPermissions(started)
+      workspace.signalTaskAdded()
+      clearSelection()
+      onStarted?.()
+    } catch (err) {
+      showError(err, 'Could not start extraction', scope ? undefined : submit)
+    }
   }
+  await submit()
 }
 
 function uniqueArchives(entries: FileEntry[]): FileEntry[] {
@@ -1751,19 +1771,44 @@ async function uploadFiles(event: Event) {
   await uploadFileList(files, currentPath.value)
 }
 
-async function uploadFileList(files: File[], destination: string) {
+async function uploadFileList(files: File[], destination: string, scope?: string) {
+  const waiting = new Set<File>()
+  let prompted = false
+  let retryScope: string | undefined
+  function uploadError(err: unknown, file: File) {
+    const summary = `Could not upload ${file.name}`
+    if (!scope && isFilesystemPermissionError(err)) {
+      if (retryScope) {
+        void uploadFileList([file], destination, retryScope)
+        return
+      }
+      if (canRequestElevation.value) {
+        waiting.add(file)
+        if (!prompted) {
+          prompted = showError(err, summary, elevatedScope => {
+            retryScope = elevatedScope
+            const retry = [...waiting]
+            waiting.clear()
+            void uploadFileList(retry, destination, elevatedScope)
+          })
+          return
+        }
+      }
+    }
+    showError(err, summary)
+  }
   uploadBatchFolders.set(destination, (uploadBatchFolders.get(destination) ?? 0) + 1)
   try {
     const queued: Array<{ file: File; prepared: PreparedUpload }> = []
     for (const file of files) {
       try {
-        const prepared = await api.queueUpload(destination, file)
+        const prepared = await api.queueUpload(destination, file, scope)
         queued.push({ file, prepared })
         updateOperation(prepared.operation)
         workspace.signalTaskAdded()
       } catch (err) {
         await loadOperations()
-        showError(err, `Could not upload ${file.name}`)
+        uploadError(err, file)
       }
     }
     await Promise.all(queued.map(({ file, prepared }) => workspace.enqueueUpload(async () => {
@@ -1780,7 +1825,7 @@ async function uploadFileList(files: File[], destination: string) {
         if (latest && ['cancelled', 'cancelling'].includes(latest.state)) return
         // The task update and the upload response can report the same failure in either order.
         const attempt = prepared.operation.attempt_id ?? prepared.attempt
-        if (workspace.claimUploadFailureNotice(attempt, messageOf(err))) showError(err, `Could not upload ${file.name}`)
+        if (workspace.claimUploadFailureNotice(attempt, messageOf(err)) || isFilesystemPermissionError(err)) uploadError(err, file)
       }
     })))
   } finally {
@@ -2093,11 +2138,15 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-function showError(err: unknown, summary = 'Operation failed') {
+function showError(err: unknown, summary = 'Operation failed', retry?: (scope: string) => unknown) {
   toast.add({ severity: 'error', summary, detail: messageOf(err), life: 5000 })
-  if (isActive.value && canRequestElevation.value && isFilesystemPermissionError(err)) {
-    emit('requestElevation', { reason: 'The operation was denied. Review the affected items before trying again.' })
+  if (err instanceof ApiError && err.code === 'worker_scope_changed') emit('refreshSession')
+  if (retry && isActive.value && canRequestElevation.value && isFilesystemPermissionError(err)) {
+    emit('requestElevation', { reason: `${summary}. Elevate to retry with the same selection and settings.`, retry: true,
+      afterElevating: scope => { if (!explorerDisposed) void retry(scope) } })
+    return true
   }
+  return false
 }
 
 </script>

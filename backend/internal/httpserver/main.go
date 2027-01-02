@@ -251,8 +251,7 @@ func (s *MainServer) proxyFilesystem(w http.ResponseWriter, r *http.Request) {
 	state, elevated := s.elevationForRequest(r)
 	scope := r.Header.Get("X-WebFile-Worker-Scope")
 	path := r.URL.Path
-	scopedOperation := path == "/api/fs/operations" && r.Method == http.MethodPost && scope != ""
-	if s.opts.AuthMode != "none" && (scopedOperation || strings.HasPrefix(path, "/api/fs/jobs/") ||
+	if s.opts.AuthMode != "none" && (scope != "" || strings.HasPrefix(path, "/api/fs/jobs/") ||
 		path == "/api/fs/thumbnails/failures" || strings.HasPrefix(path, "/api/fs/thumbnails/failures/") ||
 		path == "/api/fs/thumbnails/jobs" || strings.HasPrefix(path, "/api/fs/thumbnails/jobs/")) {
 		expected := "normal"

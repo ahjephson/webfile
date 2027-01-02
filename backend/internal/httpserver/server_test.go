@@ -365,8 +365,53 @@ func TestLockedFolderAndPartialDeleteExposeFilesystemPermissionCode(t *testing.T
 		t.Fatal(err)
 	}
 	server.ops = reopened
-	if task, ok := reopened.Get(accepted.ID); !ok || task.ErrorCode != clienterror.FilesystemPermissionDenied || task.ItemsDone != 1 {
+	task, ok := reopened.Get(accepted.ID)
+	if !ok || task.ErrorCode != clienterror.FilesystemPermissionDenied || task.ItemsDone != 1 {
 		t.Fatalf("permission failure was lost from history: %+v", task)
+	}
+	var retry operationRequest
+	if err := json.Unmarshal(task.ElevationRetry, &retry); err != nil {
+		t.Fatal(err)
+	}
+	if retry.Kind != "delete" || len(retry.Sources) != 1 || retry.Sources[0] != "/Files/parent" || !retry.SkipMissing {
+		t.Fatalf("unexpected retry request: %+v", retry)
+	}
+	// Stand in for the elevated worker's access, with a replacement at the
+	// already-completed path. The retry must leave that replacement alone.
+	if err := os.Chmod(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(first, []byte("replacement"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retryUpdates, stop := reopened.Subscribe()
+	defer stop()
+	response = httptest.NewRecorder()
+	server.startOperation(response, httptest.NewRequest(http.MethodPost, "/api/fs/operations", bytes.NewReader(task.ElevationRetry)))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("retry returned %d: %s", response.Code, response.Body.String())
+	}
+	var resumed operations.Operation
+	if err := json.Unmarshal(response.Body.Bytes(), &resumed); err != nil {
+		t.Fatal(err)
+	}
+	retryDeadline := time.After(3 * time.Second)
+	for {
+		select {
+		case update := <-retryUpdates:
+			if update.ID != resumed.ID || update.State != operations.StateCompleted {
+				continue
+			}
+			if _, err := os.Stat(child); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected remaining items to be removed: %v", err)
+			}
+			if data, err := os.ReadFile(first); err != nil || string(data) != "replacement" {
+				t.Fatalf("retry changed an already-completed target: %q, %v", data, err)
+			}
+			return
+		case <-retryDeadline:
+			t.Fatal("delete retry did not complete")
+		}
 	}
 }
 

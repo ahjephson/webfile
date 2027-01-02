@@ -13,7 +13,7 @@ import { useTaskNotifications } from '@/composables/useTaskNotifications'
 import type { ConflictDecision, FileOperation, JobHistoryRef, VideoThumbnailJob } from '@/types/files'
 import { downloadURL } from '@/utils/download'
 import { isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
-import type { ElevationRequest } from '@/utils/elevation'
+import { taskElevationRequest, type ElevationRequest } from '@/utils/elevation'
 
 const props = defineProps<{ username: string; elevated: boolean; workerScope: string; canElevate: boolean }>()
 const emit = defineEmits<{ refreshSession: []; requestElevation: [request: ElevationRequest] }>()
@@ -31,12 +31,26 @@ const {
   activeFileTasks,
   load: loadOperations,
   update: updateOperation,
+  retryElevated,
   reorder: reorderFileOperation,
   undo: undoFileOperation,
   clearHistory: clearFinishedOperations,
   removeHistory: removeFinishedOperation,
   forgetRemovedJobHistory,
 } = useFileOperations(onOperationTerminal)
+
+function requestTaskElevation(operation: FileOperation) {
+  const recipe = operation.elevation_retry
+  const request = taskElevationRequest(operation, recipe ? async scope => {
+    try {
+      await retryElevated(recipe, scope)
+      if (recipe.kind !== 'calculate_size') workspace.signalTaskAdded()
+    } catch (err) {
+      showError(err, 'Could not retry task')
+    }
+  } : undefined)
+  if (request) emit('requestElevation', request)
+}
 
 const extractPasswordVisible = ref(false)
 const extractPasswordOperationId = ref('')
@@ -382,7 +396,7 @@ function operationLabel(value: string) {
     :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
     :worker-scope="workerScope" :current-path="activePane?.path.value ?? '/'" :show-hidden="activePane?.showHidden.value ?? false"
     :hide-inaccessible="workspace.preferences.value?.hide_inaccessible ?? false"
-    :can-elevate="canElevate" @request-elevation="emit('requestElevation', $event)"
+    :can-elevate="canElevate" @request-elevation="requestTaskElevation"
     @job-started="updateOperation" @management-changed="workspace.refreshPaneListings" @refresh-session="emit('refreshSession')"
     @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
     @pause-job="toggleOperationPause" @pause-thumbnail="toggleThumbnailPause"

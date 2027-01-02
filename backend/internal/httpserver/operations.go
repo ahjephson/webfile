@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"webfile/internal/archive"
+	"webfile/internal/clienterror"
 	"webfile/internal/filesystem"
 	"webfile/internal/operations"
 )
@@ -32,6 +33,39 @@ type operationRequest struct {
 	ExistingFiles       string                     `json:"existing_files,omitempty"`
 	DeleteArchive       bool                       `json:"delete_archive,omitempty"`
 	Compression         archive.CompressionOptions `json:"compression,omitempty"`
+}
+
+func withOperationRetry(err error, req operationRequest) error {
+	if clienterror.Code(err) != clienterror.FilesystemPermissionDenied || len(req.Sources) == 0 || req.Compression.Password != "" {
+		return err
+	}
+	data, marshalErr := json.Marshal(req)
+	if marshalErr != nil {
+		return err
+	}
+	return operations.WithElevationRetry(err, data)
+}
+
+func withDeleteRetry(err error, req operationRequest, completed int) error {
+	if clienterror.Code(err) != clienterror.FilesystemPermissionDenied {
+		return err
+	}
+	removed := make(map[string]bool, completed)
+	for _, source := range req.Sources[:completed] {
+		removed[filesystem.CleanVirtual(source)] = true
+	}
+	remaining := make([]string, 0, len(req.Sources)-completed)
+	for _, source := range req.Sources[completed:] {
+		candidate := filesystem.CleanVirtual(source)
+		for !removed[candidate] && candidate != "/" {
+			candidate = path.Dir(candidate)
+		}
+		if !removed[candidate] {
+			remaining = append(remaining, source)
+		}
+	}
+	req.Sources, req.SkipMissing = remaining, true
+	return withOperationRetry(err, req)
 }
 
 func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +203,11 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				return reporter.SetUndo(plan, reason)
 			}
 			transfer.DiscardUndo()
+			if clienterror.Code(err) == clienterror.FilesystemPermissionDenied {
+				retry := req
+				retry.Sources = transfer.RemainingSources()
+				return withOperationRetry(err, retry)
+			}
 			return err
 		}
 		options := operations.TaskOptions{
@@ -204,8 +243,11 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 			countValid := true
 			for index, source := range req.Sources {
 				count, err := s.files.CountDeleteEntries(ctx, source)
+				if req.SkipMissing && errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
 				if err != nil {
-					return err
+					return withDeleteRetry(err, req, 0)
 				}
 				counts[index] = count
 				total += count
@@ -217,7 +259,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				message := "Deleting " + path.Base(filesystem.CleanVirtual(source))
 				before := deleted
 				countedTotal := total
-				if err := s.files.DeleteWithProgress(ctx, source, func(count int64) {
+				err := s.files.DeleteWithProgress(ctx, source, func(count int64) {
 					deleted = before + count
 					// If concurrent changes invalidate the snapshot, keep reporting
 					// actual removals without claiming a percentage we no longer know.
@@ -229,8 +271,9 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 					reporter.Report(operations.ProgressUpdate{Phase: "deleting", Message: message,
 						ProgressDone: deleted, ProgressTotal: progressTotal, ProgressUnit: operations.ProgressUnitItems,
 						ItemsDone: deleted, ItemsTotal: progressTotal})
-				}); err != nil {
-					return err
+				})
+				if err != nil && !(req.SkipMissing && errors.Is(err, fs.ErrNotExist)) {
+					return withDeleteRetry(err, req, index)
 				}
 				// Reconcile disappeared entries and overlapping selections before
 				// proceeding to the next source; completion uses actual removals.
@@ -337,6 +380,9 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				})
 			}, reporter.BeginPublishing)
 			if err != nil {
+				if options.Password == "" {
+					return withOperationRetry(err, req)
+				}
 				return err
 			}
 			s.files.InvalidateFolderSizes(destination)
@@ -372,7 +418,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				if details.ScanReport.CacheWriteFailed {
 					reporter.Report(operations.ProgressUpdate{Phase: "saving_cache", Message: "Saving folder size"})
 				}
-				return err
+				return withOperationRetry(err, req)
 			}
 			message := filesystem.FormatBytes(details.Size)
 			if details.SizeIncomplete {
@@ -423,7 +469,7 @@ func (s *Server) startOperation(w http.ResponseWriter, r *http.Request) {
 				})
 			})
 			if err != nil {
-				return err
+				return withOperationRetry(err, req)
 			}
 			if err := os.Rename(partialPath, completedPath); err != nil {
 				return fmt.Errorf("publish archive: %w", err)
@@ -555,7 +601,8 @@ func (s *Server) startExtractOperation(source, destination string, policy archiv
 			})
 			s.invalidateDestination(destination)
 		}
-		return err
+		return withOperationRetry(err, operationRequest{Kind: "extract", Sources: []string{source}, Destination: destination,
+			ExistingFiles: string(policy), DeleteArchive: deleteArchive})
 	})
 }
 

@@ -64,6 +64,7 @@ type Operation struct {
 	Message        string          `json:"message,omitempty"`
 	Error          string          `json:"error,omitempty"`
 	ErrorCode      string          `json:"error_code,omitempty"`
+	ElevationRetry json.RawMessage `json:"elevation_retry,omitempty"`
 	Diagnostics    []Diagnostic    `json:"diagnostics,omitempty"`
 	ProgressDone   int64           `json:"progress_done"`
 	ProgressTotal  int64           `json:"progress_total"`
@@ -594,6 +595,7 @@ func (m *Manager) upsertExternalLocked(id, kind string, sources []string, destin
 	op.ItemsDone, op.ItemsTotal = itemsDone, itemsTotal
 	op.Message, op.Error = message, clienterror.Stored(errText)
 	op.ErrorCode = ""
+	op.ElevationRetry = nil
 	op.advanceUpdatedAt(now)
 	op.Cancellable = rec.cancel != nil && activeState(state)
 	op.FinishedAt = nil
@@ -1184,6 +1186,7 @@ func cloneOperation(op Operation) Operation {
 	out.UpcomingFolderChecks = slices.Clone(op.UpcomingFolderChecks)
 	out.UndoData = append(json.RawMessage(nil), op.UndoData...)
 	out.Input = append(json.RawMessage(nil), op.Input...)
+	out.ElevationRetry = slices.Clone(op.ElevationRetry)
 	out.Sources = append([]string(nil), op.Sources...)
 	out.SkippedSources = append([]string(nil), op.SkippedSources...)
 	out.Diagnostics = append([]Diagnostic(nil), op.Diagnostics...)

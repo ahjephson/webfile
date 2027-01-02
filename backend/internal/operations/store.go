@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"webfile/internal/clienterror"
 )
 
 const taskSchema = `
@@ -376,6 +378,13 @@ ON CONFLICT(id) DO UPDATE SET
 	if err != nil {
 		return err
 	}
+	if len(operation.ElevationRetry) > 0 {
+		if _, err := tx.Exec(`INSERT INTO task_checkpoints(task_id,name,value_json,updated_at)
+VALUES(?,'elevation_retry',?,?) ON CONFLICT(task_id,name) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`,
+			operation.ID, string(operation.ElevationRetry), formatTime(operation.UpdatedAt)); err != nil {
+			return err
+		}
+	}
 	if operation.FolderCheck != nil {
 		data, err := json.Marshal(operation.FolderCheck)
 		if err != nil {
@@ -479,10 +488,11 @@ func (s *Store) listContext(ctx context.Context, tail string, limit int) ([]Oper
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, kind, sources_json, destination, state, phase, message, error,
        progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
-       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json, COALESCE(folder_check.value_json,'null'), error_code
+       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json, COALESCE(folder_check.value_json,'null'), error_code, COALESCE(elevation_retry.value_json,'')
 FROM tasks LEFT JOIN task_checkpoints checkpoint ON tasks.id=checkpoint.task_id AND checkpoint.name='input'
 LEFT JOIN task_checkpoints undo_checkpoint ON tasks.id=undo_checkpoint.task_id AND undo_checkpoint.name='undo'
 LEFT JOIN task_checkpoints folder_check ON tasks.id=folder_check.task_id AND folder_check.name='folder_check'
+LEFT JOIN task_checkpoints elevation_retry ON tasks.id=elevation_retry.task_id AND elevation_retry.name='elevation_retry'
 `+tail, limit)
 	if err != nil {
 		return nil, err
@@ -500,16 +510,20 @@ LEFT JOIN task_checkpoints folder_check ON tasks.id=folder_check.task_id AND fol
 		var undoJSON string
 		var diagnosticsJSON string
 		var folderCheckJSON string
+		var elevationRetry string
 		if err := rows.Scan(
 			&operation.ID, &operation.Kind, &sources, &operation.Destination, &state, &operation.Phase,
 			&operation.Message, &operation.Error, &operation.ProgressDone, &operation.ProgressTotal,
 			&operation.ProgressUnit, &operation.BytesDone, &operation.BytesTotal,
 			&operation.ItemsDone, &operation.ItemsTotal, &operation.QueuePosition, &operation.Cancellable, &operation.CleanupPolicy,
-			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON, &folderCheckJSON, &operation.ErrorCode,
+			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON, &folderCheckJSON, &operation.ErrorCode, &elevationRetry,
 		); err != nil {
 			return nil, err
 		}
 		operation.State = State(state)
+		if operation.ErrorCode == clienterror.FilesystemPermissionDenied && json.Valid([]byte(elevationRetry)) {
+			operation.ElevationRetry = json.RawMessage(elevationRetry)
+		}
 		if err := json.Unmarshal([]byte(folderCheckJSON), &operation.FolderCheck); err != nil {
 			return nil, err
 		}
