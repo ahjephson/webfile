@@ -38,6 +38,7 @@ function submit() {
   <Dialog
     :busy="props.busy"
     :visible="props.visible"
+    :animate="false"
     modal
     header="Elevate access"
     :style="{ width: 'min(28rem, 94vw)' }"

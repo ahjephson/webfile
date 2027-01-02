@@ -5,8 +5,9 @@ import type { DialogProps } from 'primevue/dialog'
 import { useOverlayFocus } from '@/utils/modalFocus'
 
 defineOptions({ inheritAttrs: false })
-const props = withDefaults(defineProps<Pick<DialogProps, 'visible' | 'header' | 'modal' | 'closable'> & { busy?: boolean; confirmation?: boolean }>(), {
+const props = withDefaults(defineProps<Pick<DialogProps, 'visible' | 'header' | 'modal' | 'closable'> & { busy?: boolean; confirmation?: boolean; animate?: boolean }>(), {
   closable: true,
+  animate: true,
 })
 const emit = defineEmits<{ 'update:visible': [value: boolean] }>()
 const attrs = useAttrs()
@@ -70,7 +71,7 @@ function keydown(event: KeyboardEvent) {
 <template>
   <PrimeDialog ref="dialog" v-bind="attrs" :visible="visible" :header="header" :modal="modal"
     :closable="closable && !busy" :close-on-escape="false" :dismissable-mask="false" block-scroll
-    :pt="{ transition: { onAfterEnter: focusContent }, root: { onKeydownCapture: escape, onKeydown: keydown, 'aria-busy': !!busy } }"
+    :pt="{ transition: { css: animate, onAfterEnter: focusContent }, root: { onKeydownCapture: escape, onKeydown: keydown, 'aria-busy': !!busy } }"
     @show="rememberOpener" @after-hide="restoreFocus"
     @update:visible="closable && !busy && emit('update:visible', $event)">
     <template v-for="(_, name) in $slots" #[name]="slotProps"><slot :name="name" v-bind="slotProps ?? {}" /></template>
