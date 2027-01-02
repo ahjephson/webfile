@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     phase TEXT NOT NULL,
     message TEXT NOT NULL,
     error TEXT NOT NULL,
+    error_code TEXT NOT NULL DEFAULT '',
     progress_done INTEGER NOT NULL DEFAULT 0,
     progress_total INTEGER NOT NULL DEFAULT 0,
     progress_unit TEXT NOT NULL DEFAULT '',
@@ -265,6 +266,7 @@ func ensureTaskColumns(db *sql.DB) error {
 		"paused":               "INTEGER NOT NULL DEFAULT 0",
 		"skipped_sources_json": "TEXT NOT NULL DEFAULT '[]'",
 		"diagnostics_json":     "TEXT NOT NULL DEFAULT '[]'",
+		"error_code":           "TEXT NOT NULL DEFAULT ''",
 	} {
 		if !columns[name] {
 			if _, err := db.Exec("ALTER TABLE tasks ADD COLUMN " + name + " " + definition); err != nil {
@@ -325,8 +327,8 @@ func (s *Store) upsert(operation Operation, recordEvent bool, undoOwner *string)
 INSERT INTO tasks (
     id, kind, sources_json, destination, state, phase, message, error,
     progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
-    cleanup_policy, cleanup_error, started_at, updated_at, finished_at, paused, skipped_sources_json, diagnostics_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    cleanup_policy, cleanup_error, started_at, updated_at, finished_at, paused, skipped_sources_json, diagnostics_json, error_code
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     kind = excluded.kind,
     sources_json = excluded.sources_json,
@@ -337,6 +339,7 @@ ON CONFLICT(id) DO UPDATE SET
     phase = excluded.phase,
     message = excluded.message,
     error = excluded.error,
+    error_code = excluded.error_code,
     progress_done = excluded.progress_done,
     progress_total = excluded.progress_total,
     progress_unit = excluded.progress_unit,
@@ -355,7 +358,7 @@ ON CONFLICT(id) DO UPDATE SET
 		operation.Message, operation.Error, operation.ProgressDone, operation.ProgressTotal, operation.ProgressUnit,
 		operation.BytesDone, operation.BytesTotal, operation.ItemsDone, operation.ItemsTotal, operation.QueuePosition,
 		operation.Cancellable, operation.CleanupPolicy, operation.CleanupError,
-		formatTime(operation.StartedAt), formatTime(operation.UpdatedAt), finished, operation.Paused, string(skippedSources), string(diagnostics))
+		formatTime(operation.StartedAt), formatTime(operation.UpdatedAt), finished, operation.Paused, string(skippedSources), string(diagnostics), operation.ErrorCode)
 	if err != nil {
 		return err
 	}
@@ -476,7 +479,7 @@ func (s *Store) listContext(ctx context.Context, tail string, limit int) ([]Oper
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, kind, sources_json, destination, state, phase, message, error,
        progress_done, progress_total, progress_unit, bytes_done, bytes_total, items_done, items_total, queue_position, cancellable,
-       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json, COALESCE(folder_check.value_json,'null')
+       cleanup_policy, cleanup_error, started_at, tasks.updated_at, finished_at, COALESCE(checkpoint.value_json,''), paused, COALESCE(undo_checkpoint.value_json,'{}'), skipped_sources_json, diagnostics_json, COALESCE(folder_check.value_json,'null'), error_code
 FROM tasks LEFT JOIN task_checkpoints checkpoint ON tasks.id=checkpoint.task_id AND checkpoint.name='input'
 LEFT JOIN task_checkpoints undo_checkpoint ON tasks.id=undo_checkpoint.task_id AND undo_checkpoint.name='undo'
 LEFT JOIN task_checkpoints folder_check ON tasks.id=folder_check.task_id AND folder_check.name='folder_check'
@@ -502,7 +505,7 @@ LEFT JOIN task_checkpoints folder_check ON tasks.id=folder_check.task_id AND fol
 			&operation.Message, &operation.Error, &operation.ProgressDone, &operation.ProgressTotal,
 			&operation.ProgressUnit, &operation.BytesDone, &operation.BytesTotal,
 			&operation.ItemsDone, &operation.ItemsTotal, &operation.QueuePosition, &operation.Cancellable, &operation.CleanupPolicy,
-			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON, &folderCheckJSON,
+			&operation.CleanupError, &startedAt, &updatedAt, &finishedAt, &input, &operation.Paused, &undoJSON, &skippedSources, &diagnosticsJSON, &folderCheckJSON, &operation.ErrorCode,
 		); err != nil {
 			return nil, err
 		}

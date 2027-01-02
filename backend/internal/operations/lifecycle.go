@@ -132,6 +132,7 @@ func (m *Manager) execute(ctx context.Context, id, kind string, run RunFunc, ear
 			rec.op.Phase = "failed"
 			slog.Error("task failed", "id", id, "kind", kind, "err", err)
 			rec.op.Error = clienterror.Text(err)
+			rec.op.ErrorCode = clienterror.Code(err)
 		default:
 			rec.op.State = StateCompleted
 			rec.op.Phase = "completed"

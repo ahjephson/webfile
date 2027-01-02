@@ -11,6 +11,8 @@ import (
 
 type Message string
 
+const FilesystemPermissionDenied = "filesystem_permission_denied"
+
 const (
 	Unknown                   Message = "The operation could not be completed. Please try again or contact your administrator."
 	NotFound                  Message = "The file or folder no longer exists."
@@ -66,6 +68,15 @@ func New(text string, message Message) error { return &diagnostic{text: text, me
 // Wrap adds a public summary while preserving the typed cause.
 func Wrap(err error, message Message) error {
 	return &diagnostic{text: err.Error(), message: message, cause: err}
+}
+
+// Code identifies kernel access denials without treating application policy
+// refusals or errors requiring recovery as candidates for elevation.
+func Code(err error) string {
+	if (errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)) && Text(err) == string(Permission) {
+		return FilesystemPermissionDenied
+	}
+	return ""
 }
 
 func Text(err error) string {

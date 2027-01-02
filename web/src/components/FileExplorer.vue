@@ -18,6 +18,7 @@ import { isEntryVisible } from '@/utils/entryVisibility'
 import { hasOpenModal } from '@/utils/modalFocus'
 import { fileVisualForPath } from '@/utils/fileVisual'
 import { downloadURL } from '@/utils/download'
+import { isFilesystemPermissionError, taskElevationRequest, type ElevationRequest } from '@/utils/elevation'
 import { sortEntries, type SortField, type SortDirection } from '@/utils/sorting'
 import { isArchiveName, firstArchiveVolume } from '@/utils/archives'
 import type { ListingScrollPosition } from '@/utils/listingScroll'
@@ -65,6 +66,7 @@ const props = defineProps<{
 const workspace = useExplorerWorkspace()
 const isPrimary = props.paneId === 'left'
 const isActive = computed(() => workspace.activePane.value === props.paneId)
+const canRequestElevation = computed(() => props.elevationAvailable && !props.elevated && !props.sessionExpired)
 const currentFolderSelected = ref(false)
 const otherPane = computed(() => workspace.panes.get(props.paneId === 'left' ? 'right' : 'left'))
 const otherPath = computed(() => workspace.split.value ? otherPane.value?.path.value ?? '' : '')
@@ -72,7 +74,7 @@ function activatePane() { workspace.activePane.value = props.paneId }
 
 const emit = defineEmits<{
   logout: []
-  requestElevation: []
+  requestElevation: [request?: ElevationRequest]
   refreshSession: []
   connectionLost: []
 }>()
@@ -106,6 +108,7 @@ let loadedDirectoryElevated = props.elevated
 let listingShareable = false
 const loading = ref(false)
 const error = ref('')
+const directoryAccessDenied = ref(false)
 const search = ref('')
 const filterVisible = ref(false)
 const recursiveSearchVisible = ref(false)
@@ -300,6 +303,7 @@ let thumbnailBatchRunning = false
 let parentHistoryNavigationPending = false
 let queuedParentNavigations = 0
 let ignoreTouchNavigationUntil = 0
+const pendingElevationTasks = new Map<string, { prompted: boolean }>()
 
 const {
   operations,
@@ -473,8 +477,8 @@ const contextItems = computed(() => {
   const result: Array<{ label?: string; icon?: string; command?: () => void; separator?: boolean; disabled?: boolean }> = []
 
   if (one) {
-    if (!canOpenEntry(one) && props.elevationAvailable && !props.elevated) {
-      result.push({ label: 'Elevate access…', icon: 'pi pi-shield', command: () => emit('requestElevation') })
+    if (!canOpenEntry(one) && canRequestElevation.value) {
+      result.push({ label: 'Elevate access…', icon: 'pi pi-shield', command: () => requestElevatedOpen(one) })
       result.push({ separator: true })
     }
     result.push({ label: 'Open', icon: one.is_dir ? 'pi pi-folder-open' : 'pi pi-file-edit', disabled: !canOpenEntry(one), command: () => openEntry(one) })
@@ -626,7 +630,7 @@ onMounted(async () => {
   const loaded = await initialFolderLoad
   if (explorerDisposed || initialHashRequest !== hashFileRequest || initialPath !== currentPath.value) return
   const fallbackPath = singleRootPath.value || '/'
-  if (!loaded && initialPath !== fallbackPath) {
+  if (!loaded && initialPath !== fallbackPath && !(directoryAccessDenied.value && canRequestElevation.value)) {
     clearSessionPath()
     navigateTo(fallbackPath, true)
   } else {
@@ -987,6 +991,7 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
   sizeRefreshPoll = null
   if (showSpinner) loading.value = true
   error.value = ''
+  directoryAccessDenied.value = false
   let returnedFolder = ''
   try {
     const shared = reuseListing ? otherPane.value?.snapshot() : null
@@ -1030,7 +1035,10 @@ async function loadDirectory(request: number, requestedPath: string, showSpinner
     return true
   } catch (err) {
     if (request !== refreshRequest) return waitForLatestDirectoryRefresh(requestedPath)
-    if (!explorerDisposed && requestedPath === currentPath.value) error.value = messageOf(err)
+    if (!explorerDisposed && requestedPath === currentPath.value) {
+      error.value = messageOf(err)
+      directoryAccessDenied.value = isFilesystemPermissionError(err)
+    }
     return false
   } finally {
     if (request === refreshRequest) {
@@ -1125,6 +1133,11 @@ function navigateBreadcrumb(path: string) {
 }
 
 function onOperationTerminal(operation: FileOperation) {
+  const batch = pendingElevationTasks.get(operation.id)
+  if (batch) {
+    pendingElevationTasks.delete(operation.id)
+    offerTaskElevation(operation, batch)
+  }
   if (!props.paneVisible) return
   const folder = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
   const paths = [...(operation.sources ?? []), operation.destination].filter((path): path is string => Boolean(path))
@@ -1165,12 +1178,25 @@ function canOpenEntry(entry: FileEntry) {
   return entry.is_dir ? entry.can_navigate !== false : entry.can_read !== false
 }
 
+function requestElevatedOpen(entry: FileEntry) {
+  if (!canRequestElevation.value) return
+  const directory = currentPath.value
+  emit('requestElevation', {
+    reason: `You need additional access to open “${entry.name}”.`,
+    afterElevating: () => {
+      if (explorerDisposed || !isActive.value || !props.paneVisible || currentPath.value !== directory) return
+      if (entry.is_dir) navigateTo(entry.path)
+      else void openFile(entry.path, true)
+    },
+  })
+}
+
 async function openEntry(entry: FileEntry, input: 'mouse' | 'touch' = 'mouse') {
   if (input === 'touch') {
     if (Date.now() < ignoreTouchNavigationUntil) return
     ignoreTouchNavigationUntil = Date.now() + 600
   }
-  if (!canOpenEntry(entry)) return
+  if (!canOpenEntry(entry)) { requestElevatedOpen(entry); return }
   if (entry.is_dir) {
     navigateTo(entry.path)
     return
@@ -1608,7 +1634,7 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
     const { copy_chunk_mib, skip_missing_sources } = userPreferences.value
     const operationOptions = kind === 'copy' || kind === 'move' ? { copy_chunk_mib, skip_missing_sources }
       : options ? { compression: options } : undefined
-    await startFileOperation(kind, sources, destination, operationOptions)
+    watchTaskPermissions([await startFileOperation(kind, sources, destination, operationOptions)])
     if (kind !== 'calculate_size') workspace.signalTaskAdded()
     return true
   } catch (err) {
@@ -1616,6 +1642,25 @@ async function beginOperation(kind: 'copy' | 'move' | 'delete' | 'extract' | 'ar
     showError(err, kind === 'calculate_size' ? 'Could not start folder size calculation' : `Could not start ${kind}`)
     return false
   }
+}
+
+function watchTaskPermissions(started: FileOperation[]) {
+  if (!canRequestElevation.value) return
+  const batch = { prompted: false }
+  for (const operation of started) {
+    // A fast failure can arrive over the socket before the start response.
+    const current = operations.value.find(task => task.id === operation.id) ?? operation
+    if (isActiveOperation(current)) pendingElevationTasks.set(current.id, batch)
+    else offerTaskElevation(current, batch)
+  }
+}
+
+function offerTaskElevation(operation: FileOperation, batch: { prompted: boolean }) {
+  if (batch.prompted || !canRequestElevation.value) return
+  const request = taskElevationRequest(operation)
+  if (!request) return
+  batch.prompted = true
+  emit('requestElevation', request)
 }
 
 async function download(item: FileEntry) {
@@ -1651,13 +1696,14 @@ async function prepareExtraction(destination: string | null) {
   if (extractBusy.value || extractTargets.value.length === 0) return
   extractBusy.value = true
   try {
-    await startExtractions(
+    const started = await startExtractions(
       extractTargets.value.map(entry => entry.path),
       destination,
       'separate_directories',
       userPreferences.value.extract_existing_files,
       userPreferences.value.extract_delete_archive,
     )
+    watchTaskPermissions(started)
     workspace.signalTaskAdded()
     clearSelection()
     extractVisible.value = false
@@ -1675,7 +1721,8 @@ function openExtract(entries: FileEntry[]) {
 
 async function extractHere(entries: FileEntry[]) {
   try {
-    await startExtractions(uniqueArchives(entries).map(entry => entry.path), viewingSearch.value ? null : currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
+    const started = await startExtractions(uniqueArchives(entries).map(entry => entry.path), viewingSearch.value ? null : currentPath.value, 'here', userPreferences.value.extract_existing_files, userPreferences.value.extract_delete_archive)
+    watchTaskPermissions(started)
     workspace.signalTaskAdded()
     clearSelection()
   } catch (err) {
@@ -2048,6 +2095,9 @@ function messageOf(err: unknown): string {
 
 function showError(err: unknown, summary = 'Operation failed') {
   toast.add({ severity: 'error', summary, detail: messageOf(err), life: 5000 })
+  if (isActive.value && canRequestElevation.value && isFilesystemPermissionError(err)) {
+    emit('requestElevation', { reason: 'The operation was denied. Review the affected items before trying again.' })
+  }
 }
 
 </script>
@@ -2139,7 +2189,11 @@ function showError(err: unknown, summary = 'Operation failed') {
     </Teleport>
 
     <SearchDialog v-model:visible="recursiveSearchVisible" :path="currentPath" :show-hidden="showHidden" :initial="searchRequest" @search="startSearch" />
-    <div v-if="error" class="webfile-alert-error border-b px-4 py-3 text-sm">{{ error }}</div>
+    <div v-if="error" class="webfile-alert-error flex flex-wrap items-center gap-2 border-b px-4 py-3 text-sm">
+      <span>{{ error }}</span>
+      <Button v-if="directoryAccessDenied && canRequestElevation" label="Elevate access…" icon="pi pi-shield" size="small" severity="secondary"
+        @click="emit('requestElevation', { reason: 'You need additional access to open this folder.' })" />
+    </div>
 
     <div class="webfile-pane-navigation flex shrink-0 flex-wrap items-center gap-2 border-b border-zinc-800 bg-zinc-950 px-3 py-2">
       <nav ref="breadcrumbScroll" class="min-w-0 flex-1 basis-full overflow-x-auto" aria-label="Breadcrumb" data-breadcrumb-scroll :data-single-root="singleRootPath ? 'true' : 'false'">

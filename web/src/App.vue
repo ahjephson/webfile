@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import Button from 'primevue/button'
 import Dialog from '@/components/AppDialog.vue'
 import ConfirmDialog from '@/components/AppConfirmDialog.vue'
@@ -13,6 +13,7 @@ import ElevationDialog from '@/components/ElevationDialog.vue'
 import { provideTaskNotifications } from '@/composables/useTaskNotifications'
 import { api, ApiError, type SessionStatus } from '@/api/client'
 import { appPath } from '@/base'
+import type { ElevationRequest } from '@/utils/elevation'
 
 const session = ref<SessionStatus | null>(null)
 const toast = useToast()
@@ -25,9 +26,12 @@ const sessionExpired = ref(false)
 const elevationVisible = ref(false)
 const elevationBusy = ref(false)
 const elevationError = ref('')
+const elevationRequest = shallowRef<ElevationRequest>()
 let elevationTimer: number | null = null
 let sessionCheck: AbortController | null = null
 let signingOut = false
+
+watch(elevationVisible, visible => { if (!visible) elevationRequest.value = undefined })
 
 onMounted(refreshSession)
 onBeforeUnmount(() => {
@@ -159,18 +163,28 @@ async function elevate(password: string) {
   cancelSessionCheck()
   elevationBusy.value = true
   elevationError.value = ''
+  const afterElevating = elevationRequest.value?.afterElevating
+  let elevated = false
   try {
-    applySession(await api.elevate(password))
+    const status = await api.elevate(password)
+    applySession(status)
+    elevated = status.authenticated && status.elevated === true
     elevationVisible.value = false
   } catch (err) {
     elevationError.value = err instanceof Error ? err.message : String(err)
   } finally {
     elevationBusy.value = false
   }
+  if (elevated && afterElevating) {
+    await nextTick()
+    if (session.value?.elevated && !sessionExpired.value) afterElevating()
+  }
 }
 
-function requestElevation() {
+function requestElevation(request?: ElevationRequest) {
+  if (!session.value?.elevation_available || session.value.elevated || sessionExpired.value || elevationVisible.value || elevationBusy.value) return
   elevationError.value = ''
+  elevationRequest.value = request
   elevationVisible.value = true
 }
 </script>
@@ -242,6 +256,7 @@ function requestElevation() {
       :username="session?.user?.username ?? ''"
       :busy="elevationBusy"
       :error="elevationError"
+      :reason="elevationRequest?.reason"
       @submit="elevate"
     />
   </main>

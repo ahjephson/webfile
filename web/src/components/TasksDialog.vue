@@ -17,6 +17,7 @@ import { canDiscardUpload } from '@/composables/useFileOperations'
 import { compareThumbnailTimestamps } from '@/composables/useThumbnailJobs'
 import type { JobHistoryRef, FileOperation, MaintenanceSuspension, ManagedSizeScheduledCheck, ThumbnailFailure, ThumbnailFailureCursor, VideoThumbnailJob } from '@/types/files'
 import { isActiveOperation, isActiveThumbnailJob, isBackgroundOperation, isMaintenanceJob, operationLabel, operationStateLabel } from '@/utils/workItems'
+import { taskElevationRequest, type ElevationRequest } from '@/utils/elevation'
 
 type Tab = 'history' | 'jobs' | 'sizes'
 type Filter = 'all' | 'active' | 'attention' | 'completed'
@@ -43,6 +44,7 @@ const props = defineProps<{
   currentPath: string
   showHidden: boolean
   hideInaccessible: boolean
+  canElevate: boolean
 }>()
 const emit = defineEmits<{
   'update:visible': [visible: boolean]
@@ -62,6 +64,7 @@ const emit = defineEmits<{
   'show-job-item': [path: string]
   'management-changed': []
   'refresh-session': []
+  'request-elevation': [request: ElevationRequest]
 }>()
 const confirm = useAppConfirm()
 const toast = useToast()
@@ -605,6 +608,7 @@ const folderCheckReasons = {
 }
 const selectedThumbnail = computed(() => selected.value && 'thumbnail' in selected.value ? selected.value.thumbnail : undefined)
 const selectedJobDiagnostics = computed(() => selectedOperation.value?.diagnostics?.filter(item => item.detail && item.detail !== selectedOperation.value?.error) ?? [])
+const selectedElevationRequest = computed(() => props.canElevate && selectedOperation.value ? taskElevationRequest(selectedOperation.value) : null)
 const retryInProgress = computed(() => props.thumbnails.some(job => job.path === selectedThumbnail.value?.path && isActiveThumbnailJob(job)))
 const thumbnailPhase = computed(() => {
   const thumbnail = selectedThumbnail.value
@@ -1003,6 +1007,8 @@ function statusClass(row: Row) {
               </p>
               <p v-if="selected.active && selectedOperation.state === 'queued' && !selectedOperation.maintenance_yielded && selectedOperation.queue_position" class="text-sm text-zinc-500">Queue position {{ selectedOperation.queue_position }}</p>
               <p v-if="selectedOperation.error" class="webfile-text-error break-words text-sm">{{ selectedOperation.error }}</p>
+              <Button v-if="selectedElevationRequest" label="Elevate access…" icon="pi pi-shield" size="small" severity="secondary" outlined
+                @click="emit('request-elevation', selectedElevationRequest)" />
               <p v-if="selectedOperation.cleanup_error" class="webfile-text-error break-words text-sm">Cleanup: {{ selectedOperation.cleanup_error }}</p>
               <details v-if="activeTab === 'jobs' && selectedJobDiagnostics.length" class="jobs-diagnostics">
                 <summary>Technical details</summary>

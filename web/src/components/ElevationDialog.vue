@@ -10,6 +10,7 @@ const props = defineProps<{
   username: string
   busy: boolean
   error: string
+  reason?: string
 }>()
 
 const emit = defineEmits<{
@@ -42,6 +43,7 @@ function submit() {
     @update:visible="emit('update:visible', $event)"
   >
     <form class="space-y-4" @submit.prevent="submit">
+      <p v-if="props.reason" class="text-sm">{{ props.reason }}</p>
       <div class="webfile-alert-warning rounded-lg border p-3 text-sm">
         <div class="flex gap-3">
           <i class="webfile-accent-warning pi pi-shield mt-0.5" />
@@ -52,12 +54,12 @@ function submit() {
       <div class="space-y-2">
         <label for="elevation-password" class="block text-sm font-medium">Password for {{ props.username }}</label>
         <Password
-          id="elevation-password"
+          input-id="elevation-password"
           v-model="password"
           fluid
           :feedback="false"
           toggle-mask
-          autocomplete="current-password"
+          :input-props="{ autocomplete: 'current-password' }"
         />
       </div>
       <div class="flex justify-end gap-2">

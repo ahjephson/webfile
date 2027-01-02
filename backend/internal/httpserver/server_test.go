@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"webfile/internal/archive"
+	"webfile/internal/clienterror"
 	"webfile/internal/filesystem"
 	"webfile/internal/operations"
 	"webfile/internal/watch"
@@ -283,6 +284,89 @@ func TestInlineAudioDownloadSupportsRangeRequests(t *testing.T) {
 	}
 	if response.Header().Get("Content-Security-Policy") == "" || response.Header().Get("Content-Disposition") != "inline; filename*=UTF-8''recording.wav" {
 		t.Fatalf("missing inline protections: %v", response.Header())
+	}
+}
+
+func TestLockedFolderAndPartialDeleteExposeFilesystemPermissionCode(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("requires an unprivileged user to enforce directory permissions")
+	}
+	server, root := testDownloadServer(t)
+	t.Cleanup(server.files.Close)
+	locked := filepath.Join(root, "parent", "locked")
+	if err := os.MkdirAll(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(locked, "child.txt")
+	first := filepath.Join(root, "first.txt")
+	for _, name := range []string{child, first} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	directory := httptest.NewRecorder()
+	server.listDir(directory, httptest.NewRequest(http.MethodGet, "/api/fs/dir?path=/Files/parent/locked", nil))
+	var failure map[string]string
+	if err := json.Unmarshal(directory.Body.Bytes(), &failure); err != nil {
+		t.Fatal(err)
+	}
+	if directory.Code != http.StatusForbidden || failure["code"] != clienterror.FilesystemPermissionDenied || failure["error"] != string(clienterror.Permission) {
+		t.Fatalf("unexpected listing response: %d %s", directory.Code, directory.Body.String())
+	}
+	// Counting is allowed, but removing the child from its parent is denied.
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(t.TempDir(), "tasks.db")
+	manager, err := operations.Open(store, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.ops = manager
+	t.Cleanup(func() { _ = server.ops.Close(context.Background()) })
+	updates, unsubscribe := manager.Subscribe()
+	defer unsubscribe()
+	response := httptest.NewRecorder()
+	server.startOperation(response, httptest.NewRequest(http.MethodPost, "/api/fs/operations",
+		strings.NewReader(`{"kind":"delete","sources":["/Files/first.txt","/Files/parent"]}`)))
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("delete returned %d: %s", response.Code, response.Body.String())
+	}
+	var accepted operations.Operation
+	if err := json.Unmarshal(response.Body.Bytes(), &accepted); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(3 * time.Second)
+	for waiting := true; waiting; {
+		select {
+		case update := <-updates:
+			if update.ID == accepted.ID && update.State == operations.StateFailed {
+				if update.ErrorCode != clienterror.FilesystemPermissionDenied || update.ItemsDone != 1 {
+					t.Fatalf("unexpected failed delete: %+v", update)
+				}
+				waiting = false
+			}
+		case <-deadline:
+			t.Fatal("no failed delete event")
+		}
+	}
+	if _, err := os.Stat(child); err != nil {
+		t.Fatalf("expected the denied child to remain: %v", err)
+	}
+	if err := manager.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := operations.Open(store, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.ops = reopened
+	if task, ok := reopened.Get(accepted.ID); !ok || task.ErrorCode != clienterror.FilesystemPermissionDenied || task.ItemsDone != 1 {
+		t.Fatalf("permission failure was lost from history: %+v", task)
 	}
 }
 

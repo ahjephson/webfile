@@ -63,6 +63,7 @@ type Operation struct {
 	Phase          string          `json:"phase,omitempty"`
 	Message        string          `json:"message,omitempty"`
 	Error          string          `json:"error,omitempty"`
+	ErrorCode      string          `json:"error_code,omitempty"`
 	Diagnostics    []Diagnostic    `json:"diagnostics,omitempty"`
 	ProgressDone   int64           `json:"progress_done"`
 	ProgressTotal  int64           `json:"progress_total"`
@@ -592,6 +593,7 @@ func (m *Manager) upsertExternalLocked(id, kind string, sources []string, destin
 	op.ProgressDone, op.ProgressTotal, op.ProgressUnit = primaryProgress(bytesDone, bytesTotal, itemsDone, itemsTotal)
 	op.ItemsDone, op.ItemsTotal = itemsDone, itemsTotal
 	op.Message, op.Error = message, clienterror.Stored(errText)
+	op.ErrorCode = ""
 	op.advanceUpdatedAt(now)
 	op.Cancellable = rec.cancel != nil && activeState(state)
 	op.FinishedAt = nil
@@ -731,6 +733,7 @@ func (m *Manager) failExternalLocked(rec *record, phase string, err error) {
 	rec.op.Phase = phase
 	slog.Error("external task failed", "id", rec.op.ID, "kind", rec.op.Kind, "err", err)
 	rec.op.Error, rec.op.Message = clienterror.Text(err), "Upload stopped"
+	rec.op.ErrorCode = clienterror.Code(err)
 	rec.op.Cancellable, rec.cancel = false, nil
 	resetTransferRate(rec)
 	m.persistLocked(rec, true)

@@ -562,7 +562,11 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, fs.ErrNotExist):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": message})
 	case errors.Is(err, fs.ErrPermission):
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": message})
+		body := map[string]string{"error": message}
+		if code := clienterror.Code(err); code != "" {
+			body["code"] = code
+		}
+		writeJSON(w, http.StatusForbidden, body)
 	case errors.Is(err, filesystem.ErrInvalidPath), errors.Is(err, filesystem.ErrOutsideRoot), errors.Is(err, filesystem.ErrNotDirectory):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": message})
 	default:

@@ -13,9 +13,10 @@ import { useTaskNotifications } from '@/composables/useTaskNotifications'
 import type { ConflictDecision, FileOperation, JobHistoryRef, VideoThumbnailJob } from '@/types/files'
 import { downloadURL } from '@/utils/download'
 import { isBackgroundOperation, isMaintenanceJob } from '@/utils/workItems'
+import type { ElevationRequest } from '@/utils/elevation'
 
-const props = defineProps<{ username: string; elevated: boolean; workerScope: string }>()
-const emit = defineEmits<{ refreshSession: [] }>()
+const props = defineProps<{ username: string; elevated: boolean; workerScope: string; canElevate: boolean }>()
+const emit = defineEmits<{ refreshSession: []; requestElevation: [request: ElevationRequest] }>()
 const workspace = useExplorerWorkspace()
 const toast = useToast()
 const notifyTask = useTaskNotifications()
@@ -381,6 +382,7 @@ function operationLabel(value: string) {
     :storage-key="taskViewStorageKey" :requested-tab="workspace.tasksRequestedTab.value" :operations="operations" :thumbnails="thumbnailJobs"
     :worker-scope="workerScope" :current-path="activePane?.path.value ?? '/'" :show-hidden="activePane?.showHidden.value ?? false"
     :hide-inaccessible="workspace.preferences.value?.hide_inaccessible ?? false"
+    :can-elevate="canElevate" @request-elevation="emit('requestElevation', $event)"
     @job-started="updateOperation" @management-changed="workspace.refreshPaneListings" @refresh-session="emit('refreshSession')"
     @undo="requestOperationUndo" @start-job="startQueuedTask" @cancel-job="requestOperationCancellation" @cancel-thumbnail="cancelThumbnailJob"
     @pause-job="toggleOperationPause" @pause-thumbnail="toggleThumbnailPause"

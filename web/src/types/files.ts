@@ -261,6 +261,7 @@ export interface FileOperation {
   phase?: string
   message?: string
   error?: string
+  error_code?: string
   progress_done: number
   progress_total: number
   progress_unit?: 'bytes' | 'items' | 'percent'

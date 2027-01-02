@@ -8,6 +8,7 @@ import { api, type HealthStatus } from '@/api/client'
 import { createExplorerWorkspace, explorerWorkspaceKey, type PaneId } from '@/composables/useExplorerWorkspace'
 import { provideFileOperations } from '@/composables/useFileOperations'
 import { isActiveThumbnailJob, isBackgroundOperation } from '@/utils/workItems'
+import type { ElevationRequest } from '@/utils/elevation'
 
 const props = defineProps<{
   username: string
@@ -17,7 +18,7 @@ const props = defineProps<{
   elevationExpiresAt?: string
   sessionExpired?: boolean
 }>()
-const emit = defineEmits<{ logout: []; requestElevation: []; refreshSession: []; connectionLost: [] }>()
+const emit = defineEmits<{ logout: []; requestElevation: [request?: ElevationRequest]; refreshSession: []; connectionLost: [] }>()
 const workerScope = computed(() => props.elevated && !props.sessionExpired ? props.elevationExpiresAt ?? 'elevated' : '')
 const workspace = createExplorerWorkspace(() => workerScope.value || 'normal')
 const aboutVisible = ref(false)
@@ -131,7 +132,7 @@ onBeforeUnmount(() => { workspace.drag.value = null })
           v-bind="props" :pane-id="pane" :pane-position="index === 0 ? 'left' : 'right'" :pane-visible="workspace.split.value || workspace.activePane.value === pane"
           :pane-label="!workspace.split.value ? 'File pane' : stacked ? (index === 0 ? 'Top pane' : 'Bottom pane') : (index === 0 ? 'Left pane' : 'Right pane')"
           class="min-w-0" :style="{ flex: workspace.split.value && index === 0 ? `0 0 calc(${ratio}% - 4px)` : '1 1 0%' }"
-          @logout="emit('logout')" @request-elevation="emit('requestElevation')" @refresh-session="emit('refreshSession')"
+          @logout="emit('logout')" @request-elevation="emit('requestElevation', $event)" @refresh-session="emit('refreshSession')"
           @connection-lost="emit('connectionLost')"
         />
         <div v-if="workspace.split.value && index === 0" class="webfile-pane-divider shrink-0 bg-zinc-800 hover:bg-sky-600 focus:bg-sky-600"
@@ -152,6 +153,7 @@ onBeforeUnmount(() => { workspace.drag.value = null })
       </div>
     </footer>
     <WorkspaceTasks :username="username" :elevated="elevated" :worker-scope="workerScope || 'normal'"
+      :can-elevate="elevationAvailable && !elevated && !sessionExpired" @request-elevation="emit('requestElevation', $event)"
       @refresh-session="emit('refreshSession')" />
     <AboutDialog v-model:visible="aboutVisible" :build="build" :elevated="elevated" />
   </section>

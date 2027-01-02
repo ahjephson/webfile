@@ -11,6 +11,26 @@ import (
 	"testing"
 )
 
+func TestPermissionCodeExcludesPolicyDenialsAndRecoveryFailures(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"filesystem access", &os.PathError{Op: "open", Path: "/private/folder", Err: syscall.EACCES}, FilesystemPermissionDenied},
+		{"filesystem operation", syscall.EPERM, FilesystemPermissionDenied},
+		{"application policy", fmt.Errorf("excluded child: %w", fs.ErrPermission), ""},
+		{"read only", syscall.EROFS, ""},
+		{"recovery", Wrap(syscall.EACCES, Recovery), ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := Code(test.err); got != test.want {
+				t.Fatalf("code = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestDiagnosticsBecomeFixedPublicMessages(t *testing.T) {
 	for _, test := range []struct {
 		name string
