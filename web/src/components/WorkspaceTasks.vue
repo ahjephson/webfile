@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useToast } from 'primevue/usetoast'
 import ArchivePasswordDialog from '@/components/ArchivePasswordDialog.vue'
 import ConflictDialog from '@/components/ConflictDialog.vue'
@@ -19,7 +19,8 @@ const props = defineProps<{ username: string; elevated: boolean; workerScope: st
 const emit = defineEmits<{ refreshSession: []; requestElevation: [request: ElevationRequest] }>()
 const workspace = useExplorerWorkspace()
 const toast = useToast()
-const notifyTask = useTaskNotifications()
+const { add: notifyTask, dismiss: dismissTaskNotifications } = useTaskNotifications()
+onBeforeUnmount(dismissTaskNotifications)
 const confirm = useAppConfirm()
 const activePane = computed(() => workspace.panes.get(workspace.activePane.value))
 const operationsVisible = workspace.operationsVisible
@@ -43,7 +44,7 @@ function requestTaskElevation(operation: FileOperation) {
   const recipe = operation.elevation_retry
   const request = taskElevationRequest(operation, recipe ? async scope => {
     try {
-      await retryElevated(recipe, scope)
+      await retryElevated(recipe, scope, operation.id)
       if (recipe.kind !== 'calculate_size') workspace.signalTaskAdded()
     } catch (err) {
       showError(err, 'Could not retry task')
@@ -351,7 +352,7 @@ function showOperationTerminalToast(operation: FileOperation) {
       detail: detail || undefined, life: incompleteTransfer ? 6000 : 2500 })
   } else if (operation.state === 'failed') {
     if (operation.kind === 'upload' && !workspace.claimUploadFailureNotice(operation.attempt_id, operation.error)) return
-    notifyTask({ severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
+    notifyTask({ taskId: operation.id, severity: 'error', summary: `${operationLabel(operation.kind)} failed`, detail: operation.error, life: 6000 })
   }
 }
 

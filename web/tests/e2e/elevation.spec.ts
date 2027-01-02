@@ -90,6 +90,8 @@ for (const fromHistory of [false, true]) test(`a partially completed delete resu
 
   const dialog = page.getByRole('dialog', { name: 'Elevate access', exact: true })
   await expect(dialog.getByText(/Some items were already deleted/)).toBeVisible()
+  const notice = page.locator('.p-toast').getByRole('alert')
+  await expect(notice).toContainText('Delete failed')
   if (fromHistory) {
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).toBeHidden()
@@ -103,9 +105,22 @@ for (const fromHistory of [false, true]) test(`a partially completed delete resu
   const submit = dialog.getByRole('button', { name: 'Elevate and retry', exact: true })
   await submit.click()
   await expect(dialog.getByText('Authentication failed')).toBeVisible()
+  await expect(notice).toContainText('Delete failed')
   expect(deleteRequests).toBe(1)
+  if (fromHistory) {
+    send?.({ type: 'operation-updated', operation: { ...running, id: 'unrelated-copy', kind: 'copy', state: 'failed', error: 'Disk full' } })
+    await expect(notice).toContainText('Copy failed')
+  }
   await submit.click()
   await expect(dialog).toBeHidden()
+  await expect(notice).toContainText('Delete complete')
+  await expect(notice).not.toContainText('Delete failed')
+  if (fromHistory) {
+    await expect(notice).toContainText('Copy failed. Disk full')
+    await expect(notice).toHaveClass(/p-toast-message-error/)
+  } else {
+    await expect(notice).toHaveClass(/p-toast-message-success/)
+  }
   const history = fromHistory ? page.getByRole('dialog', { name: 'Tasks', exact: true }) : await openTaskHistory(page)
   await expect(history.getByRole('button', { name: /Delete parent completed Elevated/ })).toBeVisible()
   expect(elevated).toBe(true)

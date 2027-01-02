@@ -303,7 +303,8 @@ let thumbnailBatchRunning = false
 let parentHistoryNavigationPending = false
 let queuedParentNavigations = 0
 let ignoreTouchNavigationUntil = 0
-type TaskElevationBatch = { prompted: boolean; waiting: FileOperationRequest[]; scope?: string; fallback?: FileOperationRequest }
+type TaskRetry = { request: FileOperationRequest; failedTaskId: string }
+type TaskElevationBatch = { prompted: boolean; waiting: TaskRetry[]; scope?: string; fallback?: FileOperationRequest }
 const pendingElevationTasks = new Map<string, TaskElevationBatch>()
 
 const {
@@ -1660,25 +1661,26 @@ function watchTaskPermissions(started: FileOperation[], fallback?: FileOperation
 
 function offerTaskElevation(operation: FileOperation, batch: TaskElevationBatch) {
   const recipe = operation.elevation_retry ?? batch.fallback
-  const continueBatch = recipe ? (scope: string) => {
+  const retry = recipe && { request: recipe, failedTaskId: operation.id }
+  const continueBatch = retry ? (scope: string) => {
     batch.scope = scope
     for (const waiting of batch.waiting.splice(0)) void retryPermissionTask(waiting, scope)
   } : undefined
   const request = taskElevationRequest(operation, continueBatch)
   if (!request || (!batch.scope && !canRequestElevation.value)) return
-  if (recipe && batch.scope) {
-    void retryPermissionTask(recipe, batch.scope)
+  if (retry && batch.scope) {
+    void retryPermissionTask(retry, batch.scope)
     return
   }
-  if (recipe) batch.waiting.push(recipe)
+  if (retry) batch.waiting.push(retry)
   if (batch.prompted) return
   batch.prompted = true
   emit('requestElevation', request)
 }
 
-async function retryPermissionTask(request: FileOperationRequest, scope: string) {
+async function retryPermissionTask({ request, failedTaskId }: TaskRetry, scope: string) {
   try {
-    await retryElevated(request, scope)
+    await retryElevated(request, scope, failedTaskId)
     if (request.kind !== 'calculate_size') workspace.signalTaskAdded()
   } catch (err) {
     showError(err, `Could not retry ${request.kind.replaceAll('_', ' ')}`)

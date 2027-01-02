@@ -3,6 +3,7 @@ import type { ToastEvent, ToastMessageOptions } from 'primevue/toast'
 import { useToast } from 'primevue/usetoast'
 
 type TaskNotice = {
+  taskId?: string
   severity: 'success' | 'warn' | 'error'
   summary: string
   detail?: string
@@ -11,6 +12,7 @@ type TaskNotice = {
 
 const taskNotificationsKey: InjectionKey<{
   add: (notice: TaskNotice) => void
+  removeFailure: (taskId: string) => void
   dismiss: () => void
 }> = Symbol('task-notifications')
 const priority = { success: 0, warn: 1, error: 2 }
@@ -20,7 +22,8 @@ const refreshDelay = 200
 export function provideTaskNotifications() {
   const toast = useToast()
   let card: ToastMessageOptions | undefined
-  let examples: (TaskNotice & { count: number })[] = []
+  const groups = new Map<string, TaskNotice & { count: number }>()
+  const failures = new Map<string, string>()
   let total = 0
   let expiresAt = 0
   let refreshTimer: number | undefined
@@ -31,7 +34,8 @@ export function provideTaskNotifications() {
     window.clearTimeout(expiryTimer)
     refreshTimer = expiryTimer = undefined
     card = undefined
-    examples = []
+    groups.clear()
+    failures.clear()
     total = expiresAt = 0
   }
 
@@ -47,6 +51,8 @@ export function provideTaskNotifications() {
 
   function refresh() {
     refreshTimer = undefined
+    if (!total) { dismiss(); return }
+    const examples = [...groups.values()].sort((a, b) => priority[b.severity] - priority[a.severity]).slice(0, sampleLimit)
     const first = examples[0]
     const summary = total === 1 ? first.summary : `${total} task notifications`
     let detail = first.detail
@@ -69,18 +75,24 @@ export function provideTaskNotifications() {
     }
   }
 
+  function scheduleRefresh() {
+    if (refreshTimer === undefined) refreshTimer = window.setTimeout(refresh, refreshDelay)
+  }
+
   function add(notice: TaskNotice) {
+    const key = JSON.stringify([notice.severity, notice.summary, notice.detail])
+    if (notice.taskId && notice.severity === 'error') {
+      removeFailure(notice.taskId)
+      failures.set(notice.taskId, key)
+    }
     total++
-    const existing = examples.find(example =>
-      example.severity === notice.severity && example.summary === notice.summary && example.detail === notice.detail)
+    const existing = groups.get(key)
     if (existing) {
       existing.count++
     } else {
-      examples.push({ ...notice, count: 1 })
-      examples.sort((a, b) => priority[b.severity] - priority[a.severity])
-      if (examples.length > sampleLimit) examples.pop()
+      groups.set(key, { ...notice, count: 1 })
     }
-    if (refreshTimer === undefined) refreshTimer = window.setTimeout(refresh, refreshDelay)
+    scheduleRefresh()
 
     const now = Date.now()
     expiresAt = Math.max(expiresAt, now + notice.life)
@@ -88,13 +100,22 @@ export function provideTaskNotifications() {
     expiryTimer = window.setTimeout(dismiss, expiresAt - now)
   }
 
-  provide(taskNotificationsKey, { add, dismiss })
+  function removeFailure(taskId: string) {
+    const key = failures.get(taskId)
+    if (key === undefined) return
+    failures.delete(taskId)
+    const group = groups.get(key)!
+    group.count--
+    if (!group.count) groups.delete(key)
+    total--
+    scheduleRefresh()
+  }
+
+  provide(taskNotificationsKey, { add, removeFailure, dismiss })
   onBeforeUnmount(dismiss)
   return { onClose }
 }
 
 export function useTaskNotifications() {
-  const { add, dismiss } = inject(taskNotificationsKey)!
-  onBeforeUnmount(dismiss)
-  return add
+  return inject(taskNotificationsKey)!
 }

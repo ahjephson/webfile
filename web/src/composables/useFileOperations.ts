@@ -1,5 +1,6 @@
 import { computed, inject, onBeforeUnmount, provide, ref, watch, type InjectionKey } from 'vue'
 import { api, ApiError } from '@/api/client'
+import { useTaskNotifications } from '@/composables/useTaskNotifications'
 import type { JobHistoryRef, FileOperation, FileOperationRequest, OperationOptions } from '@/types/files'
 import { isActiveOperation, isBackgroundOperation } from '@/utils/workItems'
 
@@ -29,7 +30,8 @@ const operationsKey: InjectionKey<{ store: ReturnType<typeof createFileOperation
 
 export function provideFileOperations(workerScope: () => string = () => '') {
   const listeners = new Set<TerminalHandler>()
-  const store = createFileOperations((operation, previous) => listeners.forEach(listener => listener(operation, previous)), workerScope)
+  const { removeFailure } = useTaskNotifications()
+  const store = createFileOperations((operation, previous) => listeners.forEach(listener => listener(operation, previous)), workerScope, removeFailure)
   provide(operationsKey, { store, listeners })
   return store
 }
@@ -42,7 +44,7 @@ export function useFileOperations(onTerminal: TerminalHandler) {
   return shared.store
 }
 
-function createFileOperations(onTerminal: TerminalHandler, workerScope: () => string = () => '') {
+function createFileOperations(onTerminal: TerminalHandler, workerScope: () => string = () => '', removeFailure?: (taskId: string) => void) {
   const operations = ref<FileOperation[]>([])
   const activeOperations = computed(() => operations.value.filter(isActiveOperation))
   const activeFileTasks = computed(() => activeOperations.value.filter(operation => !isBackgroundOperation(operation)))
@@ -177,9 +179,10 @@ function createFileOperations(onTerminal: TerminalHandler, workerScope: () => st
     return operation
   }
 
-  async function retryElevated(request: FileOperationRequest, scope: string) {
+  async function retryElevated(request: FileOperationRequest, scope: string, failedTaskId?: string) {
     if (!scope || workerScope() !== scope) throw new ApiError('Elevated access has ended. Elevate again to retry.', 409, 'worker_scope_changed')
     const operation = await api.startOperationRequest(request, scope)
+    if (failedTaskId) removeFailure?.(failedTaskId)
     update(operation)
     return operation
   }
